@@ -172,4 +172,34 @@ ExtractedContext ExtractContext(std::string_view bytes, bool left_clipped) {
   return result;
 }
 
+std::string FormatContextPreview(const ContextLines& lines) {
+  constexpr std::array<std::string_view, 3> labels = {"2行前", "1行前", "現在行"};
+  std::string preview = "変換に使った文脈";
+  for (std::size_t i = 0; i < lines.size(); ++i) {
+    const ContextLine& line = lines[i];
+    preview.append("\r\n").append(labels[i]).append("　");
+    if (line.read_truncated || line.retention_truncated) {
+      preview.append("［左端省略］");
+    }
+    switch (line.state) {
+      case LineState::kUnavailable:
+        preview.append("［未取得］");
+        break;
+      case LineState::kEmpty:
+        preview.append("［空行］");
+        break;
+      case LineState::kText:
+        for (const char byte : line.text) {
+          if (byte == '\0') {
+            preview.append("␀");
+          } else {
+            preview.push_back(byte);
+          }
+        }
+        break;
+    }
+  }
+  return preview;
+}
+
 }  // namespace mozc::catj

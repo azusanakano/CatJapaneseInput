@@ -124,6 +124,12 @@ bazelisk --nowindows_enable_symlinks test --config=release_build --platforms=//:
 
 サーバーの変換と確定を単独で再現する場合は、同じ条件で `//session:session_handler_main` をビルドします。`src/bazel-bin/session/session_handler_main.exe` に `--dictionary=oss --test --profile=<未作成の一時ディレクトリの絶対パス> --input=<試験ファイルの絶対パス>` を渡します。[文脈変換](test/fixtures/mozc-context-smoke.tsv)、[英字変換](test/fixtures/mozc-english-conversion.tsv)、[漫画の技名変換](test/fixtures/mozc-manga-conversion.tsv)、[事件関連語の変換](test/fixtures/mozc-incident-conversion.tsv)、[統計用語の変換](test/fixtures/mozc-statistics-conversion.tsv)を別々のプロファイルで試せます。
 
+### 変換に使った文脈を表示する
+
+タスクバーの入力モードアイコン（「あ」「A」）を右クリックし、［プロパティ］→［プライバシー］で［変換に使った文脈を表示する］をオンにして適用します。この設定は既定でオフです。
+
+対応するメモ帳の本文欄で Space 変換し、文脈モデルで候補を採点したときに、本文欄の右上に2行前・1行前・現在行を表示します。表示には採点に渡った正規化済みの文字列を使い、空行、未取得、左端の省略を表示します。次の打鍵、本文の編集、フォーカス移動でウィンドウが閉じます。
+
 ## 候補を評価する
 
 `baseline` は採取順です。`currentLine` と `threeLines` は、現在行だけ、または最大3行で候補表記が再出現した行数を使います。最大4文節、各文節の元の通常候補上位8枠、昇格は最大1回です。予測で採点するのは全読みを消費し、読みの先頭が一致する候補です。`oracle` は許される昇格を列挙し、指標ごとの最良値を求めます。

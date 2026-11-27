@@ -1,0 +1,590 @@
+diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
+index 28f3bbe4..722bf822 100644
+--- a/src/engine/engine_converter.cc
++++ b/src/engine/engine_converter.cc
+@@ -201,13 +201,18 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+       const auto extracted =
+           catj::ExtractContext(preceding, snapshot->catj_left_clipped());
+       const auto lines = extracted.lines();
++      bool context_scored = false;
+       TryRerankCatjConversion(
+           segments_,
+           [&](const catj::CandidateFeatures& candidate) {
++            context_scored = true;
+             return catj_context_model_->Score(catj::Mode::kConversion,
+                                              candidate, lines);
+           },
+           deadline);
++      if (context_scored && preferences.catj_context_preview != nullptr) {
++        *preferences.catj_context_preview = catj::FormatContextPreview(lines);
++      }
+     }
+   }
+ #endif
+diff --git a/src/engine/engine_converter_interface.h b/src/engine/engine_converter_interface.h
+index 50f253de..120b45aa 100644
+--- a/src/engine/engine_converter_interface.h
++++ b/src/engine/engine_converter_interface.h
+@@ -64,6 +64,8 @@ struct ConversionPreferences {
+   // Borrowed for the single synchronous Convert call. This fresh snapshot is
+   // independent of the text Mozc uses for dictionary history reconstruction.
+   const commands::Context* catj_context = nullptr;
++  // Optional display text for this call only, filled if scoring runs.
++  std::string* catj_context_preview = nullptr;
+ };
+ 
+ // Class handling ConverterInterface with a session state.  This class
+diff --git a/src/gui/config_dialog/config_dialog.cc b/src/gui/config_dialog/config_dialog.cc
+index a3caf159..65a18df9 100644
+--- a/src/gui/config_dialog/config_dialog.cc
++++ b/src/gui/config_dialog/config_dialog.cc
+@@ -266,6 +266,7 @@ ConfigDialog::ConfigDialog()
+   checkDefaultCheckBox->setVisible(false);
+   checkDefaultLine->setVisible(false);
+   checkDefaultLabel->setVisible(false);
++  catjShowConversionContextCheckBox->hide();
+ #endif  // !_WIN32
+ 
+ #ifdef _WIN32
+@@ -569,6 +570,7 @@ void ConfigDialog::ConvertFromProto(const config::Config& config) {
+   // tab5
+   SetSendStatsCheckBox();
+   SET_CHECKBOX(incognitoModeCheckBox, incognito_mode);
++  SET_CHECKBOX(catjShowConversionContextCheckBox, catj_show_conversion_context);
+   SET_CHECKBOX(presentationModeCheckBox, presentation_mode);
+ 
+   // tab6
+@@ -662,6 +664,7 @@ void ConfigDialog::ConvertToProto(config::Config* config) const {
+   // tab5
+   GetSendStatsCheckBox();
+   GET_CHECKBOX(incognitoModeCheckBox, incognito_mode);
++  GET_CHECKBOX(catjShowConversionContextCheckBox, catj_show_conversion_context);
+   GET_CHECKBOX(presentationModeCheckBox, presentation_mode);
+ 
+   // tab6
+diff --git a/src/gui/config_dialog/config_dialog.ui b/src/gui/config_dialog/config_dialog.ui
+index 8dbd4207..6e27b52f 100644
+--- a/src/gui/config_dialog/config_dialog.ui
++++ b/src/gui/config_dialog/config_dialog.ui
+@@ -1119,6 +1119,13 @@
+            </layout>
+           </widget>
+          </item>
++         <item>
++          <widget class="QCheckBox" name="catjShowConversionContextCheckBox">
++           <property name="text">
++            <string notr="true">変換に使った文脈を表示する</string>
++           </property>
++          </widget>
++         </item>
+          <item>
+           <widget class="QFrame" name="presentationModeHeader">
+            <property name="frameShape">
+@@ -1819,6 +1826,7 @@
+   <tabstop>realtimeConversionCheckBox</tabstop>
+   <tabstop>suggestionsSizeSpinBox</tabstop>
+   <tabstop>incognitoModeCheckBox</tabstop>
++  <tabstop>catjShowConversionContextCheckBox</tabstop>
+   <tabstop>presentationModeCheckBox</tabstop>
+   <tabstop>usageStatsCheckBox</tabstop>
+   <tabstop>launchAdministrationDialogButtonForUsageStats</tabstop>
+diff --git a/src/protocol/commands.proto b/src/protocol/commands.proto
+index 348d6047..7ea32cee 100644
+--- a/src/protocol/commands.proto
++++ b/src/protocol/commands.proto
+@@ -1357,7 +1357,7 @@ message DeletionRange {
+   optional int32 length = 2;
+ }
+ 
+-// Next ID: 27
++// Next ID: 28
+ message Output {
+   optional uint64 id = 1 [jstype = JS_STRING];
+ 
+@@ -1453,6 +1453,9 @@ message Output {
+     optional string data_version = 2;
+   }
+   optional VersionInfo server_version = 26;
++
++  // One-shot preview for the Windows TSF client. Do not log or persist it.
++  optional string catj_conversion_context = 27;
+ }
+ 
+ message Command {
+diff --git a/src/protocol/config.proto b/src/protocol/config.proto
+index 7d735374..1c05c6be 100644
+--- a/src/protocol/config.proto
++++ b/src/protocol/config.proto
+@@ -360,6 +360,9 @@ message Config {
+   // Use mode indicator feature.
+   optional bool use_mode_indicator = 120 [default = true];
+ 
++  // Display the context used by CatJapaneseInput for conversion scoring.
++  optional bool catj_show_conversion_context = 121 [default = false];
++
+   //////////////////////////////////////////////////////////////
+   //
+   // Cloud (300-319)
+diff --git a/src/session/session.cc b/src/session/session.cc
+index 11ac0cac..1fc13525 100644
+--- a/src/session/session.cc
++++ b/src/session/session.cc
+@@ -2376,6 +2376,7 @@ bool Session::Convert(commands::Command* command) {
+ 
+   ConversionPreferences preferences =
+       context_->converter().conversion_preferences();
++  std::string context_preview;
+   const commands::Input& input = command->input();
+   if (context_->state() == ImeContext::COMPOSITION &&
+       input.type() == commands::Input::SEND_KEY && input.has_key() &&
+@@ -2383,6 +2384,9 @@ bool Session::Convert(commands::Command* command) {
+       input.context().revision() == context_->client_context().revision() &&
+       context_->composer().GetInputFieldType() == commands::Context::NORMAL) {
+     preferences.catj_context = &input.context();
++    if (context_->GetConfig().catj_show_conversion_context()) {
++      preferences.catj_context_preview = &context_preview;
++    }
+   }
+   if (!context_->mutable_converter()->Convert(
+           context_->composer(), context_->client_context(), preferences)) {
+@@ -2393,6 +2397,10 @@ bool Session::Convert(commands::Command* command) {
+ 
+   SetSessionState(ImeContext::CONVERSION, context_.get());
+   Output(command);
++  if (!context_preview.empty()) {
++    command->mutable_output()->set_catj_conversion_context(
++        std::move(context_preview));
++  }
+   return true;
+ }
+ 
+diff --git a/src/win32/tip/BUILD.bazel b/src/win32/tip/BUILD.bazel
+index 3ab41178..c9c9506f 100644
+--- a/src/win32/tip/BUILD.bazel
++++ b/src/win32/tip/BUILD.bazel
+@@ -493,6 +493,18 @@ mozc_cc_library(
+     ],
+ )
+ 
++mozc_cc_library(
++    name = "catj_context_preview_window",
++    srcs = ["catj_context_preview_window.cc"],
++    hdrs = ["catj_context_preview_window.h"],
++    tags = MOZC_TAGS.WIN_ONLY,
++    target_compatible_with = ["@platforms//os:windows"],
++    deps = [
++        "//bazel/win32:gdi32",
++        "//bazel/win32:user32",
++    ],
++)
++
+ mozc_cc_library(
+     name = "tip_thread_context",
+     srcs = ["tip_thread_context.cc"],
+@@ -500,7 +512,9 @@ mozc_cc_library(
+     tags = MOZC_TAGS.WIN_ONLY,
+     target_compatible_with = ["@platforms//os:windows"],
+     deps = [
++        ":catj_context_preview_window",
+         ":tip_input_mode_manager",
++        ":tip_text_service",
+         "//base:system_util",
+     ],
+ )
+diff --git a/src/win32/tip/catj_context_preview_window.cc b/src/win32/tip/catj_context_preview_window.cc
+new file mode 100644
+index 00000000..b6f6721e
+--- /dev/null
++++ b/src/win32/tip/catj_context_preview_window.cc
+@@ -0,0 +1,95 @@
++#include "win32/tip/catj_context_preview_window.h"
++
++#include <windows.h>
++
++#include <algorithm>
++#include <string>
++#include <utility>
++
++namespace mozc::win32::tsf {
++
++CatjContextPreviewWindow::~CatjContextPreviewWindow() { Hide(); }
++
++void CatjContextPreviewWindow::Hide() {
++  const HWND window = std::exchange(window_, nullptr);
++  const HFONT font = std::exchange(font_, nullptr);
++  if (window) {
++    ::DestroyWindow(window);
++  }
++  if (font) {
++    ::DeleteObject(font);
++  }
++}
++
++void CatjContextPreviewWindow::Show(HWND editor, const std::wstring& text) {
++  Hide();
++  const HWND owner = ::GetAncestor(editor, GA_ROOT);
++  RECT editor_rect = {};
++  MONITORINFO monitor = {};
++  monitor.cbSize = sizeof(monitor);
++  const HMONITOR display =
++      ::MonitorFromWindow(editor, MONITOR_DEFAULTTONEAREST);
++  if (!owner || text.empty() || !::GetWindowRect(editor, &editor_rect) ||
++      !::GetMonitorInfoW(display, &monitor)) {
++    return;
++  }
++
++  const UINT dpi = ::GetDpiForWindow(editor);
++  const int scale = dpi == 0 ? USER_DEFAULT_SCREEN_DPI : static_cast<int>(dpi);
++  const LONG margin = ::MulDiv(12, scale, USER_DEFAULT_SCREEN_DPI);
++  const RECT& area = monitor.rcWork;
++  const LONG preferred_width = ::MulDiv(480, scale, USER_DEFAULT_SCREEN_DPI);
++  const LONG width =
++      (std::min)(preferred_width, area.right - area.left - 2 * margin);
++  const LONG max_height = area.bottom - area.top - 2 * margin;
++  if (width <= 0 || max_height <= 0) {
++    return;
++  }
++  // Keep the panel at the document's upper right, away from the caret
++  // and the candidate list. The owner keeps it above this app only.
++  const LONG left = std::clamp(editor_rect.right - width - margin,
++                               area.left + margin, area.right - width - margin);
++  const LONG top = (std::max)(editor_rect.top + margin, area.top + margin);
++  window_ = ::CreateWindowExW(
++      WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"EDIT", text.c_str(),
++      WS_POPUP | WS_BORDER | WS_DISABLED | ES_MULTILINE | ES_READONLY, left,
++      top, width, 1, owner, nullptr, nullptr, nullptr);
++  if (!window_) {
++    return;
++  }
++
++  NONCLIENTMETRICSW metrics = {};
++  metrics.cbSize = sizeof(metrics);
++  if (::SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics),
++                                   &metrics, 0, scale)) {
++    font_ = ::CreateFontIndirectW(&metrics.lfMessageFont);
++    if (font_) {
++      ::SendMessageW(window_, WM_SETFONT, reinterpret_cast<WPARAM>(font_),
++                     FALSE);
++    }
++  }
++  ::SendMessageW(window_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
++                 MAKELPARAM(margin, margin));
++  const LONG rows =
++      static_cast<LONG>(::SendMessageW(window_, EM_GETLINECOUNT, 0, 0));
++  LONG row_height = ::MulDiv(20, scale, USER_DEFAULT_SCREEN_DPI);
++  if (const HDC dc = ::GetDC(window_)) {
++    const HGDIOBJ previous_font = font_ ? ::SelectObject(dc, font_) : nullptr;
++    TEXTMETRICW line = {};
++    if (::GetTextMetricsW(dc, &line)) {
++      row_height = line.tmHeight;
++    }
++    if (previous_font) {
++      ::SelectObject(dc, previous_font);
++    }
++    ::ReleaseDC(window_, dc);
++  }
++  const LONG height = (std::min)(row_height * (rows + 1), max_height);
++  if (!::SetWindowPos(window_, HWND_TOP, left,
++                      (std::min)(top, area.bottom - margin - height), width,
++                      height, SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
++    Hide();
++  }
++}
++
++}  // namespace mozc::win32::tsf
+diff --git a/src/win32/tip/catj_context_preview_window.h b/src/win32/tip/catj_context_preview_window.h
+new file mode 100644
+index 00000000..e7149c9a
+--- /dev/null
++++ b/src/win32/tip/catj_context_preview_window.h
+@@ -0,0 +1,28 @@
++#ifndef MOZC_WIN32_TIP_CATJ_CONTEXT_PREVIEW_WINDOW_H_
++#define MOZC_WIN32_TIP_CATJ_CONTEXT_PREVIEW_WINDOW_H_
++
++#include <windows.h>
++
++#include <string>
++
++namespace mozc::win32::tsf {
++
++// Owns the non-activating preview for the current TSF input thread.
++class CatjContextPreviewWindow {
++ public:
++  CatjContextPreviewWindow() = default;
++  CatjContextPreviewWindow(const CatjContextPreviewWindow&) = delete;
++  CatjContextPreviewWindow& operator=(const CatjContextPreviewWindow&) = delete;
++  ~CatjContextPreviewWindow();
++
++  void Show(HWND editor, const std::wstring& text);
++  void Hide();
++
++ private:
++  HWND window_ = nullptr;
++  HFONT font_ = nullptr;
++};
++
++}  // namespace mozc::win32::tsf
++
++#endif  // MOZC_WIN32_TIP_CATJ_CONTEXT_PREVIEW_WINDOW_H_
+diff --git a/src/win32/tip/tip_edit_session_impl.cc b/src/win32/tip/tip_edit_session_impl.cc
+index 4c054876..0eda84b3 100644
+--- a/src/win32/tip/tip_edit_session_impl.cc
++++ b/src/win32/tip/tip_edit_session_impl.cc
+@@ -591,6 +591,7 @@ HRESULT TipEditSessionImpl::OnEndEdit(TipTextService* text_service,
+                                       ITfContext* context,
+                                       TfEditCookie write_cookie,
+                                       ITfEditRecord* edit_record) {
++  HideCatjContextPreview(text_service);
+   bool update_ui = false;
+   const HRESULT result = OnEndEditImpl(text_service, context, write_cookie,
+                                        edit_record, &update_ui);
+@@ -609,6 +610,7 @@ HRESULT TipEditSessionImpl::OnCompositionTerminated(
+   if (context == nullptr) {
+     return E_FAIL;
+   }
++  HideCatjContextPreview(text_service);
+ 
+   // Clear the display attributes first.
+   // TODO(https://github.com/google/mozc/discussions/1388): Revisit here.
+diff --git a/src/win32/tip/tip_keyevent_handler.cc b/src/win32/tip/tip_keyevent_handler.cc
+index 76902946..b252a636 100644
+--- a/src/win32/tip/tip_keyevent_handler.cc
++++ b/src/win32/tip/tip_keyevent_handler.cc
+@@ -36,6 +36,8 @@
+ #include <cstdint>
+ #include <iterator>
+ #include <memory>
++#include <string>
++#include <utility>
+ 
+ #include "absl/log/check.h"
+ #include "absl/log/log.h"
+@@ -144,6 +146,9 @@ HRESULT OnTestKey(TipTextService* text_service, ITfContext* context,
+                   bool is_key_down, WPARAM wparam, LPARAM lparam, BOOL* eaten) {
+   DCHECK(text_service);
+   DCHECK(eaten);
++  if (is_key_down) {
++    HideCatjContextPreview(text_service);
++  }
+   TipPrivateContext* private_context = text_service->GetPrivateContext(context);
+   if (private_context == nullptr) {
+     *eaten = FALSE;
+@@ -290,6 +295,9 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+               bool is_key_down, WPARAM wparam, LPARAM lparam, BOOL* eaten) {
+   DCHECK(text_service);
+   DCHECK(eaten);
++  if (is_key_down) {
++    HideCatjContextPreview(text_service);
++  }
+   TipPrivateContext* private_context = text_service->GetPrivateContext(context);
+   if (private_context == nullptr) {
+     *eaten = FALSE;
+@@ -322,6 +330,8 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+   // *deletion_range* rule.
+   bool use_pending_output = false;
+   bool ignore_this_keyevent = false;
++  std::string context_preview;
++  int32_t preview_revision = 0;
+   if (open) {
+     switch (vk_back_action) {
+       case ClientAction::DO_DEFAULT_ACTION:
+@@ -457,11 +467,25 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+     }
+ 
+     ignore_this_keyevent = !result.should_be_eaten;
++    if (result.should_be_eaten && mozc_context.has_catj_preceding_utf16le() &&
++        temporal_output.preedit().has_highlighted_position() &&
++        temporal_output.has_catj_conversion_context()) {
++      preview_revision = mozc_context.revision();
++      context_preview.swap(*temporal_output.mutable_catj_conversion_context());
++    }
+   }
+ 
+   // TSF spec guarantees that key event handling can always be a synchronous
+   // operation.
+-  TipEditSession::OnOutputReceivedSync(text_service, context, temporal_output);
++  // Consume the preview here so it cannot enter the cached TSF output or the
++  // candidate renderer. Show it only after updating the host composition.
++  temporal_output.clear_catj_conversion_context();
++  const bool applied = TipEditSession::OnOutputReceivedSync(
++      text_service, context, std::move(temporal_output));
++  if (applied && !context_preview.empty()) {
++    TipSurroundingText::ShowCatjContextPreview(
++        text_service, context, preview_revision, context_preview);
++  }
+   *eaten = !ignore_this_keyevent ? TRUE : FALSE;
+ 
+   return S_OK;
+diff --git a/src/win32/tip/tip_surrounding_text.cc b/src/win32/tip/tip_surrounding_text.cc
+index 07e78f88..25fd6c70 100644
+--- a/src/win32/tip/tip_surrounding_text.cc
++++ b/src/win32/tip/tip_surrounding_text.cc
+@@ -518,6 +518,27 @@ std::optional<CatjPrecedingText> TipSurroundingText::GetCatjPrecedingText(
+   return reader->TakeText();
+ }
+ 
++void TipSurroundingText::ShowCatjContextPreview(
++    TipTextService* text_service, ITfContext* context, int32_t focus_revision,
++    std::string_view preview) {
++  TipThreadContext* thread = text_service->GetThreadContext();
++  if (!thread || thread->use_async_lock_in_key_handler()) {
++    return;
++  }
++  const HWND editor = GetCatjEditor();
++  TipInputModeManager* modes = thread->GetInputModeManager();
++  if (!editor || !modes->GetEffectiveOpenClose() ||
++      modes->HasPrivateInputScope() || !IsFocusedContext(text_service, context)) {
++    return;
++  }
++  const auto full_context = TipTransitoryExtension::AsFullContext(context);
++  if (full_context && IsEditorContext(full_context.get(), editor) &&
++      text_service->GetThreadContext() == thread &&
++      thread->GetFocusRevision() == focus_revision && GetCatjEditor() == editor) {
++    thread->catj_context_preview().Show(editor, Utf8ToWide(preview));
++  }
++}
++
+ bool TipSurroundingTextUtil::CanReadCatjContext(
+     bool editor_verified, HRESULT scope_result,
+     std::span<const InputScope> scopes, InputScopeFailure failure,
+diff --git a/src/win32/tip/tip_surrounding_text.h b/src/win32/tip/tip_surrounding_text.h
+index d9f53b18..03cf6630 100644
+--- a/src/win32/tip/tip_surrounding_text.h
++++ b/src/win32/tip/tip_surrounding_text.h
+@@ -34,6 +34,7 @@
+ #include <msctf.h>
+ 
+ #include <cstddef>
++#include <cstdint>
+ #include <optional>
+ #include <span>
+ #include <string>
+@@ -86,6 +87,11 @@ class TipSurroundingText {
+       TipTextService* text_service, ITfContext* context,
+       client::ClientInterface& client);
+ 
++  // Revalidate the source field after the conversion edit has been applied.
++  static void ShowCatjContextPreview(TipTextService* text_service,
++                                     ITfContext* context, int32_t focus_revision,
++                                     std::string_view preview);
++
+   // A variant of TipSurroundingText::Get. One difference is that this method
+   // moves the anchor position of the selection at the end of the range.
+   // Another difference is that this method uses IMM32 message when fails to
+diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.cc
+index 4ad75403..79ad8d10 100644
+--- a/src/win32/tip/tip_text_service.cc
++++ b/src/win32/tip/tip_text_service.cc
+@@ -718,10 +718,12 @@ class TipTextServiceImpl
+     return S_OK;
+   }
+   STDMETHODIMP OnPushContext(ITfContext* context) override {
++    HideCatjContextPreview(this);
+     EnsurePrivateContextExists(context);
+     return S_OK;
+   }
+   STDMETHODIMP OnPopContext(ITfContext* context) override {
++    HideCatjContextPreview(this);
+     RemovePrivateContextIfExists(context);
+     return S_OK;
+   }
+diff --git a/src/win32/tip/tip_thread_context.cc b/src/win32/tip/tip_thread_context.cc
+index a4e03c56..80e15fdd 100644
+--- a/src/win32/tip/tip_thread_context.cc
++++ b/src/win32/tip/tip_thread_context.cc
+@@ -34,6 +34,7 @@
+ 
+ #include "base/win32/win_util.h"
+ #include "win32/tip/tip_input_mode_manager.h"
++#include "win32/tip/tip_text_service.h"
+ 
+ namespace mozc {
+ namespace win32 {
+@@ -59,6 +60,15 @@ void TipThreadContext::IncrementFocusRevision() {
+   }
+ }
+ 
++void HideCatjContextPreview(TipTextService* text_service) {
++  if (!text_service) {
++    return;
++  }
++  if (TipThreadContext* thread = text_service->GetThreadContext()) {
++    thread->catj_context_preview().Hide();
++  }
++}
++
+ }  // namespace tsf
+ }  // namespace win32
+ }  // namespace mozc
+diff --git a/src/win32/tip/tip_thread_context.h b/src/win32/tip/tip_thread_context.h
+index 1d30a46e..ee0d06f1 100644
+--- a/src/win32/tip/tip_thread_context.h
++++ b/src/win32/tip/tip_thread_context.h
+@@ -32,17 +32,21 @@
+ 
+ #include <cstdint>
+ 
++#include "win32/tip/catj_context_preview_window.h"
+ #include "win32/tip/tip_input_mode_manager.h"
+ 
+ namespace mozc {
+ namespace win32 {
+ namespace tsf {
+ 
++class TipTextService;
++
+ class TipThreadContext {
+  public:
+   TipThreadContext();
+ 
+   TipInputModeManager* GetInputModeManager() { return &input_mode_manager_; }
++  CatjContextPreviewWindow& catj_context_preview() { return catj_context_preview_; }
+ 
+   int32_t GetFocusRevision() const { return focus_revision_; }
+   void IncrementFocusRevision();
+@@ -56,6 +60,7 @@ class TipThreadContext {
+ 
+  private:
+   TipInputModeManager input_mode_manager_;
++  CatjContextPreviewWindow catj_context_preview_;
+   int32_t focus_revision_ = 0;
+ 
+   // A workaround for MS Word's failure mode.
+@@ -64,6 +69,9 @@ class TipThreadContext {
+   bool use_async_lock_in_key_handler_ = false;
+ };
+ 
++// TSF callbacks can arrive after the service has released its thread context.
++void HideCatjContextPreview(TipTextService* text_service);
++
+ }  // namespace tsf
+ }  // namespace win32
+ }  // namespace mozc
+diff --git a/src/win32/tip/tip_ui_handler.cc b/src/win32/tip/tip_ui_handler.cc
+index 13982951..34b51276 100644
+--- a/src/win32/tip/tip_ui_handler.cc
++++ b/src/win32/tip/tip_ui_handler.cc
+@@ -107,11 +107,13 @@ void TipUiHandler::OnDeactivate(TipTextService* text_service) {
+ 
+ void TipUiHandler::OnDocumentMgrChanged(TipTextService* text_service,
+                                         ITfDocumentMgr* document_manager) {
++  HideCatjContextPreview(text_service);
+   UpdateLanguageBarOnFocusChange(text_service, document_manager);
+ }
+ 
+ void TipUiHandler::OnFocusChange(TipTextService* text_service,
+                                  ITfDocumentMgr* focused_document_manager) {
++  HideCatjContextPreview(text_service);
+   TipUiHandlerConventional::OnFocusChange(text_service,
+                                           focused_document_manager);
+   UpdateLanguageBarOnFocusChange(text_service, focused_document_manager);
+@@ -122,6 +124,9 @@ bool TipUiHandler::Update(TipTextService* text_service, ITfContext* context,
+   const TipInputModeManager* input_mode_manager =
+       text_service->GetThreadContext()->GetInputModeManager();
+   const bool open = input_mode_manager->GetEffectiveOpenClose();
++  if (!open || input_mode_manager->HasPrivateInputScope()) {
++    HideCatjContextPreview(text_service);
++  }
+   const CompositionMode mozc_mode =
+       input_mode_manager->GetEffectiveConversionMode();
+   const bool result = UpdateInternal(text_service, context, read_cookie);

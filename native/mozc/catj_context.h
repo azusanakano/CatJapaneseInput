@@ -30,6 +30,9 @@ class ExtractedContext {
 ExtractedContext ExtractContext(std::string_view preceding_utf16le,
                                 bool left_clipped);
 
+// Format the same three line slots that were passed to the conversion model.
+std::string FormatContextPreview(const ContextLines& lines);
+
 }  // namespace mozc::catj
 
 #endif  // MOZC_CATJ_CATJ_CONTEXT_H_

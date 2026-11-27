@@ -18,10 +18,15 @@ if ($LASTEXITCODE -ne 0 -or $head -ne 'a4541df29db443b49f81cf54665873b68fde9efa'
     throw 'The checkout must be at the pinned Mozc commit.'
 }
 
-function Apply-CatjPatch([string] $Name) {
+function Test-CatjPatchApplied([string] $Name) {
     $patch = Join-Path $PSScriptRoot $Name
     git -C $checkout apply --check --reverse $patch 2>$null
-    if ($LASTEXITCODE -eq 0) { return }
+    return $LASTEXITCODE -eq 0
+}
+
+function Apply-CatjPatch([string] $Name) {
+    if (Test-CatjPatchApplied $Name) { return }
+    $patch = Join-Path $PSScriptRoot $Name
     git -C $checkout apply --check --whitespace=error $patch
     if ($LASTEXITCODE -ne 0) { throw "Patch preflight failed: $Name" }
     git -C $checkout apply --whitespace=error $patch
@@ -57,8 +62,14 @@ if ($null -eq $model) { return }
 Apply-CatjPatch 'catj-brand.patch'
 Apply-CatjPatch 'catj-context-package.patch'
 Apply-CatjPatch 'catj-context-licenses.patch'
-Apply-CatjPatch 'catj-context-server.patch'
-Apply-CatjPatch 'catj-context-tsf.patch'
+$previewPatch = 'catj-context-preview.patch'
+# The preview patch extends hunks in both context patches. Check its final
+# state first so staging again can refresh the model on the same checkout.
+if (-not (Test-CatjPatchApplied $previewPatch)) {
+    Apply-CatjPatch 'catj-context-server.patch'
+    Apply-CatjPatch 'catj-context-tsf.patch'
+    Apply-CatjPatch $previewPatch
+}
 
 $target = Join-Path $checkout 'src/catj'
 New-Item -ItemType Directory -Path $target -Force | Out-Null

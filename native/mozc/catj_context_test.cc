@@ -81,4 +81,17 @@ int main() {
     const auto empty = ExtractContext("", false);
     Require(empty.lines()[2].state == LineState::kEmpty, "empty acquired document");
   }
+  {
+    const auto context = ExtractContext(Utf16Le(u"\n\u304b\u3099"), false);
+    Require(mozc::catj::FormatContextPreview(context.lines()) ==
+                "変換に使った文脈\r\n2行前　［未取得］\r\n1行前　［空行］\r\n現在行　が",
+            "preview keeps line positions and shows the normalized model input");
+  }
+  {
+    const auto context = ExtractContext(
+        Utf16Le(std::u16string(127, u'x') + std::u16string(u"\0y", 2)), true);
+    Require(mozc::catj::FormatContextPreview(context.lines()).ends_with(
+                "現在行　［左端省略］" + std::string(126, 'x') + "␀y"),
+            "preview marks truncation and does not hide text after an embedded NUL");
+  }
 }
