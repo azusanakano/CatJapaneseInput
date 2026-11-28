@@ -60,15 +60,23 @@ $katakanaEntries = foreach ($entry in $entries) {
 if ($null -eq $model) { return }
 
 Apply-CatjPatch 'catj-brand.patch'
-Apply-CatjPatch 'catj-context-package.patch'
 Apply-CatjPatch 'catj-context-licenses.patch'
-$previewPatch = 'catj-context-preview.patch'
-# The preview patch extends hunks in both context patches. Check its final
-# state first so staging again can refresh the model on the same checkout.
-if (-not (Test-CatjPatchApplied $previewPatch)) {
-    Apply-CatjPatch 'catj-context-server.patch'
-    Apply-CatjPatch 'catj-context-tsf.patch'
-    Apply-CatjPatch $previewPatch
+$fieldsPatch = 'catj-context-preview-fields.patch'
+# Check the final state first. This patch extends the preview and advances
+# the settings package version.
+if (-not (Test-CatjPatchApplied $fieldsPatch)) {
+    $settingsPatch = 'catj-context-settings.patch'
+    if (-not (Test-CatjPatchApplied $settingsPatch)) {
+        Apply-CatjPatch 'catj-context-package.patch'
+        Apply-CatjPatch $settingsPatch
+    }
+    $previewPatch = 'catj-context-preview.patch'
+    if (-not (Test-CatjPatchApplied $previewPatch)) {
+        Apply-CatjPatch 'catj-context-server.patch'
+        Apply-CatjPatch 'catj-context-tsf.patch'
+        Apply-CatjPatch $previewPatch
+    }
+    Apply-CatjPatch $fieldsPatch
 }
 
 $target = Join-Path $checkout 'src/catj'

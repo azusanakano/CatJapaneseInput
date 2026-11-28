@@ -1,0 +1,39 @@
+diff --git a/src/version.bzl b/src/version.bzl
+index 67a32a0a..c95b9321 100644
+--- a/src/version.bzl
++++ b/src/version.bzl
+@@ -32,7 +32,7 @@ MAJOR = 3
+ MINOR = 35
+ 
+ # BUILD number used for the OSS version.
+-BUILD_OSS = 6364
++BUILD_OSS = 6365
+ 
+ # Number to be increased. This value may be replaced by other tools.
+ BUILD = BUILD_OSS
+diff --git a/src/win32/installer/installer_oss_64bit.wxs b/src/win32/installer/installer_oss_64bit.wxs
+index 44e4f737..050b6ada 100644
+--- a/src/win32/installer/installer_oss_64bit.wxs
++++ b/src/win32/installer/installer_oss_64bit.wxs
+@@ -151,6 +151,7 @@
+       <ComponentRef Id="MozcCacheService" />
+       <ComponentRef Id="MozcRenderer" />
+       <ComponentRef Id="MozcTool" />
++      <ComponentRef Id="CatjSettingsMenu" />
+       <?if $(var.VSConfigurationName) = "Release" ?>
+         <ComponentRef Id="msvcp140" />
+         <ComponentRef Id="msvcp140_1" />
+@@ -172,6 +173,13 @@
+       <ComponentRef Id="CreditsEn" />
+     </Feature>
+ 
++    <StandardDirectory Id="ProgramMenuFolder">
++      <Component Id="CatjSettingsMenu">
++        <Shortcut Id="CatjSettingsShortcut" Name="CatJapaneseInput の設定" Target="[#catj_tool.exe]" Arguments="--mode=config_dialog" WorkingDirectory="MozcDir" />
++        <RegistryValue Root="HKMU" Key="Software\CatJapaneseInput\Installer" Name="SettingsShortcut" Type="integer" Value="1" KeyPath="yes" />
++      </Component>
++    </StandardDirectory>
++
+     <Binary Id="mozc_installer_helper.dll" SourceFile="$(var.CustomActions64Path)" />
+ 
+     <CustomAction Id="RegisterTIP64" DllEntry="RegisterTIP" Execute="deferred" Impersonate="no" BinaryRef="mozc_installer_helper.dll" />
