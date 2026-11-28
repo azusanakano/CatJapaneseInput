@@ -61,22 +61,26 @@ if ($null -eq $model) { return }
 
 Apply-CatjPatch 'catj-brand.patch'
 Apply-CatjPatch 'catj-context-licenses.patch'
-$fieldsPatch = 'catj-context-preview-fields.patch'
-# Check the final state first. This patch extends the preview and advances
-# the settings package version.
-if (-not (Test-CatjPatchApplied $fieldsPatch)) {
-    $settingsPatch = 'catj-context-settings.patch'
-    if (-not (Test-CatjPatchApplied $settingsPatch)) {
-        Apply-CatjPatch 'catj-context-package.patch'
-        Apply-CatjPatch $settingsPatch
+$editPatch = 'catj-context-preview-edit.patch'
+# The preview patches share hunks with earlier patches. Check the newest
+# applied patch first so an existing checkout can be staged again.
+if (-not (Test-CatjPatchApplied $editPatch)) {
+    $fieldsPatch = 'catj-context-preview-fields.patch'
+    if (-not (Test-CatjPatchApplied $fieldsPatch)) {
+        $settingsPatch = 'catj-context-settings.patch'
+        if (-not (Test-CatjPatchApplied $settingsPatch)) {
+            Apply-CatjPatch 'catj-context-package.patch'
+            Apply-CatjPatch $settingsPatch
+        }
+        $previewPatch = 'catj-context-preview.patch'
+        if (-not (Test-CatjPatchApplied $previewPatch)) {
+            Apply-CatjPatch 'catj-context-server.patch'
+            Apply-CatjPatch 'catj-context-tsf.patch'
+            Apply-CatjPatch $previewPatch
+        }
+        Apply-CatjPatch $fieldsPatch
     }
-    $previewPatch = 'catj-context-preview.patch'
-    if (-not (Test-CatjPatchApplied $previewPatch)) {
-        Apply-CatjPatch 'catj-context-server.patch'
-        Apply-CatjPatch 'catj-context-tsf.patch'
-        Apply-CatjPatch $previewPatch
-    }
-    Apply-CatjPatch $fieldsPatch
+    Apply-CatjPatch $editPatch
 }
 
 $target = Join-Path $checkout 'src/catj'
