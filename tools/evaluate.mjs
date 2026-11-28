@@ -68,7 +68,8 @@ async function readModel(path, values, firstSample) {
     }
     thresholds[mode] = { minLead, minGain };
   }
-  return { dictionarySha256, thresholds, score: loadModel(data, { dictionarySha256 }) };
+  const score = loadModel(data, { dictionarySha256 });
+  return { dictionarySha256, thresholds, contextLineCount: data.version === 1 ? 3 : 7, score };
 }
 
 async function readModelBytes(path) {

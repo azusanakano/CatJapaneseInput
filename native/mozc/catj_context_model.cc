@@ -21,12 +21,13 @@ constexpr std::size_t kBuckets = 32'768;
 constexpr std::size_t kEmbedding = 32;
 constexpr std::size_t kFirst = 64;
 constexpr std::size_t kSecond = 32;
-constexpr std::size_t kInput = 10 * kEmbedding + 21;
+constexpr std::size_t InputWidth(std::size_t line_count) {
+  return (line_count + 7) * kEmbedding + line_count * 5 + 6;
+}
 constexpr std::size_t kFixedHeader = 88;
 constexpr std::size_t kHashOffset = 16;
 constexpr std::size_t kHashLength = 64;
 constexpr std::size_t kModesOffset = 80;
-constexpr std::uint32_t kFormatVersion = 1;
 constexpr std::uint32_t kUnicodeVersion = 0x00110000;
 
 enum Parameter : std::size_t {
@@ -34,19 +35,21 @@ enum Parameter : std::size_t {
   kConversion, kPrediction, kParameterCount,
 };
 
-constexpr std::array<std::size_t, kParameterCount> kLengths = {
-    kBuckets * kEmbedding, kInput * kFirst, kFirst, kFirst * kSecond, kSecond,
-    kSecond, kSecond,
-};
-constexpr auto kOffsets = [] {
+constexpr auto ParameterOffsets(std::size_t line_count) {
+  const std::array<std::size_t, kParameterCount> lengths = {
+      kBuckets * kEmbedding, InputWidth(line_count) * kFirst, kFirst,
+      kFirst * kSecond, kSecond, kSecond, kSecond};
   std::array<std::size_t, kParameterCount + 1> offsets{};
   for (std::size_t i = 0; i < kParameterCount; ++i) {
-    offsets[i + 1] = offsets[i] + kLengths[i];
+    offsets[i + 1] = offsets[i] + lengths[i];
   }
   return offsets;
-}();
+}
 constexpr std::size_t kWeightsOffset = kFixedHeader + 8 * kParameterCount;
-static_assert(ContextModel::kBinarySize == kWeightsOffset + kOffsets.back());
+static_assert(ContextModel::kBinarySize ==
+              kWeightsOffset + ParameterOffsets(kBeforeLineCount).back());
+static_assert(ContextModel::kCaretBinarySize ==
+              kWeightsOffset + ParameterOffsets(kCaretLineCount).back());
 
 template <class T>
 T ReadLittleEndian(std::string_view bytes) {
@@ -148,16 +151,16 @@ bool Embed(std::string_view text, std::span<const std::int8_t> weights,
   return true;
 }
 
-template <std::size_t N, std::size_t M>
-std::array<double, M> Dense(const std::array<double, N>& input,
+template <std::size_t M>
+std::array<double, M> Dense(std::span<const double> input,
                             std::span<const std::int8_t> weights,
                             std::span<const std::int8_t> bias,
                             double weight_scale, double bias_scale) {
   std::array<double, M> out{};
   for (std::size_t row = 0; row < M; ++row) {
     double sum = 0;
-    for (std::size_t i = 0; i < N; ++i) {
-      sum += weights[row * N + i] * input[i];
+    for (std::size_t i = 0; i < input.size(); ++i) {
+      sum += weights[row * input.size() + i] * input[i];
     }
     out[row] = std::max(sum * weight_scale + bias[row] * bias_scale, 0.0);
   }
@@ -229,8 +232,7 @@ std::optional<std::string> BoundedFeature(std::string_view text) {
 
 std::unique_ptr<ContextModel> ContextModel::Load(
     std::string_view binary, std::string_view expected_dictionary_sha256) {
-  if (binary.size() != kBinarySize || binary.substr(0, 8) != "CATJINT8" ||
-      ReadLittleEndian<std::uint32_t>(binary.substr(8, 4)) != kFormatVersion ||
+  if (binary.size() < kWeightsOffset || binary.substr(0, 8) != "CATJINT8" ||
       ReadLittleEndian<std::uint32_t>(binary.substr(12, 4)) != kUnicodeVersion ||
       std::string_view(utf8proc_unicode_version()) != "17.0.0" ||
       expected_dictionary_sha256.size() != kHashLength ||
@@ -239,6 +241,11 @@ std::unique_ptr<ContextModel> ContextModel::Load(
                      return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
                    }) ||
       binary.substr(kHashOffset, kHashLength) != expected_dictionary_sha256) {
+    return nullptr;
+  }
+  const auto version = ReadLittleEndian<std::uint32_t>(binary.substr(8, 4));
+  if (!((version == 1 && binary.size() == kBinarySize) ||
+        (version == 2 && binary.size() == kCaretBinarySize))) {
     return nullptr;
   }
   const auto modes = static_cast<std::uint8_t>(binary[kModesOffset]);
@@ -263,6 +270,7 @@ std::unique_ptr<ContextModel> ContextModel::Load(
   const auto weights = binary.substr(kWeightsOffset);
   if (weights.find(static_cast<char>(0x80)) != weights.npos) return nullptr;
   auto model = std::unique_ptr<ContextModel>(new ContextModel);
+  model->line_count_ = version == 1 ? kBeforeLineCount : kCaretLineCount;
   model->trained_modes_ = modes;
   model->scales_ = scales;
   model->weights_.resize(weights.size());
@@ -276,14 +284,16 @@ bool ContextModel::Trained(Mode mode) const {
 }
 
 double ContextModel::Score(Mode mode, const CandidateFeatures& candidate,
-                            const ContextLines& lines) const {
+                           std::span<const ContextLine> lines) const {
   if (!Trained(mode)) return 0;
   const double invalid = std::numeric_limits<double>::quiet_NaN();
-  const auto weights = [this](Parameter p) {
-    return std::span<const std::int8_t>(weights_).subspan(kOffsets[p], kLengths[p]);
+  const auto offsets = ParameterOffsets(line_count_);
+  const auto weights = [this, &offsets](Parameter p) {
+    return std::span<const std::int8_t>(weights_).subspan(
+        offsets[p], offsets[p + 1] - offsets[p]);
   };
   const auto embedding = weights(kEmbeddingWeights);
-  std::array<double, kInput> input{};
+  std::array<double, InputWidth(kCaretLineCount)> input{};
   const auto embed = [&](std::size_t slot, std::string_view text) {
     return Embed(text, embedding, scales_[kEmbeddingWeights],
                  std::span<double, kEmbedding>(input.data() + slot * kEmbedding,
@@ -297,12 +307,12 @@ double ContextModel::Score(Mode mode, const CandidateFeatures& candidate,
   for (std::size_t i = 0; i < fields.size(); ++i) {
     const auto normalized = BoundedFeature(fields[i]);
     if (!normalized && i < 3) return invalid;
-    if (normalized && !embed(lines.size() + i, *normalized)) return invalid;
+    if (normalized && !embed(line_count_ + i, *normalized)) return invalid;
   }
   const auto surface = NormalizeNfc(candidate.candidate_value);
   if (!surface) return invalid;
-  std::size_t scalar = kInput - 21;
-  for (std::size_t i = 0; i < lines.size(); ++i) {
+  std::size_t scalar = (line_count_ + 7) * kEmbedding;
+  for (std::size_t i = 0; i < std::min(lines.size(), line_count_); ++i) {
     const auto& line = lines[i];
     if (!embed(i, line.text)) return invalid;
     input[scalar++] = line.state == LineState::kText;
@@ -312,6 +322,7 @@ double ContextModel::Score(Mode mode, const CandidateFeatures& candidate,
     input[scalar++] = line.state == LineState::kText &&
                       line.text.find(*surface) != line.text.npos;
   }
+  scalar = (line_count_ + 7) * kEmbedding + line_count_ * 5;
   const double index = static_cast<double>(candidate.candidate_index.value_or(0));
   const bool has_cost = candidate.candidate_cost && candidate.baseline_cost;
   if (has_cost && (!std::isfinite(*candidate.candidate_cost) ||
@@ -327,12 +338,13 @@ double ContextModel::Score(Mode mode, const CandidateFeatures& candidate,
                       ? std::tanh((*candidate.candidate_cost - *candidate.baseline_cost) / 1024.0)
                       : 0;
 
-  const auto first = Dense<kInput, kFirst>(input, weights(kFirstWeights),
-                                           weights(kFirstBias), scales_[kFirstWeights],
-                                           scales_[kFirstBias]);
-  const auto second = Dense<kFirst, kSecond>(first, weights(kSecondWeights),
-                                             weights(kSecondBias), scales_[kSecondWeights],
-                                             scales_[kSecondBias]);
+  const auto first = Dense<kFirst>(
+      std::span<const double>(input).first(InputWidth(line_count_)),
+      weights(kFirstWeights), weights(kFirstBias), scales_[kFirstWeights],
+      scales_[kFirstBias]);
+  const auto second =
+      Dense<kSecond>(first, weights(kSecondWeights), weights(kSecondBias),
+                     scales_[kSecondWeights], scales_[kSecondBias]);
   const Parameter head = mode == Mode::kConversion ? kConversion : kPrediction;
   const auto head_weights = weights(head);
   double score = 0;

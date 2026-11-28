@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { extractContext } from '../lib/context.mjs';
+import { extractCaretContext } from '../lib/context.mjs';
 import { loadModel, trainModel } from '../lib/model.mjs';
 
 const dictionarySha256 = 'a'.repeat(64);
@@ -21,7 +21,7 @@ function example(context, intended, mode = 'conversion') {
 
 function scores(scorer, sample) {
   const segment = sample.segments[0];
-  const context = extractContext(sample.context);
+  const context = extractCaretContext(sample);
   return segment.candidates.map((candidate, candidateIndex) =>
     scorer({ sample, segment, segmentIndex: 0, candidate, candidateIndex }, context));
 }
@@ -83,4 +83,28 @@ test('untrained modes leave candidates tied at the baseline', () => {
   const prediction = example(null, '解凍', 'prediction');
   const score = loadModel(trainModel([conversion], { dictionarySha256 }), { dictionarySha256 });
   assert.deepEqual(scores(score, prediction), [0, 0]);
+});
+
+test('the v2 model distinguishes a right-hand sentence or a nearby message with no left text', () => {
+  const reply = (value, text, source) => ({
+    ...example('', value),
+    [source]: source === 'followingContext' ? text : [text],
+  });
+  const samples = [
+    reply('回答', 'をアンケートに書く。', 'followingContext'),
+    reply('解凍', 'して冷凍肉を調理する。', 'followingContext'),
+    reply('回答', 'アンケートへの回答を記入する。', 'visibleContext'),
+    reply('解凍', '冷凍庫から出した肉を解凍する。', 'visibleContext'),
+  ];
+  const model = trainModel(samples, { dictionarySha256, epochs: 450, seed: 9 });
+  assert.equal(model.version, 2);
+  const score = loadModel(model, { dictionarySha256 });
+  for (const sample of samples) {
+    const [answer, thaw] = scores(score, sample);
+    assert(sample.targets[0][0] === '回答' ? answer > thaw : thaw > answer);
+  }
+  const input = { sample: samples[0], segment: samples[0].segments[0],
+    segmentIndex: 0, candidate: candidates[0], candidateIndex: 0 };
+  assert.equal(score(input, extractCaretContext(samples[0]).slice(0, 5)),
+    score(input, extractCaretContext(samples[0])));
 });

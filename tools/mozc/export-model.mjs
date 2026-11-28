@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 
 import { loadModel } from '../../lib/model.mjs';
 
-// The byte order here is part of the CATJINT8 v1 native reader contract.
+// Both CATJINT8 versions use this parameter order and header layout.
 const parameterNames = [
   'embedding', 'firstWeights', 'firstBias', 'secondWeights', 'secondBias', 'conversion', 'prediction',
 ];
@@ -14,7 +14,7 @@ export function exportNativeModel(model) {
   loadModel(model, { dictionarySha256: model?.dictionarySha256 });
   const header = Buffer.alloc(fixedHeaderSize + parameterNames.length * 8);
   header.write('CATJINT8', 0, 'ascii');
-  header.writeUInt32LE(1, 8);
+  header.writeUInt32LE(model.version, 8);
   header.writeUInt32LE(0x00110000, 12); // Unicode 17.0.0
   header.write(model.dictionarySha256, 16, 'ascii');
   header[80] = (model.trainedModes.includes('conversion') ? 1 : 0) |

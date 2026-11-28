@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { extractContext, normalizeReading } from '../lib/context.mjs';
+import { extractCaretContext, extractContext, normalizeReading } from '../lib/context.mjs';
 
 const unavailable = {
   state: 'unavailable', text: '', readTruncated: false, retentionTruncated: false,
@@ -77,4 +77,24 @@ test('caps the feature copy again after NFC expansion', () => {
 test('unifies kana width and script before NFC without folding unrelated characters', () => {
   assert.equal(normalizeReading('カイﾄｳ・カ\u3099・ヷ・ヾ・Ａ'), 'かいとう・が・わ\u3099・ゞ・Ａ');
   assert.throws(() => normalizeReading('\ud800'), TypeError);
+});
+
+test('keeps the right side and the nearby visible line in independent slots', () => {
+  assert.deepEqual(extractCaretContext({
+    context: '川沿いで', followingContext: 'を渡る。\r\n次の行\n対象外',
+    visibleContext: ['食卓に箸を並べてください。'],
+  }), [unavailable, unavailable, present('川沿いで'), present('を渡る。'),
+    present('次の行'), present('食卓に箸を並べてください。'), unavailable]);
+  assert.deepEqual(extractCaretContext({
+    context: '', followingContext: '', visibleContext: ['か\u3099'],
+  }), [unavailable, unavailable, empty, empty, unavailable, present('が'), unavailable]);
+});
+
+test('drops a possibly split grapheme at a clipped right edge', () => {
+  const lines = extractCaretContext({
+    followingContext: '箸😀文\ud800', rightClipped: true,
+    visibleContext: [{ text: '猫👨‍', rightClipped: true }],
+  });
+  assert.deepEqual(lines[3], present('箸😀', { readTruncated: true }));
+  assert.deepEqual(lines[5], present('猫', { readTruncated: true }));
 });

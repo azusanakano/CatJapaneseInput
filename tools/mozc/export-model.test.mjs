@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 
-import { extractContext } from '../../lib/context.mjs';
+import { extractCaretContext, extractContext } from '../../lib/context.mjs';
 import { loadModel, trainModel } from '../../lib/model.mjs';
 import { exportNativeModel } from './export-model.mjs';
 
@@ -46,18 +46,24 @@ test('the native model validates the blob and matches JS INT8 scores for both co
   const dir = await mkdtemp(join(parent, 'catj-int8-test-'));
   assert.equal(dirname(resolve(dir)), parent);
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 2 }));
-  const binary = join(dir, 'context.bin');
-  await writeFile(binary, exportNativeModel(data), { flag: 'wx' });
-  const score = loadModel(data, { dictionarySha256 });
-  const expected = samples.flatMap((sample) => {
-    const segment = sample.segments[0];
-    const lines = extractContext(sample.context);
-    const values = candidates.map((candidate, candidateIndex) =>
-      score({ sample, segment, segmentIndex: 0, candidate, candidateIndex }, lines));
-    assert(values[sample.targets[0][0] === '回答' ? 0 : 1] > values[sample.targets[0][0] === '回答' ? 1 : 0]);
-    return values;
-  });
-  const actual = execFileSync(nativeProbe, [binary], { encoding: 'utf8', windowsHide: true }).trim().split(/\s+/).map(Number);
-  assert.equal(actual.length, expected.length);
-  actual.forEach((value, i) => assert(Math.abs(value - expected[i]) <= 1e-10, `${value} != ${expected[i]}`));
+  const caretSamples = samples.map(sample => ({
+    ...sample, followingContext: 'かたちを整える。', visibleContext: [sample.context.split('\n')[0]],
+  }));
+  const caretModel = trainModel(caretSamples, { dictionarySha256, epochs: 300, seed: 9 });
+  for (const [model, fixtures] of [[data, samples], [caretModel, caretSamples]]) {
+    const binary = join(dir, `context-v${model.version}.bin`);
+    await writeFile(binary, exportNativeModel(model), { flag: 'wx' });
+    const score = loadModel(model, { dictionarySha256 });
+    const expected = fixtures.flatMap((sample) => {
+      const segment = sample.segments[0];
+      const lines = model.version === 1 ? extractContext(sample.context) : extractCaretContext(sample);
+      const values = candidates.map((candidate, candidateIndex) =>
+        score({ sample, segment, segmentIndex: 0, candidate, candidateIndex }, lines));
+      assert(values[sample.targets[0][0] === '回答' ? 0 : 1] > values[sample.targets[0][0] === '回答' ? 1 : 0]);
+      return values;
+    });
+    const actual = execFileSync(nativeProbe, [binary], { encoding: 'utf8', windowsHide: true }).trim().split(/\s+/).map(Number);
+    assert.equal(actual.length, expected.length);
+    actual.forEach((value, i) => assert(Math.abs(value - expected[i]) <= 1e-10, `${value} != ${expected[i]}`));
+  }
 });

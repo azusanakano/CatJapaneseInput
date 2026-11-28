@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -13,6 +14,8 @@ namespace {
 
 using mozc::catj::BoundedFeature;
 using mozc::catj::CandidateFeatures;
+using mozc::catj::CaretContextLines;
+using mozc::catj::ContextLine;
 using mozc::catj::ContextLines;
 using mozc::catj::ContextModel;
 using mozc::catj::LineState;
@@ -29,7 +32,10 @@ void Check(bool condition, std::string_view description) {
 int Run(const std::filesystem::path& path) {
   std::ifstream input(path, std::ios::binary);
   Check(input.is_open(), "cannot open model fixture");
-  std::string bytes(ContextModel::kBinarySize, '\0');
+  const auto size = std::filesystem::file_size(path);
+  Check(size == ContextModel::kBinarySize || size == ContextModel::kCaretBinarySize,
+        "model fixture size mismatch");
+  std::string bytes(size, '\0');
   input.read(bytes.data(), bytes.size());
   Check(input.gcount() == bytes.size() && input.peek() == EOF,
         "model fixture size mismatch");
@@ -66,11 +72,15 @@ int Run(const std::filesystem::path& path) {
   for (const Mode mode : {Mode::kConversion, Mode::kPrediction}) {
     for (const std::string_view earlier : {"アンケートへの回答を集めます。",
                                           "肉を解凍します。"}) {
-      const ContextLines lines = {{
+      CaretContextLines lines = {{
           {LineState::kText, earlier},
           {LineState::kText, "作業は明日進めます。"},
           {LineState::kEmpty, ""},
       }};
+      if (model->line_count() == lines.size()) {
+        lines[3] = {LineState::kText, "かたちを整える。"};
+        lines[5] = {LineState::kText, earlier};
+      }
       CandidateFeatures features;
       features.segment_reading = "かいとう";
       features.baseline_cost = 1200;

@@ -9,7 +9,7 @@ $checkout = (Resolve-Path -LiteralPath $MozcCheckout).Path
 $model = $null
 if ($PSBoundParameters.ContainsKey('ModelPath')) {
     $model = Get-Item -LiteralPath $ModelPath
-    if ($model.PSIsContainer -or $model.Length -ne 1072752) {
+    if ($model.PSIsContainer -or $model.Length -notin 1072752, 1082224) {
         throw 'Pass a binary model produced by tools/mozc/export-model.mjs.'
     }
 }
@@ -61,10 +61,12 @@ if ($null -eq $model) { return }
 
 Apply-CatjPatch 'catj-brand.patch'
 Apply-CatjPatch 'catj-context-licenses.patch'
+$caretPatch = 'catj-caret-context.patch'
 $editPatch = 'catj-context-preview-edit.patch'
 # The preview patches share hunks with earlier patches. Check the newest
 # applied patch first so an existing checkout can be staged again.
-if (-not (Test-CatjPatchApplied $editPatch)) {
+if (-not (Test-CatjPatchApplied $caretPatch) -and
+    -not (Test-CatjPatchApplied $editPatch)) {
     $fieldsPatch = 'catj-context-preview-fields.patch'
     if (-not (Test-CatjPatchApplied $fieldsPatch)) {
         $settingsPatch = 'catj-context-settings.patch'
@@ -82,6 +84,7 @@ if (-not (Test-CatjPatchApplied $editPatch)) {
     }
     Apply-CatjPatch $editPatch
 }
+Apply-CatjPatch $caretPatch
 
 $target = Join-Path $checkout 'src/catj'
 New-Item -ItemType Directory -Path $target -Force | Out-Null
@@ -89,6 +92,12 @@ foreach ($file in @('BUILD.bazel', 'catj_context.h', 'catj_context.cc', 'catj_co
                     'catj_context_model.h', 'catj_context_model.cc', 'catj_context_model_test.cc',
                     'catj_packaged_model.h', 'catj_packaged_model.cc')) {
     Copy-Item -LiteralPath (Join-Path $source $file) -Destination (Join-Path $target $file) -Force
+}
+$win32Target = Join-Path $checkout 'src/win32/catj'
+New-Item -ItemType Directory -Path $win32Target -Force | Out-Null
+foreach ($file in @('BUILD.bazel', 'caret_context.h', 'caret_context.cc',
+                    'visible_text.h', 'visible_text.cc', 'capture_lease.h')) {
+    Copy-Item -LiteralPath (Join-Path $source "win32/$file") -Destination $win32Target -Force
 }
 $utf8proc = 'third_party/utf8proc'
 $vendor = Join-Path $target $utf8proc

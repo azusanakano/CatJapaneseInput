@@ -116,6 +116,25 @@ test('evaluates the same model with older slots masked and rejects dictionary dr
     /dictionary/u);
 });
 
+test('counts an empty reply as a baseline result when visible context is disabled or unsupported', () => {
+  const dictionarySha256 = 'a'.repeat(64);
+  const sample = {
+    mode: 'conversion', context: '', followingContext: '',
+    visibleContext: ['食卓に箸を並べてください。'],
+    segments: [segment('はし', '橋', '箸')],
+    targets: [['箸']], provenance: { dictionarySha256 },
+  };
+  const model = {
+    dictionarySha256, contextLineCount: 7,
+    score: ({ candidate }) => Number(candidate.value === '箸'),
+  };
+  let result = evaluateCases([sample], { model });
+  assert.equal(result.conversion.modelFieldContext.firstCorrect, 0);
+  assert.equal(result.conversion.modelVisibleContext.firstCorrect, 1);
+  result = evaluateCases([sample], { model: { ...model, contextLineCount: 3 } });
+  assert.equal(result.conversion.modelVisibleContext.firstCorrect, 0);
+});
+
 test('a partial prediction remains a displayed match but does not complete the target', () => {
   const result = evaluateCases([{
     mode: 'prediction',

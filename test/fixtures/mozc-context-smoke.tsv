@@ -43,3 +43,42 @@ SUBMIT_CANDIDATE	0
 EXPECT_RESULT	橋
 RESET_CONTEXT
 
+# V2 model. Identical reading and candidate set with the right side or a visible line.
+SET_CONFIG	catj_context_scope	CATJ_CONTEXT_VISIBLE
+SEND_KEYS	hashi
+EXPECT_PREEDIT	はし
+SEND_KEY_WITH_OPTION	space	context.input_field_type=NORMAL	context.catj_caret_context.version=1	context.catj_caret_context.following_utf16le="\147\060\106\060\151\060\223\060\222\060\337\230\171\060\213\060\002\060"	context.catj_caret_context.right_clipped=false
+EXPECT_CANDIDATE	0	箸
+RESET_CONTEXT
+
+SEND_KEYS	hashi
+EXPECT_PREEDIT	はし
+SEND_KEY_WITH_OPTION	henkan	context.input_field_type=NORMAL	context.catj_caret_context.version=1	context.catj_caret_context.following_utf16le="\147\060\106\060\151\060\223\060\222\060\337\230\171\060\213\060\002\060"	context.catj_caret_context.right_clipped=false
+EXPECT_CANDIDATE	0	箸
+RESET_CONTEXT
+
+SEND_KEYS	hashi
+EXPECT_PREEDIT	はし
+SEND_KEY_WITH_OPTION	space	context.input_field_type=NORMAL	context.catj_caret_context.version=1	context.catj_caret_context.nearby_first.utf16le="\337\230\123\123\153\060\270\173\222\060\046\116\171\060\146\060\117\060\140\060\125\060\104\060\002\060"
+EXPECT_CANDIDATE	0	箸
+RESET_CONTEXT
+
+SEND_KEYS	hashi
+EXPECT_PREEDIT	はし
+SEND_KEY_WITH_OPTION	henkan	context.input_field_type=NORMAL	context.catj_caret_context.version=1	context.catj_caret_context.nearby_first.utf16le="\337\230\123\123\153\060\270\173\222\060\046\116\171\060\146\060\117\060\140\060\125\060\104\060\002\060"
+EXPECT_CANDIDATE	0	箸
+RESET_CONTEXT
+
+SEND_KEYS	hashi
+EXPECT_PREEDIT	はし
+SEND_KEY_WITH_OPTION	henkan	context.input_field_type=NORMAL	context.catj_caret_context.version=1	context.catj_caret_context.nearby_first.utf16le="\335\135\153\060\157\060\260\145\127\060\104\060\113\152\114\060\102\060\212\060\176\060\131\060\002\060"
+EXPECT_CANDIDATE	0	橋
+RESET_CONTEXT
+
+SET_CONFIG	catj_context_scope	CATJ_CONTEXT_OFF
+SEND_KEYS	hashi
+SEND_KEY_WITH_OPTION	henkan	context.input_field_type=NORMAL	context.catj_caret_context.version=1	context.catj_caret_context.nearby_first.utf16le="\337\230\123\123\153\060\270\173\222\060\046\116\171\060\146\060\117\060\140\060\125\060\104\060\002\060"
+EXPECT_CANDIDATE	0	橋
+RESET_CONTEXT
+SET_CONFIG	catj_context_scope	CATJ_CONTEXT_VISIBLE
+

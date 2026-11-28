@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -22,8 +23,16 @@ struct ContextLine {
   bool retention_truncated = false;
 };
 
-// Oldest line first. Text contains no more than 128 code points in NFC.
-using ContextLines = std::array<ContextLine, 3>;
+inline constexpr std::size_t kBeforeLineCount = 3;
+inline constexpr std::size_t kAfterLineCount = 2;
+inline constexpr std::size_t kVisibleLineCount = 2;
+inline constexpr std::size_t kCaretLineCount =
+    kBeforeLineCount + kAfterLineCount + kVisibleLineCount;
+
+// Left (oldest first), right (nearest first), visible (nearest first).
+// Each slot contains at most 128 code points in NFC.
+using ContextLines = std::array<ContextLine, kBeforeLineCount>;
+using CaretContextLines = std::array<ContextLine, kCaretLineCount>;
 
 struct CandidateFeatures {
   std::string_view segment_reading;
@@ -51,19 +60,22 @@ std::optional<std::string> BoundedFeature(std::string_view text);
 class ContextModel final {
  public:
   static constexpr std::size_t kBinarySize = 1'072'752;
+  static constexpr std::size_t kCaretBinarySize = 1'082'224;
 
   static std::unique_ptr<ContextModel> Load(
       std::string_view binary, std::string_view expected_dictionary_sha256);
 
   bool Trained(Mode mode) const;
+  std::size_t line_count() const { return line_count_; }
 
   // Untrained mode yields zero. Invalid required features produce NaN so
   // the caller can retain the original order for the group.
   double Score(Mode mode, const CandidateFeatures& candidate,
-               const ContextLines& lines) const;
+               std::span<const ContextLine> lines) const;
 
  private:
   ContextModel() = default;
+  std::size_t line_count_ = kBeforeLineCount;
 
   std::uint8_t trained_modes_ = 0;
   std::array<double, 7> scales_{};

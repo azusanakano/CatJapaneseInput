@@ -94,4 +94,20 @@ int main() {
                 "現在行　［左端省略］" + std::string(126, 'x') + "␀y"),
             "preview marks truncation and does not hide text after an embedded NUL");
   }
+  {
+    using mozc::catj::ContextText;
+    const auto after = Utf16Le(u"を渡る。\r\n次の行\n対象外");
+    const auto message = Utf16Le(u"食卓に箸を並べてください。");
+    const std::array nearby = {ContextText{message}};
+    const auto context = mozc::catj::ExtractCaretContext(
+        ContextText{""}, ContextText{after}, nearby);
+    const auto lines = context.caret_lines();
+    Require(lines[2].state == LineState::kEmpty && lines[3].text == "を渡る。" &&
+                lines[4].text == "次の行" && lines[5].text == "食卓に箸を並べてください。" &&
+                lines[6].state == LineState::kUnavailable,
+            "the native snapshot keeps both sides and the nearby line independent");
+    Require(mozc::catj::FormatCaretContextPreview(lines, false).find(
+                "近くの表示文　食卓に箸を並べてください。") != std::string::npos,
+            "the preview displays the actual text used by the model");
+  }
 }

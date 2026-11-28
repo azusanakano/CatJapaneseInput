@@ -1,0 +1,10 @@
+{"id":"right-to-other-bank","mode":"conversion","reading":"はし","context":"次は","followingContext":"を渡って対岸に行く。","acceptedTexts":["橋"],"targets":[["橋"]]}
+{"id":"right-eat-udon","mode":"conversion","reading":"はし","context":"次は","followingContext":"でうどんを食べる。","acceptedTexts":["箸"],"targets":[["箸"]]}
+{"id":"visible-new-bridge","mode":"conversion","reading":"はし","context":"","followingContext":"","visibleContext":["川には新しい橋があります。"],"acceptedTexts":["橋"],"targets":[["橋"]]}
+{"id":"visible-set-table","mode":"conversion","reading":"はし","context":"","followingContext":"","visibleContext":["食卓に箸を並べてください。"],"acceptedTexts":["箸"],"targets":[["箸"]]}
+{"id":"visible-carry-utensils","mode":"conversion","reading":"はし","context":null,"visibleContext":["お弁当を食べるので箸も持ってきて。"],"acceptedTexts":["箸"],"targets":[["箸"]]}
+{"id":"visible-walk-to-park","mode":"conversion","reading":"はし","context":null,"visibleContext":["歩道橋を渡ると公園の入口です。"],"acceptedTexts":["橋"],"targets":[["橋"]]}
+{"id":"field-first-food","mode":"conversion","reading":"はし","context":"","followingContext":"でおかずを口に運ぶ。","visibleContext":["橋の近くで待ち合わせをしよう。"],"acceptedTexts":["箸"],"targets":[["箸"]]}
+{"id":"field-first-river","mode":"conversion","reading":"はし","context":"","followingContext":"を渡ると対岸の広場へ出る。","visibleContext":["お弁当用に箸を買いました。"],"acceptedTexts":["橋"],"targets":[["橋"]]}
+{"id":"baseline-japanese","mode":"conversion","reading":"にほんご","context":"","followingContext":"","visibleContext":["受付は三時からです。"],"acceptedTexts":["日本語"],"targets":[["日本語"]]}
+{"id":"baseline-tomorrow","mode":"conversion","reading":"あした","context":"天気予報を見て","followingContext":"","visibleContext":["午前は曇りそうです。"],"acceptedTexts":["明日"],"targets":[["明日"]]}

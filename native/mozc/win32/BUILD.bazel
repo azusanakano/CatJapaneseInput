@@ -1,0 +1,23 @@
+load("//:build_defs.bzl", "mozc_cc_library")
+
+package(default_visibility = ["//visibility:private"])
+
+mozc_cc_library(
+    name = "capture_lease",
+    hdrs = ["capture_lease.h"],
+    visibility = ["//win32/tip:__pkg__"],
+)
+
+mozc_cc_library(
+    name = "caret_context",
+    srcs = ["caret_context.cc", "visible_text.cc"],
+    hdrs = ["caret_context.h", "visible_text.h"],
+    linkopts = ["ole32.lib", "oleaut32.lib", "user32.lib"],
+    target_compatible_with = ["@platforms//os:windows"],
+    visibility = ["//session:__pkg__"],
+    deps = [
+        ":capture_lease",
+        "//protocol:commands_cc_proto",
+        "@com_microsoft_wil//:wil",
+    ],
+)

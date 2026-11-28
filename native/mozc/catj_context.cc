@@ -109,16 +109,90 @@ std::span<const utf8proc_int32_t> RetainSuffix(
   return start == boundaries.end() ? line.last(0) : line.subspan(*start);
 }
 
+std::span<const utf8proc_int32_t> RetainPrefix(
+    std::span<const utf8proc_int32_t> line) {
+  if (line.size() <= kRetainPoints) return line;
+  const auto boundaries = ClusterStarts(line);
+  return line.first(*std::prev(
+      std::upper_bound(boundaries.begin(), boundaries.end(), kRetainPoints)));
+}
+
+std::u16string ReadUnits(std::string_view bytes) {
+  std::u16string result;
+  result.reserve(bytes.size() / 2);
+  for (std::size_t i = 0; i < bytes.size(); i += 2) {
+    result.push_back(UnitAt(bytes, i));
+  }
+  return result;
+}
+
+void AppendPreviewLine(std::string& preview, const ContextLine& line) {
+  switch (line.state) {
+    case LineState::kUnavailable:
+      preview.append("［未取得］");
+      break;
+    case LineState::kEmpty:
+      preview.append("［空行］");
+      break;
+    case LineState::kText:
+      for (const char byte : line.text) {
+        if (byte == '\0') {
+          preview.append("␀");
+        } else {
+          preview.push_back(byte);
+        }
+      }
+      break;
+  }
+}
+
 }  // namespace
 
 ContextLines ExtractedContext::lines() const & {
-  ContextLines views;
+  const auto all = caret_lines();
+  return {all[0], all[1], all[2]};
+}
+
+CaretContextLines ExtractedContext::caret_lines() const & {
+  CaretContextLines views;
   for (std::size_t i = 0; i < views.size(); ++i) {
     const Line& line = lines_[i];
     views[i] = {line.state, line.text, line.read_truncated,
                 line.retention_truncated};
   }
   return views;
+}
+
+ExtractedContext::Line ExtractedContext::PrepareLine(
+    std::u16string_view line, bool left_clipped, bool right_clipped,
+    bool retain_suffix) {
+  Line result;
+  result.read_truncated = left_clipped || right_clipped;
+  const auto points = DecodeUtf16(line);
+  if (!points) return result;
+  std::span<const utf8proc_int32_t> complete(*points);
+  if (left_clipped) complete = complete.subspan(ConfirmedStart(*points));
+  if (right_clipped && !complete.empty()) {
+    // The following unread code point could continue the last grapheme.
+    complete = complete.first(ClusterStarts(complete).back());
+  }
+  if (result.read_truncated && complete.empty()) return result;
+  const auto retain = retain_suffix ? RetainSuffix : RetainPrefix;
+  const auto retained = retain(complete);
+  const auto normalized = NormalizeNfc(EncodeUtf8(retained));
+  if (!normalized) return result;
+  const auto normalized_points = DecodeUtf8(*normalized);
+  if (!normalized_points) return result;
+  const auto kept = retain(*normalized_points);
+  result.retention_truncated = retained.size() < complete.size() ||
+                               kept.size() < normalized_points->size();
+  if (!kept.empty()) {
+    result.text = EncodeUtf8(kept);
+    result.state = LineState::kText;
+  } else if (!result.retention_truncated) {
+    result.state = LineState::kEmpty;
+  }
+  return result;
 }
 
 ExtractedContext ExtractContext(std::string_view bytes, bool left_clipped) {
@@ -131,43 +205,67 @@ ExtractedContext ExtractContext(std::string_view bytes, bool left_clipped) {
     start += 2;
   }
 
-  std::u16string acquired;
-  acquired.reserve((bytes.size() - start) / 2);
-  for (std::size_t i = start; i < bytes.size(); i += 2) acquired.push_back(UnitAt(bytes, i));
-
+  const auto acquired = ReadUnits(bytes.substr(start));
   std::u16string_view remaining(acquired);
-  for (auto& slot : result.lines_) slot.read_truncated = left_clipped;
-  for (auto it = result.lines_.rbegin(); it != result.lines_.rend(); ++it) {
-    auto& slot = *it;
+  auto left = std::span(result.lines_).first<kBeforeLineCount>();
+  for (auto& slot : left) slot.read_truncated = left_clipped;
+  for (auto it = left.rbegin(); it != left.rend(); ++it) {
     const auto newline = remaining.find_last_of(u"\r\n\u2028\u2029");
     const bool leftmost = newline == std::u16string_view::npos;
     const auto line = leftmost ? remaining : remaining.substr(newline + 1);
-    slot.read_truncated = leftmost && left_clipped;
-    auto points = DecodeUtf16(line);
-    if (points) {
-      std::span<const utf8proc_int32_t> complete(*points);
-      if (slot.read_truncated) complete = complete.subspan(ConfirmedStart(*points));
-      if (!slot.read_truncated || !complete.empty()) {
-        const auto retained = RetainSuffix(complete);
-        if (const auto normalized = NormalizeNfc(EncodeUtf8(retained))) {
-          const auto normalized_points = DecodeUtf8(*normalized);
-          if (normalized_points) {
-            const auto kept = RetainSuffix(*normalized_points);
-            slot.retention_truncated = retained.size() < complete.size() ||
-                                       kept.size() < normalized_points->size();
-            if (!kept.empty()) {
-              slot.text = EncodeUtf8(kept);
-              slot.state = LineState::kText;
-            } else if (!slot.retention_truncated) {
-              slot.state = LineState::kEmpty;
-            }
-          }
-        }
-      }
-    }
+    *it = ExtractedContext::PrepareLine(line, leftmost && left_clipped, false,
+                                        true);
     if (leftmost) break;
     const bool crlf = remaining[newline] == u'\n' && newline > 0 && remaining[newline - 1] == u'\r';
     remaining = remaining.substr(0, newline - static_cast<std::size_t>(crlf));
+  }
+  return result;
+}
+
+ExtractedContext ExtractCaretContext(std::optional<ContextText> preceding,
+                                     std::optional<ContextText> following,
+                                     std::span<const ContextText> visible) {
+  ExtractedContext result;
+  if (preceding) {
+    result = ExtractContext(preceding->utf16le, preceding->left_clipped);
+  }
+  if (following && following->utf16le.size() % 2 == 0) {
+    constexpr std::size_t kMaxBytes = 512 * 2;
+    const bool clipped = following->right_clipped ||
+                         following->utf16le.size() > kMaxBytes;
+    const auto acquired = ReadUnits(following->utf16le.substr(0, kMaxBytes));
+    std::u16string_view remaining(acquired);
+    if (clipped && !remaining.empty() &&
+        (IsHighSurrogate(remaining.back()) || remaining.back() == u'\r')) {
+      remaining.remove_suffix(1);
+    }
+    for (std::size_t i = 0; i < kAfterLineCount; ++i) {
+      const auto newline = remaining.find_first_of(u"\r\n\u2028\u2029");
+      const bool last = newline == std::u16string_view::npos;
+      result.lines_[kBeforeLineCount + i] = ExtractedContext::PrepareLine(
+          remaining.substr(0, newline), false, clipped && last, false);
+      if (last) break;
+      remaining.remove_prefix(newline + (remaining.substr(newline, 2) == u"\r\n" ? 2 : 1));
+    }
+  }
+  for (std::size_t i = 0; i < std::min(visible.size(), kVisibleLineCount); ++i) {
+    const auto& source = visible[i];
+    if (source.utf16le.size() % 2 != 0) continue;
+    constexpr std::size_t kMaxBytes = 256 * 2;
+    const bool right_clipped = source.right_clipped ||
+                               source.utf16le.size() > kMaxBytes;
+    const auto acquired = ReadUnits(source.utf16le.substr(0, kMaxBytes));
+    std::u16string_view line(acquired);
+    if (line.find_first_of(u"\r\n\u2028\u2029") != line.npos) continue;
+    if (source.left_clipped && !line.empty() && IsLowSurrogate(line.front())) {
+      line.remove_prefix(1);
+    }
+    if (right_clipped && !line.empty() && IsHighSurrogate(line.back())) {
+      line.remove_suffix(1);
+    }
+    result.lines_[kBeforeLineCount + kAfterLineCount + i] =
+        ExtractedContext::PrepareLine(line, source.left_clipped, right_clipped,
+                                      false);
   }
   return result;
 }
@@ -181,23 +279,24 @@ std::string FormatContextPreview(const ContextLines& lines) {
     if (line.read_truncated || line.retention_truncated) {
       preview.append("［左端省略］");
     }
-    switch (line.state) {
-      case LineState::kUnavailable:
-        preview.append("［未取得］");
-        break;
-      case LineState::kEmpty:
-        preview.append("［空行］");
-        break;
-      case LineState::kText:
-        for (const char byte : line.text) {
-          if (byte == '\0') {
-            preview.append("␀");
-          } else {
-            preview.push_back(byte);
-          }
-        }
-        break;
-    }
+    AppendPreviewLine(preview, line);
+  }
+  return preview;
+}
+
+std::string FormatCaretContextPreview(std::span<const ContextLine> lines,
+                                      bool promoted) {
+  constexpr std::array<std::string_view, kCaretLineCount> labels = {
+      "入力位置の前（2行前）", "入力位置の前（1行前）", "入力位置の前",
+      "入力位置の後", "入力位置の後（次の行）", "近くの表示文", "近くの表示文"};
+  std::string preview = "変換に使った文脈";
+  if (!promoted) preview.append("［順位変更なし］");
+  for (std::size_t i = 0; i < std::min(lines.size(), labels.size()); ++i) {
+    const auto& line = lines[i];
+    if (line.state == LineState::kUnavailable && !line.read_truncated) continue;
+    preview.append("\r\n").append(labels[i]).append("　");
+    if (line.read_truncated || line.retention_truncated) preview.append("［一部省略］");
+    AppendPreviewLine(preview, line);
   }
   return preview;
 }
