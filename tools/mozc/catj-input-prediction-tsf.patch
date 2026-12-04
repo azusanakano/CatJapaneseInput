@@ -1,0 +1,222 @@
+diff --git a/src/win32/tip/tip_keyevent_handler.cc b/src/win32/tip/tip_keyevent_handler.cc
+index 3cb5913..9ce10cb 100644
+--- a/src/win32/tip/tip_keyevent_handler.cc
++++ b/src/win32/tip/tip_keyevent_handler.cc
+@@ -249,6 +249,10 @@ HRESULT OnTestKey(TipTextService* text_service, ITfContext* context,
+       input_state, mozc_context, private_context->GetClient(), keyboard.get(),
+       &next_state, &temporal_output);
+   if (!result.succeeded) {
++    if (auto* thread = text_service->GetThreadContext();
++        thread && thread->GetFocusRevision() == mozc_context.revision()) {
++      thread->ClearCatjPredictionContext();
++    }
+     *eaten = FALSE;
+     return S_OK;
+   }
+@@ -268,9 +272,28 @@ HRESULT OnTestKey(TipTextService* text_service, ITfContext* context,
+   return S_OK;
+ }
+ 
++bool IsCatjTextEntryKey(const VirtualKey& key,
++                       const KeyboardStatus& keyboard_status) {
++  if (keyboard_status.IsPressed(VK_CONTROL) ||
++      keyboard_status.IsPressed(VK_MENU) ||
++      keyboard_status.IsPressed(VK_LWIN) ||
++      keyboard_status.IsPressed(VK_RWIN)) {
++    return false;
++  }
++
++  const BYTE code = key.virtual_key();
++  return ('A' <= code && code <= 'Z') || ('0' <= code && code <= '9') ||
++         (VK_NUMPAD0 <= code && code <= VK_DIVIDE) ||
++         (VK_OEM_1 <= code && code <= VK_OEM_3) ||
++         (VK_OEM_4 <= code && code <= VK_OEM_8) || code == VK_OEM_102 ||
++         (code == VK_PACKET && key.unicode_char() >= U' ' &&
++          key.unicode_char() != 0x7f);
++}
++
+ void FillMozcContextForOnKey(
+     TipTextService* text_service, ITfContext* context,
+-    TipPrivateContext& private_context, bool candidate_key, bool eligible_key_down,
++    TipPrivateContext& private_context, bool candidate_key, bool text_entry_key,
++    bool eligible_key_down,
+     Context* mozc_context) {
+   FillMozcContextCommon(text_service, mozc_context);
+   if (!eligible_key_down) return;
+@@ -278,15 +301,17 @@ void FillMozcContextForOnKey(
+   if (!thread) return;
+   const HWND window = TipSurroundingText::GetCatjContextPreviewAnchor(text_service);
+   if (!window) {
+-    thread->catj_commits().Clear();
++    thread->ClearCatjPredictionContext();
+     return;
+   }
+ 
+   const bool composing = thread->IsCatjComposing(context);
+   if (candidate_key) mozc_context->set_catj_preview_requested(true);
+-  if (candidate_key && composing) {
+-    const auto field = TipSurroundingText::GetCatjFieldText(
+-        text_service, context, *private_context.GetClient());
++  if (composing && (candidate_key || text_entry_key)) {
++    const auto field = candidate_key
++        ? TipSurroundingText::GetCatjFieldText(
++              text_service, context, *private_context.GetClient())
++        : TipSurroundingText::GetCatjPredictionText(*thread, context, window);
+     if (field) {
+       static_assert(sizeof(wchar_t) == 2);
+       if (field->before) {
+@@ -475,8 +500,10 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+     TipThreadContext* thread = text_service->GetThreadContext();
+     const uint64_t preview_generation =
+         thread->catj_context_preview_generation();
+-    FillMozcContextForOnKey(text_service, context, *private_context,
+-                            is_conversion_key, open && is_key_down, &mozc_context);
++    FillMozcContextForOnKey(
++        text_service, context, *private_context, is_conversion_key,
++        IsCatjTextEntryKey(vk, keyboard_status), open && is_key_down,
++        &mozc_context);
+ 
+     InputState next_state;
+     const KeyEventHandlerResult result = KeyEventHandler::ImeToAsciiEx(
+@@ -484,6 +511,24 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+         ime_state, mozc_context, private_context->GetClient(), keyboard.get(),
+         &next_state, &temporal_output);
+ 
++    if (thread == text_service->GetThreadContext() &&
++        thread->GetFocusRevision() == mozc_context.revision() &&
++        input_window == ::GetFocus()) {
++      if (!result.succeeded ||
++          (result.should_be_sent_to_server &&
++           temporal_output.has_catj_allow_prediction_context() &&
++           !temporal_output.catj_allow_prediction_context())) {
++        thread->ClearCatjPredictionContext();
++      } else if (result.should_be_sent_to_server) {
++        const auto& anchor = mozc_context.catj_capture_anchor();
++        thread->SetCatjPredictionContextAllowed(
++            temporal_output.catj_allow_prediction_context() &&
++            anchor.document_generation() == thread->catj_lease() &&
++            anchor.focus_window() == reinterpret_cast<uintptr_t>(input_window) &&
++            thread->MatchesCatjLease(input_window, context));
++      }
++    }
++
+     if (!result.succeeded) {
+       // no message generated.
+       *eaten = FALSE;
+diff --git a/src/win32/tip/tip_surrounding_text.cc b/src/win32/tip/tip_surrounding_text.cc
+index bb2ce26..ea13a11 100644
+--- a/src/win32/tip/tip_surrounding_text.cc
++++ b/src/win32/tip/tip_surrounding_text.cc
+@@ -304,7 +304,7 @@ class CatjFieldTextReader final : public TipComImplements<ITfEditSession> {
+         }
+       }
+     }
+-    if (!StillFocused() || (!field.before && !field.after && !field.committed)) {
++    if (!StillFocused()) {
+       return S_FALSE;
+     }
+     text_ = std::move(field);
+@@ -622,6 +622,19 @@ std::optional<CatjFieldText> TipSurroundingText::GetCatjFieldText(
+   return std::nullopt;
+ }
+ 
++std::optional<CatjFieldText> TipSurroundingText::GetCatjPredictionText(
++    const TipThreadContext& thread, ITfContext* context, HWND editor) {
++  if (!thread.CanSendCatjPredictionContext(editor, context)) {
++    return std::nullopt;
++  }
++  const auto text = thread.CatjCommitsAtPreedit(context, editor);
++  if (text.empty()) return std::nullopt;
++
++  CatjFieldText field;
++  field.committed = CatjTextSide{Utf8ToWide(text), thread.catj_commits().clipped()};
++  return field;
++}
++
+ HWND TipSurroundingText::GetCatjContextPreviewAnchor(
+     TipTextService* text_service) {
+   TipThreadContext* thread = text_service->GetThreadContext();
+diff --git a/src/win32/tip/tip_surrounding_text.h b/src/win32/tip/tip_surrounding_text.h
+index 20e4f0d..d9a5825 100644
+--- a/src/win32/tip/tip_surrounding_text.h
++++ b/src/win32/tip/tip_surrounding_text.h
+@@ -92,6 +92,10 @@ class TipSurroundingText {
+       TipTextService* text_service, ITfContext* context,
+       client::ClientInterface& client);
+ 
++  // Reuses a verified adjacent commit for prediction without a TSF read.
++  static std::optional<CatjFieldText> GetCatjPredictionText(
++      const TipThreadContext& thread, ITfContext* context, HWND editor);
++
+   static void CacheCatjCaret(TipTextService* service, ITfContext* context,
+                             TfEditCookie cookie);
+   static void NoteCatjDocumentEdit(TipTextService* service, ITfContext* context,
+diff --git a/src/win32/tip/tip_thread_context.cc b/src/win32/tip/tip_thread_context.cc
+index be3938b..7b7269f 100644
+--- a/src/win32/tip/tip_thread_context.cc
++++ b/src/win32/tip/tip_thread_context.cc
+@@ -61,7 +61,7 @@ TipThreadContext::TipThreadContext() : input_mode_manager_(GetConfig()) {}
+ TipThreadContext::~TipThreadContext() { EndCatjComposition(); }
+ 
+ uint64_t TipThreadContext::PrepareCatjLease(HWND window, ITfContext* context) {
+-  if (catj_lease_window_ != window || catj_lease_context_ != context || !catj_lease_) {
++  if (!MatchesCatjLease(window, context)) {
+     InvalidateCatjDocument();
+     static std::atomic<uintptr_t> next = 0;
+     catj_lease_ = ++next;
+@@ -73,7 +73,7 @@ uint64_t TipThreadContext::PrepareCatjLease(HWND window, ITfContext* context) {
+ 
+ void TipThreadContext::ActivateCatjLease(HWND window, ITfContext* context) {
+   catj_composition_ = context;
+-  if (catj_lease_ && catj_lease_window_ == window && catj_lease_context_ == context) {
++  if (MatchesCatjLease(window, context)) {
+     ::SetPropW(window, kCatjCaptureLease, reinterpret_cast<HANDLE>(catj_lease_));
+   }
+ }
+@@ -85,6 +85,7 @@ void TipThreadContext::EndCatjComposition() {
+ 
+ void TipThreadContext::InvalidateCatjDocument() {
+   catj_preedit_start_.reset();
++  catj_prediction_context_allowed_ = false;
+   if (catj_lease_window_ && reinterpret_cast<uintptr_t>(
+           ::GetPropW(catj_lease_window_, kCatjCaptureLease)) == catj_lease_) {
+     ::RemovePropW(catj_lease_window_, kCatjCaptureLease);
+diff --git a/src/win32/tip/tip_thread_context.h b/src/win32/tip/tip_thread_context.h
+index ba77b08..810f913 100644
+--- a/src/win32/tip/tip_thread_context.h
++++ b/src/win32/tip/tip_thread_context.h
+@@ -87,11 +87,26 @@ class TipThreadContext {
+   bool IsCatjComposing(ITfContext* context) const {
+     return context == catj_composition_ && context != nullptr;
+   }
++  bool MatchesCatjLease(HWND window, ITfContext* context) const {
++    return catj_lease_ != 0 && catj_lease_window_ == window &&
++           catj_lease_context_ == context;
++  }
++  bool CanSendCatjPredictionContext(HWND window, ITfContext* context) const {
++    return catj_prediction_context_allowed_ && MatchesCatjLease(window, context);
++  }
++  void SetCatjPredictionContextAllowed(bool allowed) {
++    catj_prediction_context_allowed_ = allowed;
++  }
++  void ClearCatjPredictionContext() {
++    catj_prediction_context_allowed_ = false;
++    catj_commits_.Clear();
++  }
+   uint64_t catj_lease() const { return catj_lease_; }
+   void EndCatjComposition();
+ 
+   CatjPrecedingReadWindow& catj_read_window() { return catj_read_window_; }
+   CatjCommittedText& catj_commits() { return catj_commits_; }
++  const CatjCommittedText& catj_commits() const { return catj_commits_; }
+   void SetCatjPreeditStart(std::optional<LONG> start) { catj_preedit_start_ = start; }
+   std::string_view CatjCommitsAtPreedit(ITfContext* context, HWND window) const {
+     return IsCatjComposing(context) && catj_preedit_start_
+@@ -120,6 +135,7 @@ class TipThreadContext {
+   ITfContext* catj_lease_context_ = nullptr;
+   ITfContext* catj_composition_ = nullptr;
+   uintptr_t catj_lease_ = 0;
++  bool catj_prediction_context_allowed_ = false;
+   HWND catj_caret_window_ = nullptr;
+   std::optional<POINT> catj_caret_;
+   int32_t focus_revision_ = 0;

@@ -8,6 +8,7 @@
 namespace {
 
 using mozc::catj::ExtractContext;
+using mozc::catj::JoinCompositionLine;
 using mozc::catj::LineState;
 
 std::string Utf16Le(std::u16string_view text) {
@@ -74,6 +75,36 @@ int main() {
     const auto expanded = ExtractContext(Utf16Le(std::u16string(127, u'q') + u"\u0344"), false);
     Require(expanded.lines()[2].text == std::string(126, 'q') + "\xCC\x88\xCC\x81" &&
                 expanded.lines()[2].retention_truncated, "retention binds again after NFC");
+  }
+  {
+    const auto context = ExtractContext(
+        Utf16Le(u"\U0001F468\u200D\U0001F469\u200D\U0001F467" + std::u16string(123, u'x')),
+        false);
+    auto line = context.lines()[2];
+    const auto joined = JoinCompositionLine(line, "箸を", true);
+    Require(joined == std::string(123, 'x') + "箸を" &&
+                line.state == LineState::kText && line.retention_truncated,
+            "left join retains nearby captured text at a grapheme boundary");
+  }
+  {
+    mozc::catj::ContextLine line{
+        LineState::kText, "次の文", true, false};
+    const std::string composition(127, 'x');
+    const auto joined = JoinCompositionLine(line, composition, false);
+    Require(joined == composition + "次" && line.state == LineState::kText &&
+                line.read_truncated && line.retention_truncated,
+            "right join keeps the nearest captured text and prior read flag");
+  }
+  {
+    mozc::catj::ContextLine line{
+        LineState::kText, "\xE3\x81\x8B", false, false};
+    Require(JoinCompositionLine(line, "\xE3\x82\x99", true) == "\xE3\x81\x8C" &&
+                !line.retention_truncated,
+            "composition joins and normalizes across the text boundary");
+    Require(JoinCompositionLine(line, "", false).empty() &&
+                JoinCompositionLine(line, "\xFF", true).empty() &&
+                line.text == "\xE3\x81\x8B" && !line.retention_truncated,
+            "missing or malformed composition leaves the acquired line intact");
   }
   {
     const auto context = ExtractContext("x", false);

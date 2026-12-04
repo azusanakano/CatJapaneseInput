@@ -107,6 +107,8 @@ if (-not $transparencyPatchApplied) {
     }
     Apply-CatjPatch $transparencyPatch
 }
+Apply-CatjPatch 'catj-input-prediction-server.patch'
+Apply-CatjPatch 'catj-input-prediction-tsf.patch'
 
 $target = Join-Path $checkout 'src/catj'
 New-Item -ItemType Directory -Path $target -Force | Out-Null

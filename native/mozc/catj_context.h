@@ -50,6 +50,12 @@ ExtractedContext ExtractCaretContext(std::optional<ContextText> preceding,
                                      std::span<const ContextText> visible,
                                      std::optional<ContextText> committed = std::nullopt);
 
+// Join a composition to the nearer end of a context line. On success, updates
+// line metadata and returns the owned text for the caller to bind to line.text.
+// Empty or invalid input leaves the line unchanged.
+std::string JoinCompositionLine(ContextLine& line, std::string_view composition,
+                                bool retain_suffix);
+
 // Format the same three line slots that were passed to the conversion model.
 std::string FormatContextPreview(const ContextLines& lines);
 std::string FormatCaretContextPreview(std::span<const ContextLine> lines,

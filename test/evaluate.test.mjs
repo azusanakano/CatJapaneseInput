@@ -135,6 +135,32 @@ test('counts an empty reply as a baseline result when visible context is disable
   assert.equal(result.conversion.modelVisibleContext.firstCorrect, 0);
 });
 
+test('evaluates an in-progress sentence when document context is unavailable', () => {
+  const dictionarySha256 = 'a'.repeat(64);
+  const sample = {
+    mode: 'conversion', context: null,
+    segments: [segment('ゆうしょくで', '夕食で'), segment('はし', '橋', '箸')],
+    targets: [['夕食で', '箸']], provenance: { dictionarySha256 },
+  };
+  const model = {
+    dictionarySha256, contextLineCount: 3,
+    score: ({ candidate }) => Number(candidate.value === '箸'),
+  };
+  const result = evaluateCases([sample], { model });
+  assert.equal(result.conversion.baseline.firstCorrect, 0);
+  assert.equal(result.conversion.modelThreeLines.firstCorrect, 1);
+
+  const following = {
+    ...sample,
+    segments: [segment('はし', '橋', '箸'), segment('でたべる', 'で食べる')],
+    targets: [['箸', 'で食べる']],
+  };
+  assert.equal(evaluateCases([following], {
+    model: { ...model, contextLineCount: 7 },
+  }).conversion.modelThreeLines.firstCorrect, 1);
+  assert.equal(evaluateCases([following], { model }).conversion.modelThreeLines.firstCorrect, 0);
+});
+
 test('a partial prediction remains a displayed match but does not complete the target', () => {
   const result = evaluateCases([{
     mode: 'prediction',

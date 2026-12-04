@@ -46,3 +46,11 @@
 {"id":"lecture-right","mode":"conversion","reading":"こうえん","context":"","followingContext":"を壇上で聴衆に向けて行う。","acceptedTexts":["講演"],"targets":[["講演"]]}
 {"id":"public-park-visible","mode":"conversion","reading":"こうえん","context":"","visibleContext":["駅前の公園で待ち合わせしましょう。"],"acceptedTexts":["公園"],"targets":[["公園"]]}
 {"id":"lecture-visible","mode":"conversion","reading":"こうえん","context":"","visibleContext":["講演の資料を受付でお配りします。"],"acceptedTexts":["講演"],"targets":[["講演"]]}
+{"id":"answer-prediction-prefix","mode":"prediction","reading":"かいと","context":"アンケートへの回答を集めています。\n作業は明日進めます。\n","acceptedTexts":["回答"]}
+{"id":"thaw-prediction-prefix","mode":"prediction","reading":"かいと","context":"冷凍した肉を解凍します。\n作業は明日進めます。\n","acceptedTexts":["解凍"]}
+{"id":"answer-prediction-left","mode":"prediction","reading":"かいとう","context":"質問票を受け取ったので、これから","acceptedTexts":["回答"]}
+{"id":"thaw-prediction-left","mode":"prediction","reading":"かいとう","context":"冷凍庫から魚を出したので、これから","acceptedTexts":["解凍"]}
+{"id":"public-park-prediction-right","mode":"prediction","reading":"こうえん","context":"","followingContext":"の遊具で子どもたちと遊びます。","acceptedTexts":["公園"]}
+{"id":"lecture-prediction-right","mode":"prediction","reading":"こうえん","context":"","followingContext":"を来場者に向けて行います。","acceptedTexts":["講演"]}
+{"id":"bridge-prediction-visible","mode":"prediction","reading":"はし","context":"","visibleContext":["川に架かる橋の位置を教えてください。"],"acceptedTexts":["橋"]}
+{"id":"chopsticks-prediction-visible","mode":"prediction","reading":"はし","context":"","visibleContext":["食卓に並べる箸を用意してください。"],"acceptedTexts":["箸"]}

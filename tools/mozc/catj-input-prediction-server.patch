@@ -1,0 +1,793 @@
+diff --git a/src/engine/catj_reranker.cc b/src/engine/catj_reranker.cc
+index ea49ad3..7709adc 100644
+--- a/src/engine/catj_reranker.cc
++++ b/src/engine/catj_reranker.cc
+@@ -7,7 +7,10 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <limits>
++#include <optional>
++#include <string>
+ #include <string_view>
++#include <utility>
+ 
+ #include "absl/functional/function_ref.h"
+ #include "catj/catj_context_model.h"
+@@ -39,17 +42,63 @@ std::string_view HeadValue(const Segment* segment) {
+   return segment->candidate(0).value;
+ }
+ 
++std::string_view CompositionValue(const Segment& segment) {
++  if (segment.candidates_size() > 0) {
++    const Candidate& head = segment.candidate(0);
++    if (!head.value.empty() && head.effective_converted_segment_count() == 1 &&
++        (head.attributes & (Attribute::COMMAND_CANDIDATE |
++                            Attribute::PARTIALLY_KEY_CONSUMED)) == 0) {
++      return head.value;
++    }
++  }
++  return segment.key();
++}
++
++std::string GetCompositionSide(const Segments& segments, size_t focus,
++                               bool before) {
++  constexpr size_t kMaxContextSegments = 8;
++  constexpr size_t kMaxBytes = 4 * 128;
++  const size_t available =
++      before ? focus : segments.conversion_segments_size() - focus - 1;
++  std::string text;
++  for (size_t distance = 1; distance <= std::min(available, kMaxContextSegments);
++       ++distance) {
++    const auto piece = CompositionValue(segments.conversion_segment(
++        before ? focus - distance : focus + distance));
++    if (piece.empty() || piece.size() > kMaxBytes - text.size()) break;
++    std::string extended = text;
++    if (before) {
++      extended.insert(0, piece);
++    } else {
++      extended.append(piece);
++    }
++    if (!catj::BoundedFeature(extended)) break;
++    text = std::move(extended);
++  }
++  return catj::NormalizeNfc(text).value_or(std::string());
++}
++
+ }  // namespace
+ 
+-bool TryRerankCatjConversion(
+-    Segments& segments,
+-    absl::FunctionRef<double(const catj::CandidateFeatures&)> score,
+-    std::chrono::steady_clock::time_point deadline, bool* compared) {
+-  if (compared) *compared = false;
++CatjCompositionContext GetCatjCompositionContext(const Segments& segments,
++                                                 size_t focus) {
++  if (focus >= segments.conversion_segments_size()) return {};
++  return {GetCompositionSide(segments, focus, true),
++          GetCompositionSide(segments, focus, false)};
++}
++
++bool TryRerankCatjCandidates(
++    Segments& segments, catj::Mode mode,
++    absl::FunctionRef<double(const catj::CandidateFeatures&, size_t)> score,
++    std::chrono::steady_clock::time_point deadline,
++    std::optional<size_t>* compared_segment) {
++  if (compared_segment) compared_segment->reset();
+   const auto expired = [deadline] {
+     return std::chrono::steady_clock::now() >= deadline;
+   };
+   const size_t size = segments.conversion_segments_size();
++  const bool prediction = mode == catj::Mode::kPrediction;
++  if (prediction && size != 1) return false;
+   int considered_segments = 0;
+   for (size_t index = 0; index < size; ++index) {
+     if (expired() || considered_segments == kMaxSegments) return false;
+@@ -68,7 +117,8 @@ bool TryRerankCatjConversion(
+     }
+     if (normal_slots < 2) continue;
+     ++considered_segments;
+-    if (!catj::BoundedFeature(segment.key())) continue;
++    const auto reading = catj::BoundedFeature(segment.key());
++    if (!reading) continue;
+ 
+     const Segment* previous =
+         index > 0 ? &segments.conversion_segment(index - 1) : nullptr;
+@@ -82,9 +132,11 @@ bool TryRerankCatjConversion(
+       if (expired()) return false;
+       const int candidate_index = indices[slot];
+       const Candidate& candidate = segment.candidate(candidate_index);
++      const auto candidate_reading = catj::BoundedFeature(candidate.key);
+       if (candidate.effective_converted_segment_count() != 1 ||
+           (candidate.attributes & Attribute::PARTIALLY_KEY_CONSUMED) != 0 ||
+-          !catj::BoundedFeature(candidate.key) ||
++          !candidate_reading ||
++          (prediction && !candidate_reading->starts_with(*reading)) ||
+           !catj::BoundedFeature(candidate.value)) {
+         if (slot == 0) break;
+         continue;
+@@ -102,7 +154,7 @@ bool TryRerankCatjConversion(
+           .candidate_index = static_cast<size_t>(candidate_index),
+           .candidate_cost = static_cast<double>(candidate.cost),
+           .baseline_cost = static_cast<double>(base.cost),
+-      });
++      }, index);
+       if (!std::isfinite(value)) {
+         count = 0;
+         break;
+@@ -112,7 +164,7 @@ bool TryRerankCatjConversion(
+     }
+     if (expired()) return false;
+     if (count < 2) continue;
+-    if (compared) *compared = true;
++    if (compared_segment) *compared_segment = index;
+ 
+     const int best = static_cast<int>(
+         std::max_element(scores.begin(), scores.begin() + count) - scores.begin());
+diff --git a/src/engine/catj_reranker.h b/src/engine/catj_reranker.h
+index e80f134..944f8be 100644
+--- a/src/engine/catj_reranker.h
++++ b/src/engine/catj_reranker.h
+@@ -2,6 +2,9 @@
+ #define MOZC_ENGINE_CATJ_RERANKER_H_
+ 
+ #include <chrono>
++#include <cstddef>
++#include <optional>
++#include <string>
+ 
+ #include "absl/functional/function_ref.h"
+ #include "catj/catj_context_model.h"
+@@ -9,14 +12,22 @@
+ 
+ namespace mozc::engine {
+ 
++struct CatjCompositionContext {
++  std::string before;
++  std::string after;
++};
++
++CatjCompositionContext GetCatjCompositionContext(const Segments& segments,
++                                                 size_t focus);
++
+ // Reorders at most one newly generated segment, before assigning list IDs.
+ // Returns false without mutation if no eligible score beats both margins
+ // or the operation runs out of time.
+-bool TryRerankCatjConversion(
+-    Segments& segments,
+-    absl::FunctionRef<double(const catj::CandidateFeatures&)> score,
++bool TryRerankCatjCandidates(
++    Segments& segments, catj::Mode mode,
++    absl::FunctionRef<double(const catj::CandidateFeatures&, size_t)> score,
+     std::chrono::steady_clock::time_point deadline,
+-    bool* compared = nullptr);
++    std::optional<size_t>* compared_segment = nullptr);
+ 
+ }  // namespace mozc::engine
+ 
+diff --git a/src/engine/catj_reranker_test.cc b/src/engine/catj_reranker_test.cc
+index 2f8a862..f3c7b3a 100644
+--- a/src/engine/catj_reranker_test.cc
++++ b/src/engine/catj_reranker_test.cc
+@@ -45,8 +45,8 @@ TEST(CatjRerankerTest, PromotesLeftmostAndPreservesProtectedPositions) {
+   AddCandidate(right, "base");
+   AddCandidate(right, "best");
+ 
+-  EXPECT_TRUE(TryRerankCatjConversion(
+-      segments, [](const catj::CandidateFeatures& candidate) {
++  EXPECT_TRUE(TryRerankCatjCandidates(
++      segments, catj::Mode::kConversion, [](const catj::CandidateFeatures& candidate, size_t) {
+         EXPECT_NE(candidate.candidate_value, "protected");
+         return candidate.candidate_value == "best" ? 2.0 : 0.0;
+       },
+@@ -67,8 +67,8 @@ TEST(CatjRerankerTest, DoesNotReplaceACandidateAfterItsDeadline) {
+   AddCandidate(segment, "best");
+   const TimePoint deadline = std::chrono::steady_clock::now() +
+                              std::chrono::milliseconds(25);
+-  EXPECT_FALSE(TryRerankCatjConversion(
+-      segments, [&](const catj::CandidateFeatures& candidate) {
++  EXPECT_FALSE(TryRerankCatjCandidates(
++      segments, catj::Mode::kConversion, [&](const catj::CandidateFeatures& candidate, size_t) {
+         if (candidate.candidate_value == "base") return 0.0;
+         std::this_thread::sleep_until(deadline);
+         return 2.0;
+@@ -84,8 +84,8 @@ TEST(CatjRerankerTest, NeverScoresPastEightNormalSlots) {
+   for (int i = 0; i < 7; ++i) AddCandidate(segment, "ordinary");
+   AddCandidate(segment, "ninth");
+   int scored = 0;
+-  EXPECT_FALSE(TryRerankCatjConversion(
+-      segments, [&](const catj::CandidateFeatures& candidate) {
++  EXPECT_FALSE(TryRerankCatjCandidates(
++      segments, catj::Mode::kConversion, [&](const catj::CandidateFeatures& candidate, size_t) {
+         ++scored;
+         EXPECT_NE(candidate.candidate_value, "ninth");
+         return 0.0;
+@@ -103,8 +103,8 @@ TEST(CatjRerankerTest, KeepsCrossSegmentAndPartialCandidatesInTheirSlots) {
+   AddCandidate(segment, "partial", Attribute::PARTIALLY_KEY_CONSUMED);
+   AddCandidate(segment, "best");
+   AddCandidate(AddSegment(segments), "next");
+-  EXPECT_TRUE(TryRerankCatjConversion(
+-      segments, [](const catj::CandidateFeatures& candidate) {
++  EXPECT_TRUE(TryRerankCatjCandidates(
++      segments, catj::Mode::kConversion, [](const catj::CandidateFeatures& candidate, size_t) {
+         EXPECT_NE(candidate.candidate_value, "cross-segment");
+         EXPECT_NE(candidate.candidate_value, "partial");
+         return candidate.candidate_value == "base" ? 0.0 : 2.0;
+@@ -120,15 +120,15 @@ TEST(CatjRerankerTest, RejectsInvalidScoresAndExpirations) {
+   Segment& segment = AddSegment(segments);
+   AddCandidate(segment, "base");
+   AddCandidate(segment, "best");
+-  EXPECT_FALSE(TryRerankCatjConversion(
+-      segments, [](const catj::CandidateFeatures& candidate) {
++  EXPECT_FALSE(TryRerankCatjCandidates(
++      segments, catj::Mode::kConversion, [](const catj::CandidateFeatures& candidate, size_t) {
+         return candidate.candidate_value == "base"
+                    ? std::numeric_limits<double>::quiet_NaN()
+                    : 1.0;
+       }, TimePoint::max()));
+   int scored = 0;
+-  EXPECT_FALSE(TryRerankCatjConversion(
+-      segments, [&](const catj::CandidateFeatures&) {
++  EXPECT_FALSE(TryRerankCatjCandidates(
++      segments, catj::Mode::kConversion, [&](const catj::CandidateFeatures&, size_t) {
+         ++scored;
+         return 1.0;
+       }, TimePoint::min()));
+@@ -136,5 +136,45 @@ TEST(CatjRerankerTest, RejectsInvalidScoresAndExpirations) {
+   EXPECT_EQ(segment.candidate(0).value, "base");
+ }
+ 
++TEST(CatjRerankerTest, CollectsOtherSegmentsOfTheCurrentSentence) {
++  Segments segments;
++  AddCandidate(AddSegment(segments), "夕食で");
++  AddCandidate(AddSegment(segments), "箸");
++  AddCandidate(AddSegment(segments), "を");
++  AddCandidate(AddSegment(segments), "使う");
++
++  const auto context = GetCatjCompositionContext(segments, 1);
++  EXPECT_EQ(context.before, "夕食で");
++  EXPECT_EQ(context.after, "を使う");
++}
++
++TEST(CatjRerankerTest, PredictsWithFullReadingAndPreservesOtherSlots) {
++  Segments segments;
++  Segment& segment = AddSegment(segments);
++  segment.set_key("かいと");
++  AddCandidate(segment, "回答");
++  AddCandidate(segment, "海");
++  AddCandidate(segment, "解凍", Attribute::PARTIALLY_KEY_CONSUMED);
++  AddCandidate(segment, "解凍");
++  segment.mutable_candidate(0)->key = "かいとう";
++  segment.mutable_candidate(1)->key = "かい";
++  segment.mutable_candidate(2)->key = "かいとう";
++  segment.mutable_candidate(3)->key = "カイトウ";
++
++  EXPECT_TRUE(TryRerankCatjCandidates(
++      segments, catj::Mode::kPrediction,
++      [](const catj::CandidateFeatures& candidate, size_t index) {
++        EXPECT_EQ(index, 0);
++        EXPECT_NE(candidate.candidate_index, 1);
++        EXPECT_NE(candidate.candidate_index, 2);
++        return candidate.candidate_value == "解凍" ? 2.0 : 0.0;
++      },
++      TimePoint::max()));
++  EXPECT_EQ(segment.candidate(0).value, "解凍");
++  EXPECT_EQ(segment.candidate(1).value, "海");
++  EXPECT_EQ(segment.candidate(2).attributes, Attribute::PARTIALLY_KEY_CONSUMED);
++  EXPECT_EQ(segment.candidate(3).value, "回答");
++}
++
+ }  // namespace
+ }  // namespace mozc::engine
+diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
+index 3e37ea5..3e9c0ee 100644
+--- a/src/engine/engine_converter.cc
++++ b/src/engine/engine_converter.cc
+@@ -43,6 +43,7 @@
+ #include <optional>
+ #include <span>
+ #include <string>
++#include <string_view>
+ #include <utility>
+ #include <vector>
+ 
+@@ -110,6 +111,54 @@ int32_t CalculateCursorOffset(absl::string_view committed_text) {
+   // If committed_text is a bracket pair, set the cursor in the middle.
+   return Util::IsBracketPairText(committed_text) ? -1 : 0;
+ }
++#ifdef _WIN32
++catj::ExtractedContext ExtractCatjContext(const commands::Context& snapshot,
++                                          bool& from_commits) {
++  std::optional<catj::ContextText> before, after, committed;
++  if (snapshot.has_catj_preceding_utf16le() && snapshot.has_catj_left_clipped() &&
++      snapshot.catj_preceding_utf16le().size() <= 2048) {
++    before = catj::ContextText{snapshot.catj_preceding_utf16le(),
++                               snapshot.catj_left_clipped()};
++  }
++  std::array<catj::ContextText, catj::kVisibleLineCount> visible;
++  size_t count = 0;
++  const auto& caret = snapshot.catj_caret_context();
++  if (caret.version() == 1) {
++    // A live left side wins, including a confirmed field start.
++    if (!snapshot.has_catj_preceding_utf16le() && !snapshot.has_catj_left_clipped() &&
++        caret.has_committed_utf16le() && caret.has_committed_left_clipped() &&
++        !caret.committed_utf16le().empty() && caret.committed_utf16le().size() <= 1536 &&
++        caret.committed_utf16le().size() % 2 == 0) {
++      committed = catj::ContextText{caret.committed_utf16le(), caret.committed_left_clipped()};
++    }
++    if (caret.has_following_utf16le() && caret.has_right_clipped() &&
++        caret.following_utf16le().size() <= 1024) {
++      after = catj::ContextText{caret.following_utf16le(), false, caret.right_clipped()};
++    }
++    for (const auto* text : {&caret.nearby_first(), &caret.nearby_second()}) {
++      if (text->has_utf16le() && text->utf16le().size() <= 512) {
++        visible[count++] = {text->utf16le(), text->left_clipped(), text->right_clipped()};
++      }
++    }
++  }
++  from_commits = committed.has_value();
++  return catj::ExtractCaretContext(before, after, std::span(visible).first(count), committed);
++}
++
++bool HasCatjText(std::span<const catj::ContextLine> lines) {
++  return std::any_of(lines.begin(), lines.end(), [](const catj::ContextLine& line) {
++    return line.state == catj::LineState::kText;
++  });
++}
++
++bool HasFullCatjPrediction(const composer::Composer& composer,
++                          const ConversionRequest& request) {
++  return composer.GetCursor() == composer.GetLength() &&
++         !request.IsZeroQuerySuggestion() &&
++         request.key() == composer.GetQueryForConversion();
++}
++#endif  // _WIN32
++
+ }  // namespace
+ 
+ EngineConverter::EngineConverter(
+@@ -184,68 +233,85 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+   }
+ 
+ #ifdef _WIN32
++  RerankCatjCandidates(conversion_request, preferences, catj::Mode::kConversion);
++#endif
++
++  segment_index_ = 0;
++  state_ = CONVERSION;
++  // If TalkBack is enabled, the candidate list should be always visible to
++  // propagate the candidate words to TalkBack. Otherwise, the candidate list
++  // is not visible on the first conversion.
++  candidate_list_visible_ = request_->is_a11y_talkback_enabled();
++  UpdateCandidateList();
++  InitializeSelectedCandidateIndices();
++  return true;
++}
++
++#ifdef _WIN32
++void EngineConverter::RerankCatjCandidates(
++    const ConversionRequest& request, const ConversionPreferences& preferences,
++    catj::Mode mode) {
+   const commands::Context* snapshot = preferences.catj_context;
++  if (request.incognito_mode()) return;
++
+   std::string_view unused_reason = "文章を取得できませんでした";
+   if (snapshot && snapshot->has_input_field_type() &&
+-      snapshot->input_field_type() == commands::Context::NORMAL &&
+-      !conversion_request.incognito_mode()) {
+-    std::optional<catj::ContextText> before, after, committed;
+-    if (snapshot->has_catj_preceding_utf16le() && snapshot->has_catj_left_clipped() &&
+-        snapshot->catj_preceding_utf16le().size() <= 2048) {
+-      before = catj::ContextText{snapshot->catj_preceding_utf16le(),
+-                                 snapshot->catj_left_clipped()};
+-    }
+-    std::array<catj::ContextText, catj::kVisibleLineCount> visible;
+-    size_t count = 0;
+-    const auto& caret = snapshot->catj_caret_context();
+-    if (caret.version() == 1) {
+-      // A live TSF or UIA left side wins, even at a confirmed field start.
+-      if (!snapshot->has_catj_preceding_utf16le() && !snapshot->has_catj_left_clipped() &&
+-          caret.has_committed_utf16le() && caret.has_committed_left_clipped() &&
+-          !caret.committed_utf16le().empty() && caret.committed_utf16le().size() <= 1536 &&
+-          caret.committed_utf16le().size() % 2 == 0) {
+-        committed = catj::ContextText{caret.committed_utf16le(), caret.committed_left_clipped()};
+-      }
+-      if (caret.has_following_utf16le() && caret.has_right_clipped() &&
+-          caret.following_utf16le().size() <= 1024) {
+-        after = catj::ContextText{caret.following_utf16le(), false,
+-                                  caret.right_clipped()};
+-      }
+-      for (const auto* text : {&caret.nearby_first(), &caret.nearby_second()}) {
+-        if (text->has_utf16le() && text->utf16le().size() <= 512) {
+-          visible[count++] = {text->utf16le(), text->left_clipped(),
+-                              text->right_clipped()};
+-        }
+-      }
+-    }
+-    if (!catj_context_model_ || !catj_context_model_->Trained(catj::Mode::kConversion)) {
++      snapshot->input_field_type() == commands::Context::NORMAL) {
++    if (!catj_context_model_ || !catj_context_model_->Trained(mode)) {
+       unused_reason = "対応するモデルを読み込めませんでした";
+-    } else if (before || committed || after || count != 0) {
++    } else {
++      // Both paths share one scoring budget and finish before assigning IDs.
+       static std::mutex scoring_mutex;
+       const std::unique_lock lock(scoring_mutex, std::try_to_lock);
+       unused_reason = "処理時間内に採点できませんでした";
+       if (lock.owns_lock()) {
+         const auto deadline = std::chrono::steady_clock::now() +
+                               std::chrono::milliseconds(2);
+-        const auto extracted = catj::ExtractCaretContext(
+-            before, after, std::span(visible).first(count), committed);
+-        const auto all_lines = extracted.caret_lines();
+-        const auto lines = std::span(all_lines).first(catj_context_model_->line_count());
+-        if (std::none_of(lines.begin(), lines.end(), [](const catj::ContextLine& line) {
+-              return line.state == catj::LineState::kText;
+-            })) {
++        bool from_commits = false;
++        const auto extracted = ExtractCatjContext(*snapshot, from_commits);
++        auto all_lines = extracted.caret_lines();
++        const auto lines =
++            std::span(all_lines).first(catj_context_model_->line_count());
++        const bool has_document_text = HasCatjText(lines);
++        const bool use_composition = mode == catj::Mode::kConversion &&
++                                     segments_.conversion_segments_size() > 1;
++        if (!has_document_text && !use_composition) {
+           unused_reason = "採点に使える文章がありません";
+         } else {
+-          bool compared = false;
+-          const bool promoted = TryRerankCatjConversion(
+-              segments_,
+-              [&](const catj::CandidateFeatures& candidate) {
+-                return catj_context_model_->Score(catj::Mode::kConversion, candidate, lines);
++          std::optional<size_t> prepared_segment;
++          std::string before, after;
++          const auto prepare = [&](size_t index) {
++            if (!use_composition || prepared_segment == index) return;
++            prepared_segment = index;
++            const auto composition = GetCatjCompositionContext(segments_, index);
++            all_lines = extracted.caret_lines();
++            auto& left = all_lines[catj::kBeforeLineCount - 1];
++            auto& right = all_lines[catj::kBeforeLineCount];
++            before = catj::JoinCompositionLine(left, composition.before, true);
++            if (lines.size() > catj::kBeforeLineCount) {
++              after = catj::JoinCompositionLine(right, composition.after, false);
++            }
++            if (!before.empty()) left.text = before;
++            if (!after.empty()) right.text = after;
++          };
++          std::optional<size_t> compared_segment;
++          const bool promoted = TryRerankCatjCandidates(
++              segments_, mode,
++              [&](const catj::CandidateFeatures& candidate, size_t index) {
++                prepare(index);
++                if (!HasCatjText(lines)) {
++                  return std::numeric_limits<double>::quiet_NaN();
++                }
++                return catj_context_model_->Score(mode, candidate, lines);
+               },
+-              deadline, &compared);
+-          if (compared && preferences.catj_context_preview) {
++              deadline, &compared_segment);
++          if (compared_segment && preferences.catj_context_preview) {
++            prepare(*compared_segment);
+             *preferences.catj_context_preview =
+-                catj::FormatCaretContextPreview(lines, promoted, committed.has_value());
++                catj::FormatCaretContextPreview(lines, promoted, from_commits);
++            if (!before.empty() || !after.empty()) {
++              preferences.catj_context_preview->append("\r\n［入力中の文を含む］");
++            }
+           }
+           if (std::chrono::steady_clock::now() < deadline) {
+             unused_reason = "比較できる候補がありません";
+@@ -254,23 +320,12 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+       }
+     }
+   }
+-  if (preferences.catj_context_preview && preferences.catj_context_preview->empty() &&
+-      !conversion_request.incognito_mode()) {
++  if (preferences.catj_context_preview && preferences.catj_context_preview->empty()) {
+     *preferences.catj_context_preview = "変換に使った文脈\r\n［文脈の使用なし］";
+     preferences.catj_context_preview->append(unused_reason);
+   }
+-#endif
+-
+-  segment_index_ = 0;
+-  state_ = CONVERSION;
+-  // If TalkBack is enabled, the candidate list should be always visible to
+-  // propagate the candidate words to TalkBack. Otherwise, the candidate list
+-  // is not visible on the first conversion.
+-  candidate_list_visible_ = request_->is_a11y_talkback_enabled();
+-  UpdateCandidateList();
+-  InitializeSelectedCandidateIndices();
+-  return true;
+ }
++#endif  // _WIN32
+ 
+ bool EngineConverter::GetReadingText(absl::string_view source_text,
+                                      std::string* reading) {
+@@ -678,6 +733,13 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+   }
+   DCHECK_EQ(segments_.conversion_segments_size(), 1);
+ 
++#ifdef _WIN32
++  if (preferences.catj_context &&
++      HasFullCatjPrediction(composer, conversion_request)) {
++    RerankCatjCandidates(conversion_request, preferences, catj::Mode::kPrediction);
++  }
++#endif
++
+   // Copy current suggestions so that we can merge
+   // prediction/suggestions later
+   previous_suggestions_ = segments_.conversion_segment(0);
+@@ -749,6 +811,14 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+                                   &segments_);
+   }
+ 
++#ifdef _WIN32
++  // Previous suggestions already have stable positions for this reading.
++  if (predict_first && preferences.catj_context &&
++      HasFullCatjPrediction(composer, conversion_request)) {
++    RerankCatjCandidates(conversion_request, preferences, catj::Mode::kPrediction);
++  }
++#endif
++
+   segment_index_ = 0;
+   state_ = PREDICTION;
+   UpdateCandidateList();
+diff --git a/src/engine/engine_converter.h b/src/engine/engine_converter.h
+index d18561d..5872a0c 100644
+--- a/src/engine/engine_converter.h
++++ b/src/engine/engine_converter.h
+@@ -55,6 +55,7 @@ namespace mozc {
+ 
+ namespace catj {
+ class ContextModel;
++enum class Mode;
+ }  // namespace catj
+ namespace engine {
+ 
+@@ -280,6 +281,12 @@ class EngineConverter : public EngineConverterInterface {
+ 
+   friend class EngineConverterTest;
+ 
++#ifdef _WIN32
++  void RerankCatjCandidates(const ConversionRequest& request,
++                            const ConversionPreferences& preferences,
++                            catj::Mode mode);
++#endif
++
+   // Resets the result value stored at the previous command.
+   void ResetResult();
+ 
+diff --git a/src/protocol/commands.proto b/src/protocol/commands.proto
+index cf72446..d5a698c 100644
+--- a/src/protocol/commands.proto
++++ b/src/protocol/commands.proto
+@@ -1393,7 +1393,7 @@ message DeletionRange {
+   optional int32 length = 2;
+ }
+ 
+-// Next ID: 28
++// Next ID: 30
+ message Output {
+   optional uint64 id = 1 [jstype = JS_STRING];
+ 
+@@ -1494,6 +1494,8 @@ message Output {
+   optional string catj_conversion_context = 27;
+   // Allows the TIP to retain this result after a successful public-field edit.
+   optional bool catj_allow_context_commit = 28;
++  // Authorizes reusing confirmed adjacent text on a subsequent Windows key.
++  optional bool catj_allow_prediction_context = 29;
+ }
+ 
+ message Command {
+diff --git a/src/session/session.cc b/src/session/session.cc
+index 132c86a..ae7a67f 100644
+--- a/src/session/session.cc
++++ b/src/session/session.cc
+@@ -137,13 +137,43 @@ bool IsPureSpaceKey(const commands::KeyEvent& key) {
+ #ifdef _WIN32
+ bool AllowsCatjContext(const ImeContext& session, const commands::Context& field) {
+   const auto& config = session.GetConfig();
+-  return !config.incognito_mode() &&
++  return !config.incognito_mode() && !session.GetRequest().is_incognito_mode() &&
+          config.catj_context_scope() != config::Config::CATJ_CONTEXT_OFF &&
+          session.composer().GetInputFieldType() == commands::Context::NORMAL &&
+          (!field.has_input_field_type() || field.input_field_type() == commands::Context::NORMAL);
+ }
+ #endif
+ 
++void ClearCatjScoringText(commands::Context& field) {
++  field.clear_catj_preceding_utf16le();
++  field.clear_catj_left_clipped();
++  field.clear_catj_caret_context();
++}
++
++void ClearCatjScoringContext(commands::Context& field) {
++  ClearCatjScoringText(field);
++  field.clear_catj_preview_requested();
++  field.clear_catj_capture_anchor();
++}
++
++commands::Context CaptureCatjScoringContext(const commands::Input& input,
++                                            const config::Config& config) {
++  commands::Context captured = input.context();
++  const bool include_visible =
++      config.catj_context_scope() == config::Config::CATJ_CONTEXT_VISIBLE;
++  if (!include_visible && captured.has_catj_caret_context()) {
++    captured.mutable_catj_caret_context()->clear_nearby_first();
++    captured.mutable_catj_caret_context()->clear_nearby_second();
++  }
++#ifdef _WIN32
++  if (captured.has_catj_capture_anchor()) {
++    win32::MergeCatjCapture(input.id(), captured.revision(), include_visible,
++                          captured);
++  }
++#endif
++  return captured;
++}
++
+ // Set session state to the given state and also update related status.
+ void SetSessionState(const ImeContext::State state, ImeContext* context) {
+   const ImeContext::State prev_state = context->state();
+@@ -531,6 +561,12 @@ bool Session::TestSendKey(commands::Command* command) {
+ bool Session::SendKey(commands::Command* command) {
+   UpdateTime();
+   UpdatePreferences(command);
++#ifdef _WIN32
++  if (command->input().has_context() &&
++      !AllowsCatjContext(*context_, command->input().context())) {
++    ClearCatjScoringText(*command->mutable_input()->mutable_context());
++  }
++#endif
+   TransformInput(command->mutable_input());
+   // To support indirect IME on/off by using KeyEvent::activated, use effective
+   // state instead of directly using context_->state().
+@@ -564,6 +600,9 @@ bool Session::SendKey(commands::Command* command) {
+   const auto& config = context_->GetConfig();
+   const bool allow_context = result && input.context().has_catj_capture_anchor() &&
+                              AllowsCatjContext(*context_, input.context());
++  if (input.context().has_catj_capture_anchor()) {
++    command->mutable_output()->set_catj_allow_prediction_context(allow_context);
++  }
+   if (allow_context && command->output().has_result()) {
+     command->mutable_output()->set_catj_allow_context_commit(true);
+   }
+@@ -672,11 +711,7 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
+     // Context used for history outlives the key that supplied it.
+     commands::Context* stored = context_->mutable_client_context();
+     *stored = command->input().context();
+-    stored->clear_catj_preceding_utf16le();
+-    stored->clear_catj_left_clipped();
+-    stored->clear_catj_preview_requested();
+-    stored->clear_catj_caret_context();
+-    stored->clear_catj_capture_anchor();
++    ClearCatjScoringContext(*stored);
+   } else {
+     context_->mutable_client_context()->Clear();
+   }
+@@ -1824,12 +1859,17 @@ bool Session::CommitInternal(commands::Command* command,
+ 
+   PushUndoContext();
+ 
++  const commands::Context* field = &command->input().context();
++  commands::Context without_scoring;
++  if (field->has_catj_preceding_utf16le() || field->has_catj_caret_context()) {
++    without_scoring = *field;
++    ClearCatjScoringContext(without_scoring);
++    field = &without_scoring;
++  }
+   if (context_->state() == ImeContext::COMPOSITION) {
+-    context_->mutable_converter()->CommitPreedit(context_->composer(),
+-                                                 command->input().context());
++    context_->mutable_converter()->CommitPreedit(context_->composer(), *field);
+   } else {  // ImeContext::CONVERSION
+-    context_->mutable_converter()->Commit(context_->composer(),
+-                                          command->input().context());
++    context_->mutable_converter()->Commit(context_->composer(), *field);
+   }
+ 
+   SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
+@@ -2032,13 +2072,40 @@ bool Session::Suggest(const commands::Input& input) {
+   // cases).
+   //
+   // TODO(komatsu): Move the logic into EngineConverter.
+-  if (input.has_request_suggestion() &&
+-      input.type() == commands::Input::SEND_KEY) {
+-    ConversionPreferences conversion_preferences =
++  const bool override_suggestion =
++      input.has_request_suggestion() && input.type() == commands::Input::SEND_KEY;
++#ifdef _WIN32
++  if (input.has_context() &&
++      (input.context().has_catj_capture_anchor() ||
++       input.context().has_catj_preceding_utf16le() ||
++       input.context().has_catj_caret_context())) {
++    const auto& field = input.context();
++    commands::Context predictor_context = field;
++    ClearCatjScoringContext(predictor_context);
++
++    ConversionPreferences preferences =
+         context_->converter().conversion_preferences();
+-    conversion_preferences.request_suggestion = input.request_suggestion();
++    if (override_suggestion) {
++      preferences.request_suggestion = input.request_suggestion();
++    }
++    commands::Context captured;
++    if (preferences.request_suggestion && input.type() == commands::Input::SEND_KEY &&
++        context_->state() == ImeContext::COMPOSITION &&
++        field.revision() == context_->client_context().revision() &&
++        AllowsCatjContext(*context_, field)) {
++      captured = CaptureCatjScoringContext(input, context_->GetConfig());
++      preferences.catj_context = &captured;
++    }
++    return context_->mutable_converter()->Suggest(
++        context_->composer(), predictor_context, preferences);
++  }
++#endif
++  if (override_suggestion) {
++    ConversionPreferences preferences =
++        context_->converter().conversion_preferences();
++    preferences.request_suggestion = input.request_suggestion();
+     return context_->mutable_converter()->Suggest(
+-        context_->composer(), input.context(), conversion_preferences);
++        context_->composer(), input.context(), preferences);
+   }
+ 
+   return context_->mutable_converter()->Suggest(context_->composer(),
+@@ -2427,7 +2494,7 @@ bool Session::Convert(commands::Command* command) {
+        IsUnmodifiedSpecialKey(input.key(), commands::KeyEvent::HENKAN)) &&
+       input.has_context() &&
+       input.context().revision() == context_->client_context().revision() &&
+-      !config.incognito_mode() &&
++      !config.incognito_mode() && !context_->GetRequest().is_incognito_mode() &&
+       context_->composer().GetInputFieldType() == commands::Context::NORMAL &&
+       (!input.context().has_input_field_type() ||
+        input.context().input_field_type() == commands::Context::NORMAL)) {
+@@ -2440,19 +2507,7 @@ bool Session::Convert(commands::Command* command) {
+         context_preview = "変換に使った文脈\r\n［文脈の使用なし］設定で無効";
+       }
+     } else {
+-      captured = input.context();
+-      if (config.catj_context_scope() != config::Config::CATJ_CONTEXT_VISIBLE &&
+-          captured.has_catj_caret_context()) {
+-        captured.mutable_catj_caret_context()->clear_nearby_first();
+-        captured.mutable_catj_caret_context()->clear_nearby_second();
+-      }
+-#ifdef _WIN32
+-      if (captured.has_catj_capture_anchor()) {
+-        win32::MergeCatjCapture(input.id(), captured.revision(),
+-                              config.catj_context_scope() == config::Config::CATJ_CONTEXT_VISIBLE,
+-                              captured);
+-      }
+-#endif
++      captured = CaptureCatjScoringContext(input, config);
+       preferences.catj_context = &captured;
+     }
+   }
+@@ -2780,8 +2835,24 @@ bool Session::PredictAndConvert(commands::Command* command) {
+   }
+ 
+   command->mutable_output()->set_consumed(true);
+-  if (context_->mutable_converter()->Predict(context_->composer(),
+-                                             context_->client_context())) {
++  const bool predicted = [&] {
++#ifdef _WIN32
++    const auto& input = command->input();
++    if (input.type() == commands::Input::SEND_KEY && input.has_context() &&
++        context_->state() == ImeContext::COMPOSITION &&
++        input.context().revision() == context_->client_context().revision() &&
++        AllowsCatjContext(*context_, input.context())) {
++      const auto captured = CaptureCatjScoringContext(input, context_->GetConfig());
++      ConversionPreferences preferences = context_->converter().conversion_preferences();
++      preferences.catj_context = &captured;
++      return context_->mutable_converter()->Predict(
++          context_->composer(), context_->client_context(), preferences);
++    }
++#endif
++    return context_->mutable_converter()->Predict(context_->composer(),
++                                                   context_->client_context());
++  }();
++  if (predicted) {
+     SetSessionState(ImeContext::CONVERSION, context_.get());
+     Output(command);
+   } else {

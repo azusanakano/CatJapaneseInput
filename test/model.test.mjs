@@ -108,3 +108,28 @@ test('the v2 model distinguishes a right-hand sentence or a nearby message with 
   assert.equal(score(input, extractCaretContext(samples[0]).slice(0, 5)),
     score(input, extractCaretContext(samples[0])));
 });
+
+test('training and scoring include later composition beyond the immediately adjacent segment', () => {
+  const composition = (reading, value, intended) => ({
+    ...example(null, intended),
+    segments: [
+      { reading: 'かいとう', candidates },
+      { reading: 'して', candidates: [{ id: 0, reading: 'して', value: 'して' }] },
+      { reading, candidates: [{ id: 0, reading, value }] },
+    ],
+    targets: [[intended, 'して', value]],
+  });
+  const surveys = composition('あんけーとをへんそう', 'アンケートを返送', '回答');
+  const food = composition('れいとうにくをちょうり', '冷凍肉を調理', '解凍');
+  const model = trainModel([surveys, food], { dictionarySha256, epochs: 800, seed: 9 });
+  assert.equal(model.version, 2);
+  const score = loadModel(model, { dictionarySha256 });
+
+  for (const [sample, intendedIndex] of [[surveys, 0], [food, 1]]) {
+    const segmentIndex = 0;
+    const segment = sample.segments[segmentIndex];
+    const values = candidates.map((candidate, candidateIndex) =>
+      score({ sample, segment, segmentIndex, candidate, candidateIndex }));
+    assert(values[intendedIndex] - values[1 - intendedIndex] > 0.15);
+  }
+});

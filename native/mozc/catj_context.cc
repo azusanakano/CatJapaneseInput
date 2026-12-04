@@ -117,6 +117,24 @@ std::span<const utf8proc_int32_t> RetainPrefix(
       std::upper_bound(boundaries.begin(), boundaries.end(), kRetainPoints)));
 }
 
+struct RetainedLine {
+  std::string text;
+  bool truncated;
+};
+
+std::optional<RetainedLine> NormalizeRetainedLine(
+    std::span<const utf8proc_int32_t> complete, bool retain_suffix) {
+  const auto retain = retain_suffix ? RetainSuffix : RetainPrefix;
+  const auto retained = retain(complete);
+  const auto normalized = NormalizeNfc(EncodeUtf8(retained));
+  if (!normalized) return std::nullopt;
+  const auto normalized_points = DecodeUtf8(*normalized);
+  if (!normalized_points) return std::nullopt;
+  const auto kept = retain(*normalized_points);
+  return RetainedLine{EncodeUtf8(kept), retained.size() < complete.size() ||
+                                        kept.size() < normalized_points->size()};
+}
+
 std::u16string ReadUnits(std::string_view bytes) {
   std::u16string result;
   result.reserve(bytes.size() / 2);
@@ -177,17 +195,11 @@ ExtractedContext::Line ExtractedContext::PrepareLine(
     complete = complete.first(ClusterStarts(complete).back());
   }
   if (result.read_truncated && complete.empty()) return result;
-  const auto retain = retain_suffix ? RetainSuffix : RetainPrefix;
-  const auto retained = retain(complete);
-  const auto normalized = NormalizeNfc(EncodeUtf8(retained));
-  if (!normalized) return result;
-  const auto normalized_points = DecodeUtf8(*normalized);
-  if (!normalized_points) return result;
-  const auto kept = retain(*normalized_points);
-  result.retention_truncated = retained.size() < complete.size() ||
-                               kept.size() < normalized_points->size();
-  if (!kept.empty()) {
-    result.text = EncodeUtf8(kept);
+  auto retained = NormalizeRetainedLine(complete, retain_suffix);
+  if (!retained) return result;
+  result.retention_truncated = retained->truncated;
+  if (!retained->text.empty()) {
+    result.text = std::move(retained->text);
     result.state = LineState::kText;
   } else if (!result.retention_truncated) {
     result.state = LineState::kEmpty;
@@ -270,6 +282,25 @@ ExtractedContext ExtractCaretContext(std::optional<ContextText> preceding,
                                       false);
   }
   return result;
+}
+
+std::string JoinCompositionLine(ContextLine& line, std::string_view composition,
+                                bool retain_suffix) {
+  if (composition.empty()) return {};
+  std::string combined;
+  combined.reserve(line.text.size() + composition.size());
+  if (retain_suffix) {
+    combined.append(line.text).append(composition);
+  } else {
+    combined.append(composition).append(line.text);
+  }
+  const auto points = DecodeUtf8(combined);
+  if (!points) return {};
+  auto retained = NormalizeRetainedLine(*points, retain_suffix);
+  if (!retained || retained->text.empty()) return {};
+  line.state = LineState::kText;
+  line.retention_truncated |= retained->truncated;
+  return std::move(retained->text);
 }
 
 std::string FormatContextPreview(const ContextLines& lines) {
