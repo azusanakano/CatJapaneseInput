@@ -64,9 +64,15 @@ Apply-CatjPatch 'catj-context-licenses.patch'
 $caretPatch = 'catj-caret-context.patch'
 $fieldPatch = 'catj-field-context.patch'
 $editPatch = 'catj-context-preview-edit.patch'
+$appearancePatch = 'catj-context-preview-appearance.patch'
+$transparencyPatch = 'catj-context-preview-transparency.patch'
 # The preview patches share hunks with earlier patches. Check the newest
 # applied patch first so an existing checkout can be staged again.
-$fieldPatchApplied = Test-CatjPatchApplied $fieldPatch
+$transparencyPatchApplied = Test-CatjPatchApplied $transparencyPatch
+$appearancePatchApplied = $transparencyPatchApplied -or
+    (Test-CatjPatchApplied $appearancePatch)
+$fieldPatchApplied = $appearancePatchApplied -or
+    (Test-CatjPatchApplied $fieldPatch)
 if (-not $fieldPatchApplied -and -not (Test-CatjPatchApplied $caretPatch) -and
     -not (Test-CatjPatchApplied $editPatch)) {
     $fieldsPatch = 'catj-context-preview-fields.patch'
@@ -90,7 +96,17 @@ if (-not $fieldPatchApplied) {
     Apply-CatjPatch $caretPatch
     Apply-CatjPatch $fieldPatch
 }
-Apply-CatjPatch 'catj-version-6369.patch'
+if (-not $transparencyPatchApplied) {
+    $versionPatch = 'catj-version-6370.patch'
+    if (-not (Test-CatjPatchApplied $versionPatch)) {
+        Apply-CatjPatch 'catj-version-6369.patch'
+        Apply-CatjPatch $versionPatch
+    }
+    if (-not $appearancePatchApplied) {
+        Apply-CatjPatch $appearancePatch
+    }
+    Apply-CatjPatch $transparencyPatch
+}
 
 $target = Join-Path $checkout 'src/catj'
 New-Item -ItemType Directory -Path $target -Force | Out-Null

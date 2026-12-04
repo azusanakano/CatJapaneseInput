@@ -1,0 +1,149 @@
+diff --git a/src/version.bzl b/src/version.bzl
+index ac72d4c91a2a305ab817cee9d00720df0b2ac0e2..9e4e8a2d1c55ad8c5759de9f0854d05cd5fced13 100644
+--- a/src/version.bzl
++++ b/src/version.bzl
+@@ -32,7 +32,7 @@ MAJOR = 3
+ MINOR = 35
+ 
+ # BUILD number used for the OSS version.
+-BUILD_OSS = 6370
++BUILD_OSS = 6371
+ 
+ # Number to be increased. This value may be replaced by other tools.
+ BUILD = BUILD_OSS
+diff --git a/src/win32/tip/catj_context_preview_window.cc b/src/win32/tip/catj_context_preview_window.cc
+index 5038a2abf95d2d84df3f04595f6f3bd8b6bb1e6f..f62e1d7eb3d3b9ed01c33c9cd17d101cb10bb773 100644
+--- a/src/win32/tip/catj_context_preview_window.cc
++++ b/src/win32/tip/catj_context_preview_window.cc
+@@ -8,14 +8,18 @@
+ #include <wrl/wrappers/corewrappers.h>
+ 
+ #include <algorithm>
++#include <array>
++#include <cstddef>
++#include <cstdint>
+ #include <optional>
++#include <span>
+ #include <string>
+ #include <utility>
+ 
+ namespace mozc::win32::tsf {
+ namespace {
+ 
+-constexpr BYTE kPreviewOpacity = 224;
++constexpr BYTE kBackgroundOpacity = 153;
+ constexpr UINT kTextFormat = DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
+ 
+ POINT PreviewOrigin(const RECT& work, const RECT& editor,
+@@ -25,7 +29,8 @@ POINT PreviewOrigin(const RECT& work, const RECT& editor,
+   LONG left = editor.right - size.cx - gap;
+   LONG top = editor.top + gap;
+   if (caret) {
+-    left = caret->right + gap;
++    // A collapsed TSF range can extend to the right edge of the editor.
++    left = caret->left + gap;
+     if (left > max_left) {
+       left = caret->left - gap - size.cx;
+     }
+@@ -38,12 +43,40 @@ POINT PreviewOrigin(const RECT& work, const RECT& editor,
+           std::clamp(top, work.top, max_top)};
+ }
+ 
++void ApplyPreviewColors(std::span<uint32_t> pixels,
++                        CatjContextPreviewWindow::Colors colors) {
++  // The GDI mask contains glyph coverage. Composite the fully colored ink
++  // over the translucent background before handing the DIB to Windows.
++  std::array<uint32_t, 256> shades;
++  for (uint32_t coverage = 0; coverage < shades.size(); ++coverage) {
++    const uint32_t background_weight =
++        (colors.background_opacity * (255 - coverage) + 127) / 255;
++    const auto channel = [coverage, background_weight](BYTE ink, BYTE paper) {
++      return (ink * coverage + paper * background_weight + 127) / 255;
++    };
++    const uint32_t red =
++        channel(GetRValue(colors.foreground), GetRValue(colors.background));
++    const uint32_t green =
++        channel(GetGValue(colors.foreground), GetGValue(colors.background));
++    const uint32_t blue =
++        channel(GetBValue(colors.foreground), GetBValue(colors.background));
++    shades[coverage] =
++        ((coverage + background_weight) << 24) | (red << 16) |
++        (green << 8) | blue;
++  }
++  for (uint32_t& pixel : pixels) {
++    const uint32_t coverage =
++        ((pixel & 0xff) + ((pixel >> 8) & 0xff) + ((pixel >> 16) & 0xff)) / 3;
++    pixel = shades[coverage];
++  }
++}
++
+ }  // namespace
+ 
+ CatjContextPreviewWindow::Colors CatjContextPreviewWindow::GetSystemColors() {
+   const Colors system_colors = {::GetSysColor(COLOR_WINDOW),
+                                        ::GetSysColor(COLOR_WINDOWTEXT),
+-                                       kPreviewOpacity};
++                                kBackgroundOpacity};
+   HIGHCONTRASTW contrast = {};
+   contrast.cbSize = sizeof(contrast);
+   if (::SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast,
+@@ -76,7 +109,7 @@ CatjContextPreviewWindow::Colors CatjContextPreviewWindow::GetSystemColors() {
+     return system_colors;
+   }
+   return {RGB(background.R, background.G, background.B),
+-          RGB(foreground.R, foreground.G, foreground.B), kPreviewOpacity};
++          RGB(foreground.R, foreground.G, foreground.B), kBackgroundOpacity};
+ }
+ 
+ CatjContextPreviewWindow::~CatjContextPreviewWindow() { Hide(); }
+@@ -125,6 +158,7 @@ void CatjContextPreviewWindow::Show(HWND editor, const std::wstring& text,
+   wil::unique_hfont font;
+   if (::SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics),
+                                    &metrics, 0, scale)) {
++    metrics.lfMessageFont.lfQuality = ANTIALIASED_QUALITY;
+     font.reset(::CreateFontIndirectW(&metrics.lfMessageFont));
+   }
+   const auto old_font = wil::SelectObject(
+@@ -162,19 +196,22 @@ void CatjContextPreviewWindow::Show(HWND editor, const std::wstring& text,
+     return;
+   }
+   const RECT surface = {0, 0, size.cx, size.cy};
+-  const auto brush = static_cast<HBRUSH>(::GetStockObject(DC_BRUSH));
+-  ::SetDCBrushColor(dc.get(), colors.background);
+-  ::FillRect(dc.get(), &surface, brush);
+-  ::SetDCBrushColor(dc.get(), colors.foreground);
+-  ::FrameRect(dc.get(), &surface, brush);
++  ::FillRect(dc.get(), &surface,
++             static_cast<HBRUSH>(::GetStockObject(BLACK_BRUSH)));
++  ::FrameRect(dc.get(), &surface,
++              static_cast<HBRUSH>(::GetStockObject(WHITE_BRUSH)));
+   ::SetBkMode(dc.get(), TRANSPARENT);
+-  ::SetTextColor(dc.get(), colors.foreground);
++  ::SetTextColor(dc.get(), RGB(255, 255, 255));
+   text_rect = {margin, margin, size.cx - margin, size.cy - margin};
+   ::DrawTextW(dc.get(), text.c_str(), -1, &text_rect, kTextFormat);
++  ::GdiFlush();
++  ApplyPreviewColors({static_cast<uint32_t*>(pixels),
++                      static_cast<size_t>(size.cx) * size.cy},
++                     colors);
+ 
+   // The bitmap supplies the window contents without subclassing a host window.
+   POINT source = {};
+-  BLENDFUNCTION blend = {AC_SRC_OVER, 0, colors.opacity, 0};
++  BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+   if (!::UpdateLayeredWindow(window_, nullptr, &origin, &size, dc.get(),
+                              &source, 0, &blend, ULW_ALPHA) ||
+       !::SetWindowPos(window_, HWND_TOP, 0, 0, 0, 0,
+diff --git a/src/win32/tip/catj_context_preview_window.h b/src/win32/tip/catj_context_preview_window.h
+index 86413d6d4278575418c34f462d81a2029216a431..123294f4ef9d513986bca8160336f7266587c51f 100644
+--- a/src/win32/tip/catj_context_preview_window.h
++++ b/src/win32/tip/catj_context_preview_window.h
+@@ -19,7 +19,7 @@ class CatjContextPreviewWindow {
+   struct Colors {
+     COLORREF background;
+     COLORREF foreground;
+-    BYTE opacity;
++    BYTE background_opacity;
+   };
+   static Colors GetSystemColors();
+ 

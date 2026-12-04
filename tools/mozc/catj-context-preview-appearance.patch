@@ -1,0 +1,522 @@
+diff --git a/src/win32/tip/BUILD.bazel b/src/win32/tip/BUILD.bazel
+index f85b0a3cbd5a8ca30b628e6a2af782d36c83987d..261a077447133bdd8eb1c60987ccb7256985fa22 100644
+--- a/src/win32/tip/BUILD.bazel
++++ b/src/win32/tip/BUILD.bazel
+@@ -498,11 +498,13 @@ mozc_cc_library(
+     name = "catj_context_preview_window",
+     srcs = ["catj_context_preview_window.cc"],
+     hdrs = ["catj_context_preview_window.h"],
++    linkopts = ["runtimeobject.lib"],
+     tags = MOZC_TAGS.WIN_ONLY,
+     target_compatible_with = ["@platforms//os:windows"],
+     deps = [
+         "//bazel/win32:gdi32",
+         "//bazel/win32:user32",
++        "@com_microsoft_wil//:wil",
+     ],
+ )
+ 
+diff --git a/src/win32/tip/catj_context_preview_window.cc b/src/win32/tip/catj_context_preview_window.cc
+index b6f6721e69f857502953a6bf173e9141ef0630d5..5038a2abf95d2d84df3f04595f6f3bd8b6bb1e6f 100644
+--- a/src/win32/tip/catj_context_preview_window.cc
++++ b/src/win32/tip/catj_context_preview_window.cc
+@@ -1,34 +1,103 @@
+ #include "win32/tip/catj_context_preview_window.h"
+ 
++#include <roapi.h>
+ #include <windows.h>
++#include <wil/resource.h>
++#include <windows.ui.viewmanagement.h>
++#include <wrl/client.h>
++#include <wrl/wrappers/corewrappers.h>
+ 
+ #include <algorithm>
++#include <optional>
+ #include <string>
+ #include <utility>
+ 
+ namespace mozc::win32::tsf {
++namespace {
++
++constexpr BYTE kPreviewOpacity = 224;
++constexpr UINT kTextFormat = DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
++
++POINT PreviewOrigin(const RECT& work, const RECT& editor,
++                    const std::optional<RECT>& caret, SIZE size, LONG gap) {
++  const LONG max_left = work.right - size.cx;
++  const LONG max_top = work.bottom - size.cy;
++  LONG left = editor.right - size.cx - gap;
++  LONG top = editor.top + gap;
++  if (caret) {
++    left = caret->right + gap;
++    if (left > max_left) {
++      left = caret->left - gap - size.cx;
++    }
++    top = caret->top - gap - size.cy;
++    if (top < work.top) {
++      top = caret->bottom + gap;
++    }
++  }
++  return {std::clamp(left, work.left, max_left),
++          std::clamp(top, work.top, max_top)};
++}
++
++}  // namespace
++
++CatjContextPreviewWindow::Colors CatjContextPreviewWindow::GetSystemColors() {
++  const Colors system_colors = {::GetSysColor(COLOR_WINDOW),
++                                       ::GetSysColor(COLOR_WINDOWTEXT),
++                                       kPreviewOpacity};
++  HIGHCONTRASTW contrast = {};
++  contrast.cbSize = sizeof(contrast);
++  if (::SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast,
++                              0) &&
++      (contrast.dwFlags & HCF_HIGHCONTRASTON)) {
++    return {system_colors.background, system_colors.foreground, 255};
++  }
++
++  namespace ui = ABI::Windows::UI;
++  namespace view = ui::ViewManagement;
++  using Microsoft::WRL::ComPtr;
++  using Microsoft::WRL::Wrappers::HStringReference;
++  Microsoft::WRL::Wrappers::RoInitializeWrapper apartment(RO_INIT_SINGLETHREADED);
++  const HRESULT init_result = apartment;
++  if (FAILED(init_result) && init_result != RPC_E_CHANGED_MODE) {
++    return system_colors;
++  }
++  ComPtr<IInspectable> instance;
++  ComPtr<view::IUISettings3> settings;
++  ui::Color background = {}, foreground = {};
++  if (FAILED(::RoActivateInstance(
++          HStringReference(
++              RuntimeClass_Windows_UI_ViewManagement_UISettings).Get(),
++          &instance)) ||
++      FAILED(instance.As(&settings)) ||
++      FAILED(settings->GetColorValue(view::UIColorType_Background,
++                                     &background)) ||
++      FAILED(settings->GetColorValue(view::UIColorType_Foreground,
++                                     &foreground))) {
++    return system_colors;
++  }
++  return {RGB(background.R, background.G, background.B),
++          RGB(foreground.R, foreground.G, foreground.B), kPreviewOpacity};
++}
+ 
+ CatjContextPreviewWindow::~CatjContextPreviewWindow() { Hide(); }
+ 
+ void CatjContextPreviewWindow::Hide() {
+-  const HWND window = std::exchange(window_, nullptr);
+-  const HFONT font = std::exchange(font_, nullptr);
+-  if (window) {
++  if (const HWND window = std::exchange(window_, nullptr)) {
+     ::DestroyWindow(window);
+   }
+-  if (font) {
+-    ::DeleteObject(font);
+-  }
+ }
+ 
+-void CatjContextPreviewWindow::Show(HWND editor, const std::wstring& text) {
++void CatjContextPreviewWindow::Show(HWND editor, const std::wstring& text,
++                                   std::optional<RECT> caret, Colors colors) {
+   Hide();
+   const HWND owner = ::GetAncestor(editor, GA_ROOT);
++  const HMONITOR display =
++      caret ? ::MonitorFromPoint(POINT{caret->left, caret->top},
++                                 MONITOR_DEFAULTTONEAREST)
++            : ::MonitorFromWindow(editor, MONITOR_DEFAULTTONEAREST);
+   RECT editor_rect = {};
+   MONITORINFO monitor = {};
+   monitor.cbSize = sizeof(monitor);
+-  const HMONITOR display =
+-      ::MonitorFromWindow(editor, MONITOR_DEFAULTTONEAREST);
+   if (!owner || text.empty() || !::GetWindowRect(editor, &editor_rect) ||
+       !::GetMonitorInfoW(display, &monitor)) {
+     return;
+@@ -37,57 +106,80 @@ void CatjContextPreviewWindow::Show(HWND editor, const std::wstring& text) {
+   const UINT dpi = ::GetDpiForWindow(editor);
+   const int scale = dpi == 0 ? USER_DEFAULT_SCREEN_DPI : static_cast<int>(dpi);
+   const LONG margin = ::MulDiv(12, scale, USER_DEFAULT_SCREEN_DPI);
+-  const RECT& area = monitor.rcWork;
+-  const LONG preferred_width = ::MulDiv(480, scale, USER_DEFAULT_SCREEN_DPI);
+-  const LONG width =
+-      (std::min)(preferred_width, area.right - area.left - 2 * margin);
+-  const LONG max_height = area.bottom - area.top - 2 * margin;
+-  if (width <= 0 || max_height <= 0) {
++  const LONG gap = caret ? ::MulDiv(8, scale, USER_DEFAULT_SCREEN_DPI) : margin;
++  RECT work = monitor.rcWork;
++  ::InflateRect(&work, -margin, -margin);
++  const LONG width = std::min<LONG>(::MulDiv(480, scale, USER_DEFAULT_SCREEN_DPI),
++                                    work.right - work.left);
++  const LONG max_height = work.bottom - work.top;
++  if (width <= 2 * margin || max_height <= 2 * margin) {
+     return;
+   }
+-  // Keep the panel at the document's upper right, away from the caret
+-  // and the candidate list. The owner keeps it above this app only.
+-  const LONG left = std::clamp(editor_rect.right - width - margin,
+-                               area.left + margin, area.right - width - margin);
+-  const LONG top = (std::max)(editor_rect.top + margin, area.top + margin);
+-  window_ = ::CreateWindowExW(
+-      WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"EDIT", text.c_str(),
+-      WS_POPUP | WS_BORDER | WS_DISABLED | ES_MULTILINE | ES_READONLY, left,
+-      top, width, 1, owner, nullptr, nullptr, nullptr);
+-  if (!window_) {
++
++  wil::unique_hdc dc(::CreateCompatibleDC(nullptr));
++  if (!dc) {
+     return;
+   }
+-
+   NONCLIENTMETRICSW metrics = {};
+   metrics.cbSize = sizeof(metrics);
++  wil::unique_hfont font;
+   if (::SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics),
+                                    &metrics, 0, scale)) {
+-    font_ = ::CreateFontIndirectW(&metrics.lfMessageFont);
+-    if (font_) {
+-      ::SendMessageW(window_, WM_SETFONT, reinterpret_cast<WPARAM>(font_),
+-                     FALSE);
+-    }
++    font.reset(::CreateFontIndirectW(&metrics.lfMessageFont));
+   }
+-  ::SendMessageW(window_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+-                 MAKELPARAM(margin, margin));
+-  const LONG rows =
+-      static_cast<LONG>(::SendMessageW(window_, EM_GETLINECOUNT, 0, 0));
+-  LONG row_height = ::MulDiv(20, scale, USER_DEFAULT_SCREEN_DPI);
+-  if (const HDC dc = ::GetDC(window_)) {
+-    const HGDIOBJ previous_font = font_ ? ::SelectObject(dc, font_) : nullptr;
+-    TEXTMETRICW line = {};
+-    if (::GetTextMetricsW(dc, &line)) {
+-      row_height = line.tmHeight;
+-    }
+-    if (previous_font) {
+-      ::SelectObject(dc, previous_font);
+-    }
+-    ::ReleaseDC(window_, dc);
++  const auto old_font = wil::SelectObject(
++      dc.get(), font ? font.get() : ::GetStockObject(DEFAULT_GUI_FONT));
++
++  RECT text_rect = {0, 0, width - 2 * margin, 0};
++  const LONG text_height =
++      ::DrawTextW(dc.get(), text.c_str(), -1, &text_rect,
++                  kTextFormat | DT_CALCRECT);
++  if (text_height <= 0) {
++    return;
+   }
+-  const LONG height = (std::min)(row_height * (rows + 1), max_height);
+-  if (!::SetWindowPos(window_, HWND_TOP, left,
+-                      (std::min)(top, area.bottom - margin - height), width,
+-                      height, SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
++  SIZE size = {width, std::min<LONG>(text_height + 2 * margin, max_height)};
++  POINT origin = PreviewOrigin(work, editor_rect, caret, size, gap);
++
++  BITMAPINFO bitmap_info = {};
++  bitmap_info.bmiHeader.biSize = sizeof(bitmap_info.bmiHeader);
++  bitmap_info.bmiHeader.biWidth = size.cx;
++  bitmap_info.bmiHeader.biHeight = -size.cy;
++  bitmap_info.bmiHeader.biPlanes = 1;
++  bitmap_info.bmiHeader.biBitCount = 32;
++  bitmap_info.bmiHeader.biCompression = BI_RGB;
++  void* pixels = nullptr;
++  wil::unique_hbitmap bitmap(::CreateDIBSection(
++      nullptr, &bitmap_info, DIB_RGB_COLORS, &pixels, nullptr, 0));
++  if (!bitmap) {
++    return;
++  }
++  const auto old_bitmap = wil::SelectObject(dc.get(), bitmap.get());
++  window_ = ::CreateWindowExW(
++      WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
++      L"STATIC", nullptr, WS_POPUP | WS_DISABLED, origin.x, origin.y, size.cx,
++      size.cy, owner, nullptr, nullptr, nullptr);
++  if (!window_) {
++    return;
++  }
++  const RECT surface = {0, 0, size.cx, size.cy};
++  const auto brush = static_cast<HBRUSH>(::GetStockObject(DC_BRUSH));
++  ::SetDCBrushColor(dc.get(), colors.background);
++  ::FillRect(dc.get(), &surface, brush);
++  ::SetDCBrushColor(dc.get(), colors.foreground);
++  ::FrameRect(dc.get(), &surface, brush);
++  ::SetBkMode(dc.get(), TRANSPARENT);
++  ::SetTextColor(dc.get(), colors.foreground);
++  text_rect = {margin, margin, size.cx - margin, size.cy - margin};
++  ::DrawTextW(dc.get(), text.c_str(), -1, &text_rect, kTextFormat);
++
++  // The bitmap supplies the window contents without subclassing a host window.
++  POINT source = {};
++  BLENDFUNCTION blend = {AC_SRC_OVER, 0, colors.opacity, 0};
++  if (!::UpdateLayeredWindow(window_, nullptr, &origin, &size, dc.get(),
++                             &source, 0, &blend, ULW_ALPHA) ||
++      !::SetWindowPos(window_, HWND_TOP, 0, 0, 0, 0,
++                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
++                          SWP_SHOWWINDOW)) {
+     Hide();
+   }
+ }
+diff --git a/src/win32/tip/catj_context_preview_window.h b/src/win32/tip/catj_context_preview_window.h
+index e7149c9ac6d373003e7760b0d773c7dc88c65292..86413d6d4278575418c34f462d81a2029216a431 100644
+--- a/src/win32/tip/catj_context_preview_window.h
++++ b/src/win32/tip/catj_context_preview_window.h
+@@ -3,6 +3,7 @@
+ 
+ #include <windows.h>
+ 
++#include <optional>
+ #include <string>
+ 
+ namespace mozc::win32::tsf {
+@@ -15,12 +16,19 @@ class CatjContextPreviewWindow {
+   CatjContextPreviewWindow& operator=(const CatjContextPreviewWindow&) = delete;
+   ~CatjContextPreviewWindow();
+ 
+-  void Show(HWND editor, const std::wstring& text);
++  struct Colors {
++    COLORREF background;
++    COLORREF foreground;
++    BYTE opacity;
++  };
++  static Colors GetSystemColors();
++
++  void Show(HWND editor, const std::wstring& text, std::optional<RECT> caret,
++            Colors colors);
+   void Hide();
+ 
+  private:
+   HWND window_ = nullptr;
+-  HFONT font_ = nullptr;
+ };
+ 
+ }  // namespace mozc::win32::tsf
+diff --git a/src/win32/tip/tip_edit_session.cc b/src/win32/tip/tip_edit_session.cc
+index 74baf0c6aca772a770f33d3ea0b0af595a4b99ff..4b0b26d313b731bca4f527fef20ea45eebabc3fd 100644
+--- a/src/win32/tip/tip_edit_session.cc
++++ b/src/win32/tip/tip_edit_session.cc
+@@ -35,6 +35,7 @@
+ 
+ #include <cstddef>
+ #include <cstdint>
++#include <optional>
+ #include <string>
+ #include <string_view>
+ #include <utility>
+@@ -481,13 +482,20 @@ class SyncEditSessionImpl final : public TipComImplements<ITfEditSession> {
+   // This function is called back by the TSF thread manager when an edit
+   // request is granted.
+   STDMETHODIMP DoEditSession(TfEditCookie write_cookie) override {
++    // Conversion replaces the preedit and can move or hide its caret.
++    std::optional<RECT> caret;
++    if (!preview_.empty() && preview_window_ && ::GetFocus() == preview_window_) {
++      caret = TipSurroundingText::ReadCatjCaretBounds(context_.get(), write_cookie,
++                                                    preview_window_);
++    }
+     const HRESULT result = TipEditSessionImpl::UpdateContext(
+         text_service_.get(), context_.get(), write_cookie, output_);
+     if (result == S_OK && !preview_.empty()) {
+       TipThreadContext* thread = text_service_->GetThreadContext();
+       if (thread && preview_window_ &&
+           thread->QueueCatjContextPreview(preview_generation_, context_.get(),
+-                                          preview_window_, std::move(preview_))) {
++                                          preview_window_, caret,
++                                          std::move(preview_))) {
+         text_service_->PostUIUpdateMessage();
+       }
+     }
+diff --git a/src/win32/tip/tip_surrounding_text.cc b/src/win32/tip/tip_surrounding_text.cc
+index 9659cc2305aa9e8a87c0bbe39890a3f45b9d4949..bb2ce268dfcc6dfa248d5f3d6884c375035e957f 100644
+--- a/src/win32/tip/tip_surrounding_text.cc
++++ b/src/win32/tip/tip_surrounding_text.cc
+@@ -512,6 +512,23 @@ bool GetSurroundingTextImm32(ITfContext* context,
+   return true;
+ }
+ 
++std::optional<RECT> GetSelectionCaretBounds(ITfContext* context,
++                                          TfEditCookie cookie,
++                                          ITfRange* selection,
++                                          TfActiveSelEnd active) {
++  wil::com_ptr_nothrow<ITfContextView> view;
++  RECT bounds = {};
++  BOOL clipped = TRUE;
++  const TfAnchor anchor = active == TF_AE_START ? TF_ANCHOR_START : TF_ANCHOR_END;
++  if (context->GetActiveView(&view) != S_OK || !view ||
++      selection->Collapse(cookie, anchor) != S_OK ||
++      view->GetTextExt(cookie, selection, &bounds, &clipped) != S_OK ||
++      clipped || bounds.bottom <= bounds.top || bounds.right < bounds.left) {
++    return std::nullopt;
++  }
++  return bounds;
++}
++
+ }  // namespace
+ 
+ bool TipSurroundingText::Get(TipTextService* text_service, ITfContext* context,
+@@ -625,7 +642,6 @@ void TipSurroundingText::CacheCatjCaret(TipTextService* service,
+   thread->SetCatjCaret(nullptr, std::nullopt);
+   if (!window || !IsFocusedContext(service, context)) return;
+ 
+-  wil::com_ptr_nothrow<ITfContextView> view;
+   wil::com_ptr_nothrow<ITfRange> selection, range;
+   TfActiveSelEnd active = TF_AE_NONE;
+   const auto composition = TipCompositionUtil::GetCompositionView(context, cookie);
+@@ -652,16 +668,11 @@ void TipSurroundingText::CacheCatjCaret(TipTextService* service,
+     thread->SetCatjPreeditStart(CatjRangeStart(range.get()));
+   }
+ 
+-  RECT bounds = {};
+-  BOOL clipped = TRUE;
+-  if (context->GetActiveView(&view) != S_OK || !view ||
+-      selection->Collapse(cookie, active == TF_AE_START ?
+-                          TF_ANCHOR_START : TF_ANCHOR_END) != S_OK ||
+-      view->GetTextExt(cookie, selection.get(), &bounds, &clipped) != S_OK ||
+-      clipped || bounds.bottom <= bounds.top) {
+-    return;
++  if (const auto bounds =
++          GetSelectionCaretBounds(context, cookie, selection.get(), active)) {
++    thread->SetCatjCaret(window, POINT{bounds->left, bounds->top +
++                                      (bounds->bottom - bounds->top) / 2});
+   }
+-  thread->SetCatjCaret(window, POINT{bounds.left, bounds.top + (bounds.bottom - bounds.top) / 2});
+ }
+ 
+ void TipSurroundingText::NoteCatjCommit(TipTextService* service, ITfContext* context,
+@@ -738,6 +749,37 @@ void TipSurroundingText::NoteCatjDocumentEdit(TipTextService* service,
+   invalidate();
+ }
+ 
++std::optional<RECT> TipSurroundingText::ReadCatjCaretBounds(
++    ITfContext* context, TfEditCookie cookie, HWND editor) {
++  wil::com_ptr_nothrow<ITfRange> selection;
++  TfActiveSelEnd active = TF_AE_NONE;
++  if (TipRangeUtil::GetDefaultSelection(context, cookie, &selection, &active) ==
++          S_OK &&
++      selection) {
++    if (const auto bounds =
++            GetSelectionCaretBounds(context, cookie, selection.get(), active)) {
++      return bounds;
++    }
++  }
++
++  // Some controls expose a Win32 caret without TSF layout information.
++  GUITHREADINFO info = {};
++  info.cbSize = sizeof(info);
++  if (!::GetGUIThreadInfo(::GetCurrentThreadId(), &info) || !info.hwndCaret ||
++      (info.hwndCaret != editor && !::IsChild(editor, info.hwndCaret)) ||
++      info.rcCaret.bottom <= info.rcCaret.top) {
++    return std::nullopt;
++  }
++  POINT corners[] = {{info.rcCaret.left, info.rcCaret.top},
++                     {info.rcCaret.right, info.rcCaret.bottom}};
++  ::SetLastError(ERROR_SUCCESS);
++  if (::MapWindowPoints(info.hwndCaret, nullptr, corners, 2) == 0 &&
++      ::GetLastError() != ERROR_SUCCESS) {
++    return std::nullopt;
++  }
++  return RECT{corners[0].x, corners[0].y, corners[1].x, corners[1].y};
++}
++
+ void TipSurroundingText::ShowPendingCatjContextPreview(
+     TipTextService* text_service) {
+   TipThreadContext* thread = text_service->GetThreadContext();
+@@ -746,7 +788,14 @@ void TipSurroundingText::ShowPendingCatjContextPreview(
+   }
+   const uint64_t generation = thread->catj_context_preview_generation();
+   auto preview = thread->TakeCatjContextPreview();
+-  if (!preview || !IsFocusedContext(text_service, preview->context.get()) ||
++  if (!preview) {
++    return;
++  }
++  // WinRT activation can dispatch messages that cancel the preview or
++  // deactivate the service. Read the colors before revalidating the field.
++  const auto colors = CatjContextPreviewWindow::GetSystemColors();
++  if (text_service->GetThreadContext() != thread ||
++      !IsFocusedContext(text_service, preview->context.get()) ||
+       GetCatjContextPreviewAnchor(text_service) != preview->window ||
+       GetFocusedInputWindow() != preview->window ||
+       text_service->GetThreadContext() != thread ||
+@@ -754,7 +803,8 @@ void TipSurroundingText::ShowPendingCatjContextPreview(
+       !thread->GetInputModeManager()->GetEffectiveOpenClose()) {
+     return;
+   }
+-  thread->catj_context_preview().Show(preview->window, Utf8ToWide(preview->text));
++  thread->catj_context_preview().Show(preview->window, Utf8ToWide(preview->text),
++                                      preview->caret, colors);
+ }
+ 
+ bool TipSurroundingTextUtil::CanReadCatjContext(
+diff --git a/src/win32/tip/tip_surrounding_text.h b/src/win32/tip/tip_surrounding_text.h
+index fa6b32e0678571cfb648266d21002f3097a03ecb..20e4f0d873bf94aadf3305c2677b0be78d6383df 100644
+--- a/src/win32/tip/tip_surrounding_text.h
++++ b/src/win32/tip/tip_surrounding_text.h
+@@ -103,6 +103,10 @@ class TipSurroundingText {
+   // Returns the focused window if it can host a conversion preview.
+   static HWND GetCatjContextPreviewAnchor(TipTextService* text_service);
+ 
++  // Reads the insertion caret in screen coordinates under the conversion lock.
++  static std::optional<RECT> ReadCatjCaretBounds(ITfContext* context,
++                                               TfEditCookie cookie, HWND editor);
++
+   // Revalidates the field and shows the preview after the write lock ends.
+   static void ShowPendingCatjContextPreview(TipTextService* text_service);
+ 
+diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.cc
+index 47f0964b73389f1192e3d024b9712effcbe9b34d..f3028e0d3863e46949a083cd9d3fd1948e277dfe 100644
+--- a/src/win32/tip/tip_text_service.cc
++++ b/src/win32/tip/tip_text_service.cc
+@@ -1370,9 +1370,12 @@ class TipTextServiceImpl
+   }
+ 
+   void OnUpdateUI() {
++    const wil::com_ptr_nothrow<TipTextService> keep_alive(this);
++    const auto thread_manager = thread_mgr_;
+     TipSurroundingText::ShowPendingCatjContextPreview(this);
+     wil::com_ptr_nothrow<ITfDocumentMgr> document_manager;
+-    if (FAILED(thread_mgr_->GetFocus(&document_manager))) {
++    if (!thread_manager || thread_mgr_.get() != thread_manager.get() ||
++        FAILED(thread_manager->GetFocus(&document_manager))) {
+       return;
+     }
+     if (!document_manager) {
+diff --git a/src/win32/tip/tip_thread_context.cc b/src/win32/tip/tip_thread_context.cc
+index dbea72ca0c8b9a9280a2635e05134c0ef259c1d3..be3938b4d925df14ecc602d95a938448de1b875b 100644
+--- a/src/win32/tip/tip_thread_context.cc
++++ b/src/win32/tip/tip_thread_context.cc
+@@ -106,13 +106,14 @@ void TipThreadContext::IncrementFocusRevision() {
+ }
+ 
+ bool TipThreadContext::QueueCatjContextPreview(
+-    uint64_t generation, ITfContext* context, HWND window, std::string text) {
++    uint64_t generation, ITfContext* context, HWND window,
++    std::optional<RECT> caret, std::string text) {
+   if (generation != catj_context_preview_generation_) {
+     return false;
+   }
+   pending_catj_context_preview_.emplace(
+       CatjContextPreview{wil::com_ptr_nothrow<ITfContext>(context), window,
+-                         std::move(text)});
++                         caret, std::move(text)});
+   catj_context_preview_context_ = context;
+   return true;
+ }
+diff --git a/src/win32/tip/tip_thread_context.h b/src/win32/tip/tip_thread_context.h
+index fabd77e6b1234b17e6c16f8c5781df2ee4ce4e04..ba77b088587a6eeef6e594a4c1c5e6b559f3c7f9 100644
+--- a/src/win32/tip/tip_thread_context.h
++++ b/src/win32/tip/tip_thread_context.h
+@@ -60,6 +60,7 @@ class TipThreadContext {
+   struct CatjContextPreview {
+     wil::com_ptr_nothrow<ITfContext> context;
+     HWND window;
++    std::optional<RECT> caret;
+     std::string text;
+     bool awaiting_own_end_edit = true;
+   };
+@@ -67,7 +68,8 @@ class TipThreadContext {
+     return catj_context_preview_generation_;
+   }
+   bool QueueCatjContextPreview(uint64_t generation, ITfContext* context,
+-                              HWND window, std::string text);
++                              HWND window, std::optional<RECT> caret,
++                              std::string text);
+   std::optional<CatjContextPreview> TakeCatjContextPreview();
+   void CancelCatjContextPreview();
+   void OnCatjContextEndEdit(ITfContext* context, ITfEditRecord* edit_record);
