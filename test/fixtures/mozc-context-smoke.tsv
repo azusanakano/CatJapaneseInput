@@ -33,6 +33,29 @@ SUBMIT_CANDIDATE	0
 EXPECT_RESULT	箸
 RESET_CONTEXT
 
+# Unavailable left side: use adjacent committed text on both conversion keys.
+SEND_KEYS	hashi
+SEND_KEY_WITH_OPTION	space	context.input_field_type=NORMAL	context.catj_caret_context.version=1	context.catj_caret_context.committed_utf16le="\025\131\337\230\156\060\137\060\201\060\001\060\270\173\222\060\242\143\127\060\137\060\002\060\015\000\012\000"	context.catj_caret_context.committed_left_clipped=false
+EXPECT_CANDIDATE	0	箸
+RESET_CONTEXT
+
+SEND_KEYS	hashi
+SEND_KEY_WITH_OPTION	henkan	context.input_field_type=NORMAL	context.catj_caret_context.version=1	context.catj_caret_context.committed_utf16le="\025\131\337\230\156\060\137\060\201\060\001\060\270\173\222\060\242\143\127\060\137\060\002\060\015\000\012\000"	context.catj_caret_context.committed_left_clipped=false
+EXPECT_CANDIDATE	0	箸
+RESET_CONTEXT
+
+# A confirmed empty field start takes priority over that same history.
+SEND_KEYS	hashi
+SEND_KEY_WITH_OPTION	space	context.input_field_type=NORMAL	context.catj_preceding_utf16le=""	context.catj_left_clipped=false	context.catj_caret_context.version=1	context.catj_caret_context.committed_utf16le="\025\131\337\230\156\060\137\060\201\060\001\060\270\173\222\060\242\143\127\060\137\060\002\060\015\000\012\000"	context.catj_caret_context.committed_left_clipped=false
+EXPECT_CANDIDATE	0	橋
+RESET_CONTEXT
+
+# Committed text also obeys the field type.
+SEND_KEYS	hashi
+SEND_KEY_WITH_OPTION	henkan	context.input_field_type=PASSWORD	context.catj_caret_context.version=1	context.catj_caret_context.committed_utf16le="\025\131\337\230\156\060\137\060\201\060\001\060\270\173\222\060\242\143\127\060\137\060\002\060\015\000\012\000"	context.catj_caret_context.committed_left_clipped=false
+EXPECT_CANDIDATE	0	橋
+RESET_CONTEXT
+
 # A non-normal scope cannot use that same chopsticks snapshot.
 SEND_KEYS	hashi
 EXPECT_PREEDIT	はし

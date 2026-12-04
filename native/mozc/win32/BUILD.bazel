@@ -1,6 +1,18 @@
-load("//:build_defs.bzl", "mozc_cc_library")
+load("//:build_defs.bzl", "mozc_cc_library", "mozc_cc_test")
 
 package(default_visibility = ["//visibility:private"])
+
+mozc_cc_library(
+    name = "field_context",
+    hdrs = ["field_context.h"],
+    visibility = ["//win32/tip:__pkg__"],
+)
+
+mozc_cc_test(
+    name = "field_context_test",
+    srcs = ["field_context_test.cc"],
+    deps = [":field_context"],
+)
 
 mozc_cc_library(
     name = "capture_lease",

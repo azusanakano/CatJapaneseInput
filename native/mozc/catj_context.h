@@ -38,7 +38,7 @@ class ExtractedContext {
   friend ExtractedContext ExtractContext(std::string_view, bool);
   friend ExtractedContext ExtractCaretContext(
       std::optional<ContextText>, std::optional<ContextText>,
-      std::span<const ContextText>);
+      std::span<const ContextText>, std::optional<ContextText>);
 };
 
 // Decode the TSF capture, keeping the current line and up to two prior lines.
@@ -47,12 +47,13 @@ ExtractedContext ExtractContext(std::string_view preceding_utf16le,
 
 ExtractedContext ExtractCaretContext(std::optional<ContextText> preceding,
                                      std::optional<ContextText> following,
-                                     std::span<const ContextText> visible);
+                                     std::span<const ContextText> visible,
+                                     std::optional<ContextText> committed = std::nullopt);
 
 // Format the same three line slots that were passed to the conversion model.
 std::string FormatContextPreview(const ContextLines& lines);
 std::string FormatCaretContextPreview(std::span<const ContextLine> lines,
-                                      bool promoted);
+                                      bool promoted, bool from_commits = false);
 
 }  // namespace mozc::catj
 

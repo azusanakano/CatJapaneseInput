@@ -62,10 +62,12 @@ if ($null -eq $model) { return }
 Apply-CatjPatch 'catj-brand.patch'
 Apply-CatjPatch 'catj-context-licenses.patch'
 $caretPatch = 'catj-caret-context.patch'
+$fieldPatch = 'catj-field-context.patch'
 $editPatch = 'catj-context-preview-edit.patch'
 # The preview patches share hunks with earlier patches. Check the newest
 # applied patch first so an existing checkout can be staged again.
-if (-not (Test-CatjPatchApplied $caretPatch) -and
+$fieldPatchApplied = Test-CatjPatchApplied $fieldPatch
+if (-not $fieldPatchApplied -and -not (Test-CatjPatchApplied $caretPatch) -and
     -not (Test-CatjPatchApplied $editPatch)) {
     $fieldsPatch = 'catj-context-preview-fields.patch'
     if (-not (Test-CatjPatchApplied $fieldsPatch)) {
@@ -84,7 +86,11 @@ if (-not (Test-CatjPatchApplied $caretPatch) -and
     }
     Apply-CatjPatch $editPatch
 }
-Apply-CatjPatch $caretPatch
+if (-not $fieldPatchApplied) {
+    Apply-CatjPatch $caretPatch
+    Apply-CatjPatch $fieldPatch
+}
+Apply-CatjPatch 'catj-version-6369.patch'
 
 $target = Join-Path $checkout 'src/catj'
 New-Item -ItemType Directory -Path $target -Force | Out-Null
@@ -96,7 +102,8 @@ foreach ($file in @('BUILD.bazel', 'catj_context.h', 'catj_context.cc', 'catj_co
 $win32Target = Join-Path $checkout 'src/win32/catj'
 New-Item -ItemType Directory -Path $win32Target -Force | Out-Null
 foreach ($file in @('BUILD.bazel', 'caret_context.h', 'caret_context.cc',
-                    'visible_text.h', 'visible_text.cc', 'capture_lease.h')) {
+                    'visible_text.h', 'visible_text.cc', 'capture_lease.h',
+                    'field_context.h', 'field_context_test.cc')) {
     Copy-Item -LiteralPath (Join-Path $source "win32/$file") -Destination $win32Target -Force
 }
 $utf8proc = 'third_party/utf8proc'

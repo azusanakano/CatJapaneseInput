@@ -96,6 +96,30 @@ int main() {
   }
   {
     using mozc::catj::ContextText;
+    const auto history = Utf16Le(u"直前に確定した箸");
+    const auto current = Utf16Le(u"川の橋");
+    const auto following = Utf16Le(u"を渡る");
+    const auto extract = [&](std::optional<ContextText> before) {
+      return mozc::catj::ExtractCaretContext(before, ContextText{following}, {},
+                                             ContextText{history});
+    };
+    const auto from_commits = extract(std::nullopt);
+    Require(from_commits.lines()[2].text == "直前に確定した箸" &&
+                from_commits.caret_lines()[3].text == "を渡る",
+            "missing left side uses committed text alongside the captured right side");
+    const auto preview = mozc::catj::FormatCaretContextPreview(
+        from_commits.caret_lines(), true, true);
+    Require(preview == "変換に使った文脈\r\n入力位置の前　［確定履歴］直前に確定した箸"
+                       "\r\n入力位置の後　を渡る",
+            "only the left side is labeled as confirmed history");
+    const auto fresh = extract(ContextText{current});
+    const auto empty = extract(ContextText{""});
+    Require(fresh.lines()[2].text == "川の橋" &&
+                empty.lines()[2].state == LineState::kEmpty,
+            "live left text, including a confirmed field start, wins over history");
+  }
+  {
+    using mozc::catj::ContextText;
     const auto after = Utf16Le(u"を渡る。\r\n次の行\n対象外");
     const auto message = Utf16Le(u"食卓に箸を並べてください。");
     const std::array nearby = {ContextText{message}};

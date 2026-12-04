@@ -224,8 +224,10 @@ ExtractedContext ExtractContext(std::string_view bytes, bool left_clipped) {
 
 ExtractedContext ExtractCaretContext(std::optional<ContextText> preceding,
                                      std::optional<ContextText> following,
-                                     std::span<const ContextText> visible) {
+                                     std::span<const ContextText> visible,
+                                     std::optional<ContextText> committed) {
   ExtractedContext result;
+  if (!preceding) preceding = committed;
   if (preceding) {
     result = ExtractContext(preceding->utf16le, preceding->left_clipped);
   }
@@ -285,7 +287,7 @@ std::string FormatContextPreview(const ContextLines& lines) {
 }
 
 std::string FormatCaretContextPreview(std::span<const ContextLine> lines,
-                                      bool promoted) {
+                                      bool promoted, bool from_commits) {
   constexpr std::array<std::string_view, kCaretLineCount> labels = {
       "入力位置の前（2行前）", "入力位置の前（1行前）", "入力位置の前",
       "入力位置の後", "入力位置の後（次の行）", "近くの表示文", "近くの表示文"};
@@ -295,6 +297,9 @@ std::string FormatCaretContextPreview(std::span<const ContextLine> lines,
     const auto& line = lines[i];
     if (line.state == LineState::kUnavailable && !line.read_truncated) continue;
     preview.append("\r\n").append(labels[i]).append("　");
+    if (from_commits && i < kBeforeLineCount && line.state == LineState::kText) {
+      preview.append("［確定履歴］");
+    }
     if (line.read_truncated || line.retention_truncated) preview.append("［一部省略］");
     AppendPreviewLine(preview, line);
   }

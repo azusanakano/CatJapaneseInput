@@ -38,7 +38,7 @@ mozc_cc_binary(
     name = "context_model_probe",
     srcs = ["catj_context_model_test.cc"],
     testonly = True,
-    deps = [":context_model"],
+    deps = [":context", ":context_model"],
 )
 
 mozc_embed_file(

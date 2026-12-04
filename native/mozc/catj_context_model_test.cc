@@ -1,12 +1,14 @@
+#include "catj_context.h"
 #include "catj_context_model.h"
 
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <span>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -14,11 +16,9 @@ namespace {
 
 using mozc::catj::BoundedFeature;
 using mozc::catj::CandidateFeatures;
-using mozc::catj::CaretContextLines;
-using mozc::catj::ContextLine;
-using mozc::catj::ContextLines;
 using mozc::catj::ContextModel;
-using mozc::catj::LineState;
+using mozc::catj::ContextText;
+using mozc::catj::ExtractCaretContext;
 using mozc::catj::Mode;
 using mozc::catj::NormalizeNfc;
 using mozc::catj::NormalizeReading;
@@ -27,6 +27,15 @@ void Check(bool condition, std::string_view description) {
   if (condition) return;
   std::cerr << description << '\n';
   std::exit(EXIT_FAILURE);
+}
+
+std::string Utf16Le(std::u16string_view text) {
+  std::string bytes;
+  for (const char16_t unit : text) {
+    bytes.push_back(static_cast<char>(unit & 0xff));
+    bytes.push_back(static_cast<char>(unit >> 8));
+  }
+  return bytes;
 }
 
 int Run(const std::filesystem::path& path) {
@@ -70,17 +79,16 @@ int Run(const std::filesystem::path& path) {
 
   std::cout << std::setprecision(17);
   for (const Mode mode : {Mode::kConversion, Mode::kPrediction}) {
-    for (const std::string_view earlier : {"アンケートへの回答を集めます。",
-                                          "肉を解凍します。"}) {
-      CaretContextLines lines = {{
-          {LineState::kText, earlier},
-          {LineState::kText, "作業は明日進めます。"},
-          {LineState::kEmpty, ""},
-      }};
-      if (model->line_count() == lines.size()) {
-        lines[3] = {LineState::kText, "かたちを整える。"};
-        lines[5] = {LineState::kText, earlier};
-      }
+    for (const std::u16string_view earlier : {u"アンケートへの回答を集めます。",
+                                              u"肉を解凍します。"}) {
+      const auto preceding = Utf16Le(std::u16string(earlier) + u"\n作業は明日進めます。\n");
+      const auto following = Utf16Le(u"かたちを整える。");
+      const auto nearby = Utf16Le(earlier);
+      const std::array visible = {ContextText{nearby}};
+      const auto live = ExtractCaretContext(ContextText{preceding}, ContextText{following}, visible);
+      const auto fallback = ExtractCaretContext(std::nullopt, ContextText{following},
+                                                visible, ContextText{preceding});
+      const auto lines = fallback.caret_lines();
       CandidateFeatures features;
       features.segment_reading = "かいとう";
       features.baseline_cost = 1200;
@@ -89,11 +97,15 @@ int Run(const std::filesystem::path& path) {
       features.candidate_index = 0;
       features.candidate_cost = 1200;
       const double baseline = model->Score(mode, features, lines);
+      Check(baseline == model->Score(mode, features, live.caret_lines()),
+            "confirmed history changed the score of the same live text");
       features.candidate_reading = "かいとう";
       features.candidate_value = "解凍";
       features.candidate_index = 1;
       features.candidate_cost = 1250;
       const double alternate = model->Score(mode, features, lines);
+      Check(alternate == model->Score(mode, features, live.caret_lines()),
+            "confirmed history changed the score of the alternate candidate");
       Check(std::isfinite(baseline) && std::isfinite(alternate),
             "valid pair yielded a nonfinite score");
       std::cout << baseline << '\n' << alternate << '\n';

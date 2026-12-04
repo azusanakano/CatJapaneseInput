@@ -92,6 +92,8 @@ Bazel がシンボリックリンク作成権限で停止する場合は、起�
 
 Windows 11 で、未確定の文字を Space または専用の「変換」キーで変換するときに周辺の文章を使います。読み取りに対応する入力欄では、未確定範囲の前から3論理行、後ろから2論理行までを取得します。文脈の設定で欄外を有効にすると、同じウィンドウの表示中の本文から、入力カーソルに近い最大2行も候補の採点に使います。アプリが公開する文字データを端末内で扱い、書記素境界と NFC の処理には同梱の utf8proc を使います。モデルは変換サーバー内で辞書データの SHA-256 と照合します。[文脈の設計書](docs/superpowers/specs/2026-11-28-caret-context-design.md)・[utf8proc v2.11.3](https://github.com/JuliaStrings/utf8proc/releases/tag/v2.11.3)
 
+左側の文脈には、入力欄から読めた本文を優先します。Asteria を参考に、Windows の同期読み取りが遅いときは取得上限を UTF-16 で256単位から64、20へと縮め、速くなると段階的に戻します。本文を取得できなかったときは、同じ入力欄で直前に確定した文字列の末尾（UTF-8 で最大768バイト）を使います。確定位置と未確定範囲の先頭が一致することを確認し、フォーカスの移動や外部からの編集で履歴を破棄します。左側が空だと確認できた場合は空のまま採点します。[Asteria の文脈取得処理](https://github.com/aruiki/Asteria-Japanese-IME/blob/main/mozc/patches/0002-kotori-lm-rerank.patch)
+
 候補採取に使う固定版の未改修チェックアウトと、パッケージ用のチェックアウトを用意します。追加辞書を組み込んだ `mozc.data` を先に作り、その辞書で候補を採取してモデルを学習します。追加辞書を変更すると辞書の SHA-256 が変わるため、この手順でモデルを作り直します。入力ファイルは動作確認用の合成データです。
 
 ```powershell
@@ -117,7 +119,7 @@ node tools/mozc/export-model.mjs smoke-model.json catj-model.bin
 
 ```powershell
 bazelisk --nowindows_enable_symlinks build --config=release_build --platforms=//:windows-x86_64 //:package //catj:context_model_probe
-bazelisk --nowindows_enable_symlinks test --config=release_build --platforms=//:windows-x86_64 //catj:context_test //engine:catj_reranker_test //win32/tip:tip_surrounding_text_test
+bazelisk --nowindows_enable_symlinks test --config=release_build --platforms=//:windows-x86_64 //catj:context_test //win32/catj:field_context_test //engine:catj_reranker_test //win32/tip:tip_surrounding_text_test
 ```
 
 メモ帳で「川を渡るため、橋を探した。」または「夕食のため、箸を探した。」を1行目に置き、2行目で `h a s h i` → Space を押して先頭候補を比べます。ブラウザーでは、検証用ページを Edge または Chrome で開き、空の返信欄で同じ操作を試せます。URL の末尾に `?target=bridge` を付けると、欄の直上の発言が橋の話に切り替わります。同梱モデルは合成例で訓練した動作確認用です。[ブラウザーの検証用ページ](test/fixtures/caret-context-browser.html)
