@@ -164,19 +164,30 @@ void AppendPreviewLine(std::string& preview, const ContextLine& line) {
   }
 }
 
-void AppendPreviewMatch(std::string& preview, std::string_view surface) {
-  constexpr std::size_t kMaxMatchPoints = 32;
-  auto points = DecodeUtf8(surface);
+void AppendHistoryText(std::string& preview, std::string_view text,
+                       std::optional<std::size_t> limit = std::nullopt) {
+  const auto points = DecodeUtf8(text);
   if (!points) return;
-  const auto retained = RetainPrefix(*points, kMaxMatchPoints);
-  for (auto& point : *points) {
-    if (point == '\0') point = U'␀';
-    if (point == '\r' || point == '\n' || point == U'\u2028' ||
-        point == U'\u2029') {
-      point = U'↵';
+  const auto retained = limit ? RetainPrefix(*points, *limit)
+                              : std::span<const utf8proc_int32_t>(*points);
+  bool previous_cr = false;
+  for (const auto point : retained) {
+    if (point == '\n' && previous_cr) {
+      previous_cr = false;
+      continue;
+    }
+    previous_cr = point == '\r';
+    if (point == '\r' || point == '\n' || point == 0x85 ||
+        point == 0x2028 || point == 0x2029) {
+      preview.append("↵");
+    } else if (point == 0) {
+      preview.append("␀");
+    } else {
+      utf8proc_uint8_t buffer[4];
+      const auto width = utf8proc_encode_char(point, buffer);
+      preview.append(reinterpret_cast<const char*>(buffer), width);
     }
   }
-  preview.append(EncodeUtf8(retained));
   if (retained.size() < points->size()) preview.append("…");
 }
 
@@ -361,18 +372,14 @@ std::string FormatCaretContextPreview(std::span<const ContextLine> lines,
 }
 
 std::string FormatInputHistoryPreview(
-    std::span<const ContextLine> model_lines,
+    std::string_view scored_history,
     std::span<const std::string_view> matched_surfaces, bool promoted) {
-  constexpr std::array<std::string_view, kBeforeLineCount> labels = {
-      "入力履歴（2行前）", "入力履歴（1行前）", "入力履歴"};
   std::string preview = FormatCaretContextPreview({}, promoted);
   preview.append("\r\n［入力履歴を使用］");
-  for (std::size_t i = 0; i < std::min(model_lines.size(), labels.size()); ++i) {
-    const ContextLine& line = model_lines[i];
-    if (line.state == LineState::kUnavailable && !line.read_truncated) continue;
-    preview.append("\r\n").append(labels[i]).append("　");
-    if (line.read_truncated || line.retention_truncated) preview.append("［一部省略］");
-    AppendPreviewLine(preview, line);
+  if (!scored_history.empty()) {
+    preview.append("\r\n入力履歴　");
+    AppendHistoryText(preview, scored_history);
+    return preview;
   }
 
   constexpr std::size_t kMaxMatches = 8;
@@ -382,11 +389,7 @@ std::string FormatInputHistoryPreview(
     const auto earlier_matches = matched_surfaces.first(i);
     if (surface.empty() ||
         std::find(earlier_matches.begin(), earlier_matches.end(), surface) !=
-            earlier_matches.end() ||
-        std::any_of(model_lines.begin(), model_lines.end(), [&](const ContextLine& line) {
-          return line.state == LineState::kText &&
-                 line.text.find(surface) != std::string_view::npos;
-        })) {
+            earlier_matches.end()) {
       continue;
     }
     if (shown == kMaxMatches) {
@@ -394,7 +397,7 @@ std::string FormatInputHistoryPreview(
       break;
     }
     preview.append(shown++ == 0 ? "\r\n入力履歴と一致した候補　" : "、");
-    AppendPreviewMatch(preview, surface);
+    AppendHistoryText(preview, surface, 32);
   }
   return preview;
 }

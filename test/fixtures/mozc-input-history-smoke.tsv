@@ -32,3 +32,27 @@ SEND_KEYS	kaito
 SEND_KEY_WITH_OPTION	u	context.input_field_type=NORMAL	context.catj_left_clipped=false	context.catj_preceding_utf16le=""
 EXPECT_PREEDIT	かいとう
 EXPECT_CANDIDATE	0	解凍
+RESET_CONTEXT
+
+# Only the oldest line supplies a semantic cue, with no literal candidate match.
+SEND_KEY_WITH_OPTION	enter	type=CLEAR_USER_HISTORY
+SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=CATJ_RECORD_CONFIRMED_TEXT	context.input_field_type=NORMAL	context.catj_history_starts_new_run=true	context.catj_confirmed_text="食事が並び、食卓の席に座った。\n\n\n\n\n\n\n\n"
+EXPECT_CONSUMED	true
+SEND_KEYS	hashi
+SEND_KEY_WITH_OPTION	space	context.input_field_type=NORMAL	context.catj_left_clipped=false	context.catj_preceding_utf16le=""
+EXPECT_CANDIDATE	0	箸
+RESET_CONTEXT
+SEND_KEY_WITH_OPTION	enter	type=CLEAR_USER_HISTORY
+# Identical later lines isolate the effect of the oldest line on prediction.
+SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=CATJ_RECORD_CONFIRMED_TEXT	context.input_field_type=NORMAL	context.catj_history_starts_new_run=true	context.catj_confirmed_text="質問を読んで答えを書く。\n月曜\n午前\n確認\n本日\n"
+EXPECT_CONSUMED	true
+SEND_KEYS	kaito
+SEND_KEY_WITH_OPTION	u	context.input_field_type=NORMAL	context.catj_left_clipped=false	context.catj_preceding_utf16le=""
+EXPECT_CANDIDATE	0	回答
+RESET_CONTEXT
+SEND_KEY_WITH_OPTION	enter	type=CLEAR_USER_HISTORY
+SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=CATJ_RECORD_CONFIRMED_TEXT	context.input_field_type=NORMAL	context.catj_history_starts_new_run=true	context.catj_confirmed_text="冷凍庫から魚を出したので、これから\n月曜\n午前\n確認\n本日\n"
+EXPECT_CONSUMED	true
+SEND_KEYS	kaito
+SEND_KEY_WITH_OPTION	u	context.input_field_type=NORMAL	context.catj_left_clipped=false	context.catj_preceding_utf16le=""
+EXPECT_CANDIDATE	0	解凍

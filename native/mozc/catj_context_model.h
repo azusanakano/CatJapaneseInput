@@ -33,6 +33,15 @@ inline constexpr std::size_t kCaretLineCount =
 // Each slot contains at most 128 code points in NFC.
 using ContextLines = std::array<ContextLine, kBeforeLineCount>;
 using CaretContextLines = std::array<ContextLine, kCaretLineCount>;
+using ContextEmbedding = std::array<double, 32>;
+
+class PreparedInputHistory final {
+ private:
+  friend class ContextModel;
+  ContextLines lines_{};
+  std::string_view earlier_text_;
+  std::array<ContextEmbedding, kBeforeLineCount> embeddings_{};
+};
 
 struct CandidateFeatures {
   std::string_view segment_reading;
@@ -72,9 +81,18 @@ class ContextModel final {
   // the caller can retain the original order for the group.
   double Score(Mode mode, const CandidateFeatures& candidate,
                std::span<const ContextLine> lines) const;
+  // Prepare all retained NFC text once per request. The returned views borrow
+  // history and are scored with the same model that prepared them.
+  std::optional<PreparedInputHistory> PrepareInputHistory(
+      std::string_view history) const;
+  double ScoreInputHistory(Mode mode, const CandidateFeatures& candidate,
+                           const PreparedInputHistory& history) const;
 
  private:
   ContextModel() = default;
+  double ScoreImpl(Mode mode, const CandidateFeatures& candidate,
+                   std::span<const ContextLine> lines,
+                   const PreparedInputHistory* history) const;
   std::size_t line_count_ = kBeforeLineCount;
 
   std::uint8_t trained_modes_ = 0;

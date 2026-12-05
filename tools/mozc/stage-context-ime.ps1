@@ -68,10 +68,12 @@ $appearancePatch = 'catj-context-preview-appearance.patch'
 $transparencyPatch = 'catj-context-preview-transparency.patch'
 $startupFixVersionPatch = 'catj-version-6372.patch'
 $inputHistoryVersionPatch = 'catj-version-6373.patch'
-$releaseVersionPatch = 'catj-version-6374.patch'
+$previewVersionPatch = 'catj-version-6374.patch'
+$releaseVersionPatch = 'catj-version-6375.patch'
 # The preview patches share hunks with earlier patches. Check the newest
 # applied patch first so an existing checkout can be staged again.
 $transparencyPatchApplied = (Test-CatjPatchApplied $releaseVersionPatch) -or
+    (Test-CatjPatchApplied $previewVersionPatch) -or
     (Test-CatjPatchApplied $inputHistoryVersionPatch) -or
     (Test-CatjPatchApplied $startupFixVersionPatch) -or
     (Test-CatjPatchApplied $transparencyPatch)
@@ -119,8 +121,11 @@ $historySemanticPatch = 'catj-input-history-semantic.patch'
 $historyTsfPatch = 'catj-input-history-tsf.patch'
 $historyPreviewEnginePatch = 'catj-history-preview-engine.patch'
 $historyPreviewTsfPatch = 'catj-history-preview-tsf.patch'
+$fullHistoryPatch = 'catj-full-input-history.patch'
+$fullHistoryApplied = Test-CatjPatchApplied $fullHistoryPatch
 $historyPreviewTsfApplied = Test-CatjPatchApplied $historyPreviewTsfPatch
-$historySemanticApplied = (Test-CatjPatchApplied $historyPreviewEnginePatch) -or
+$historySemanticApplied = $fullHistoryApplied -or
+    (Test-CatjPatchApplied $historyPreviewEnginePatch) -or
     (Test-CatjPatchApplied $historySemanticPatch)
 if (-not (Test-CatjPatchApplied $historyServerPatch) -and
     -not (Test-CatjPatchApplied $historyEnginePatch) -and
@@ -131,9 +136,12 @@ if (-not $historyPreviewTsfApplied -and -not (Test-CatjPatchApplied $historyTsfP
     Apply-CatjPatch 'catj-input-prediction-tsf.patch'
 }
 if (-not (Test-CatjPatchApplied $releaseVersionPatch)) {
-    if (-not (Test-CatjPatchApplied $inputHistoryVersionPatch)) {
-        Apply-CatjPatch $startupFixVersionPatch
-        Apply-CatjPatch $inputHistoryVersionPatch
+    if (-not (Test-CatjPatchApplied $previewVersionPatch)) {
+        if (-not (Test-CatjPatchApplied $inputHistoryVersionPatch)) {
+            Apply-CatjPatch $startupFixVersionPatch
+            Apply-CatjPatch $inputHistoryVersionPatch
+        }
+        Apply-CatjPatch $previewVersionPatch
     }
     Apply-CatjPatch $releaseVersionPatch
 }
@@ -143,7 +151,10 @@ if (-not $historySemanticApplied) {
     Apply-CatjPatch $historyEnginePatch
     Apply-CatjPatch $historySemanticPatch
 }
-Apply-CatjPatch $historyPreviewEnginePatch
+if (-not $fullHistoryApplied) {
+    Apply-CatjPatch $historyPreviewEnginePatch
+    Apply-CatjPatch $fullHistoryPatch
+}
 if (-not $historyPreviewTsfApplied) {
     Apply-CatjPatch $historyTsfPatch
     Apply-CatjPatch $historyPreviewTsfPatch

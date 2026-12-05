@@ -68,7 +68,7 @@ std::string FormatCaretContextPreview(std::span<const ContextLine> lines,
                                       bool promoted, bool from_commits = false,
                                       PreviewComposition composition = {});
 std::string FormatInputHistoryPreview(
-    std::span<const ContextLine> model_lines,
+    std::string_view scored_history,
     std::span<const std::string_view> matched_surfaces, bool promoted);
 
 }  // namespace mozc::catj

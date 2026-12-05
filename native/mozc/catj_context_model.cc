@@ -18,7 +18,7 @@ static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
 
 constexpr std::size_t kMaxPoints = 128;
 constexpr std::size_t kBuckets = 32'768;
-constexpr std::size_t kEmbedding = 32;
+constexpr std::size_t kEmbedding = ContextEmbedding{}.size();
 constexpr std::size_t kFirst = 64;
 constexpr std::size_t kSecond = 32;
 constexpr std::size_t InputWidth(std::size_t line_count) {
@@ -117,39 +117,48 @@ bool IsHalfWidthKana(utf8proc_int32_t point) {
   return point >= 0xFF66 && point <= 0xFF9F;
 }
 
-bool Embed(std::string_view text, std::span<const std::int8_t> weights,
-           double scale, std::span<double, kEmbedding> out) {
-  std::array<std::uint32_t, kMaxPoints> points{};
-  std::size_t size = 0;
-  while (!text.empty()) {
-    utf8proc_int32_t point;
-    const auto width = NextPoint(text, &point);
-    if (width <= 0 || size == points.size()) return false;
-    points[size++] = static_cast<std::uint32_t>(point);
-    text.remove_prefix(width);
-  }
-  if (size == 0) return true;
-
-  // Sum by occurrence in integer space. Dividing once by the total gives the
-  // same weighted average as the JS per-bucket occurrence frequencies.
+// Pool character n-grams by occurrence. Restarting the hashes at each line
+// prevents words on opposite sides of a line break forming a single n-gram.
+struct EmbeddingSum {
   std::array<std::int32_t, kEmbedding> sums{};
   std::size_t grams = 0;
-  for (std::size_t start = 0; start < size; ++start) {
-    std::uint32_t hash = 2'166'136'261u;
-    for (std::size_t end = start; end < std::min(start + 3, size); ++end) {
-      hash = (hash ^ points[end]) * 16'777'619u;
+
+  bool AddLine(std::string_view text, std::span<const std::int8_t> weights,
+               std::size_t max_points = std::numeric_limits<std::size_t>::max()) {
+    const auto add = [&](std::uint32_t hash) {
       const std::size_t offset = (hash & (kBuckets - 1)) * kEmbedding;
       for (std::size_t i = 0; i < kEmbedding; ++i) {
         sums[i] += weights[offset + i];
       }
       ++grams;
+    };
+    constexpr std::uint32_t kPrime = 16'777'619u;
+    std::uint32_t previous_one = 0, previous_two = 0;
+    std::size_t length = 0;
+    while (!text.empty()) {
+      utf8proc_int32_t point;
+      const auto width = NextPoint(text, &point);
+      if (width <= 0 || length == max_points) return false;
+      const auto value = static_cast<std::uint32_t>(point);
+      const auto one = (2'166'136'261u ^ value) * kPrime;
+      const auto two = (previous_one ^ value) * kPrime;
+      add(one);
+      if (length > 0) add(two);
+      if (length > 1) add((previous_two ^ value) * kPrime);
+      previous_one = one;
+      previous_two = two;
+      ++length;
+      text.remove_prefix(width);
+    }
+    return true;
+  }
+
+  void Finish(double scale, std::span<double, kEmbedding> out) const {
+    for (std::size_t i = 0; i < kEmbedding; ++i) {
+      out[i] = grams ? static_cast<double>(sums[i]) / grams * scale : 0;
     }
   }
-  for (std::size_t i = 0; i < kEmbedding; ++i) {
-    out[i] = static_cast<double>(sums[i]) / grams * scale;
-  }
-  return true;
-}
+};
 
 template <std::size_t M>
 std::array<double, M> Dense(std::span<const double> input,
@@ -285,6 +294,69 @@ bool ContextModel::Trained(Mode mode) const {
 
 double ContextModel::Score(Mode mode, const CandidateFeatures& candidate,
                            std::span<const ContextLine> lines) const {
+  return ScoreImpl(mode, candidate, lines, nullptr);
+}
+
+std::optional<PreparedInputHistory> ContextModel::PrepareInputHistory(
+    std::string_view history) const {
+  if (history.empty()) return std::nullopt;
+  const auto weights = std::span(weights_).first(kBuckets * kEmbedding);
+  PreparedInputHistory result;
+  auto& lines = result.lines_;
+  EmbeddingSum earlier;
+  const auto push_line = [&](std::string_view line) {
+    if (lines.front().state != LineState::kUnavailable) {
+      const auto oldest = lines.front().text;
+      if (!earlier.AddLine(oldest, weights)) return false;
+      result.earlier_text_ = history.substr(
+          0, (oldest.data() - history.data()) + oldest.size());
+    }
+    std::rotate(lines.begin(), lines.begin() + 1, lines.end());
+    lines.back() = {line.empty() ? LineState::kEmpty : LineState::kText, line};
+    return true;
+  };
+  std::size_t start = 0;
+  for (std::size_t offset = 0; offset < history.size();) {
+    utf8proc_int32_t point;
+    const auto width = NextPoint(history.substr(offset), &point);
+    if (width <= 0) return std::nullopt;
+    const auto end = offset;
+    offset += width;
+    if (point != '\r' && point != '\n' && point != 0x85 &&
+        point != 0x2028 && point != 0x2029) continue;
+    if (!push_line(history.substr(start, end - start))) return std::nullopt;
+    if (point == '\r' && offset < history.size() && history[offset] == '\n') {
+      ++offset;
+    }
+    start = offset;
+  }
+  if (!push_line(history.substr(start))) return std::nullopt;
+
+  // The trained left-hand slots retain their positions for short histories.
+  // Feed every older line into both completed-line slots as background,
+  // keeping the current (possibly unfinished) line distinct.
+  bool has_text = false;
+  for (std::size_t i = 0; i < lines.size(); ++i) {
+    EmbeddingSum sum = i + 1 < lines.size() ? earlier : EmbeddingSum{};
+    if (!sum.AddLine(lines[i].text, weights)) return std::nullopt;
+    if (sum.grams != 0) {
+      lines[i].state = LineState::kText;
+      has_text = true;
+    }
+    sum.Finish(scales_[kEmbeddingWeights], result.embeddings_[i]);
+  }
+  if (!has_text) return std::nullopt;
+  return result;
+}
+
+double ContextModel::ScoreInputHistory(Mode mode, const CandidateFeatures& candidate,
+                                       const PreparedInputHistory& history) const {
+  return ScoreImpl(mode, candidate, history.lines_, &history);
+}
+
+double ContextModel::ScoreImpl(Mode mode, const CandidateFeatures& candidate,
+                               std::span<const ContextLine> lines,
+                               const PreparedInputHistory* history) const {
   if (!Trained(mode)) return 0;
   const double invalid = std::numeric_limits<double>::quiet_NaN();
   const auto offsets = ParameterOffsets(line_count_);
@@ -295,9 +367,12 @@ double ContextModel::Score(Mode mode, const CandidateFeatures& candidate,
   const auto embedding = weights(kEmbeddingWeights);
   std::array<double, InputWidth(kCaretLineCount)> input{};
   const auto embed = [&](std::size_t slot, std::string_view text) {
-    return Embed(text, embedding, scales_[kEmbeddingWeights],
-                 std::span<double, kEmbedding>(input.data() + slot * kEmbedding,
-                                               kEmbedding));
+    EmbeddingSum sum;
+    if (!sum.AddLine(text, embedding, kMaxPoints)) return false;
+    sum.Finish(scales_[kEmbeddingWeights],
+               std::span<double, kEmbedding>(input.data() + slot * kEmbedding,
+                                             kEmbedding));
+    return true;
   };
   const std::array<std::string_view, 7> fields = {
       candidate.segment_reading, candidate.candidate_reading,
@@ -314,13 +389,20 @@ double ContextModel::Score(Mode mode, const CandidateFeatures& candidate,
   std::size_t scalar = (line_count_ + 7) * kEmbedding;
   for (std::size_t i = 0; i < std::min(lines.size(), line_count_); ++i) {
     const auto& line = lines[i];
-    if (!embed(i, line.text)) return invalid;
+    if (history) {
+      const auto& cached = history->embeddings_[i];
+      std::copy(cached.begin(), cached.end(), input.begin() + i * kEmbedding);
+    } else if (!embed(i, line.text)) {
+      return invalid;
+    }
     input[scalar++] = line.state == LineState::kText;
     input[scalar++] = line.state == LineState::kEmpty;
     input[scalar++] = line.read_truncated;
     input[scalar++] = line.retention_truncated;
+    const bool earlier_match = history && i + 1 < lines.size() &&
+        history->earlier_text_.find(*surface) != std::string_view::npos;
     input[scalar++] = line.state == LineState::kText &&
-                      line.text.find(*surface) != line.text.npos;
+                      (earlier_match || line.text.find(*surface) != line.text.npos);
   }
   scalar = (line_count_ + 7) * kEmbedding + line_count_ * 5;
   const double index = static_cast<double>(candidate.candidate_index.value_or(0));

@@ -1,0 +1,91 @@
+diff --git a/src/engine/BUILD.bazel b/src/engine/BUILD.bazel
+--- a/src/engine/BUILD.bazel
++++ b/src/engine/BUILD.bazel
+@@ -439,7 +439,6 @@
+     ] + select({
+         "@platforms//os:windows": [
+             ":catj_reranker",
+-            "//base/win32:wide_char",
+             "//catj:context",
+             "//catj:context_model",
+         ],
+diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
+--- a/src/engine/engine_converter.cc
++++ b/src/engine/engine_converter.cc
+@@ -70,7 +70,6 @@
+ #include "transliteration/transliteration.h"
+ 
+ #ifdef _WIN32
+-#include "base/win32/wide_char.h"
+ #include "catj/catj_context.h"
+ #include "catj/catj_context_model.h"
+ #include "engine/catj_reranker.h"
+@@ -166,15 +165,6 @@
+   auto normalized = catj::NormalizeNfc(history);
+   if (!normalized) return {};
+   return std::move(*normalized);
+-}
+-
+-catj::ExtractedContext ExtractCatjHistoryContext(std::string_view history) {
+-  static_assert(sizeof(wchar_t) == 2);
+-  const std::wstring utf16 = win32::Utf8ToWide(history);
+-  return catj::ExtractContext(
+-      {reinterpret_cast<const char*>(utf16.data()),
+-       utf16.size() * sizeof(wchar_t)},
+-      false);
+ }
+ 
+ bool HasFullCatjPrediction(const composer::Composer& composer,
+@@ -305,10 +295,8 @@
+             ? std::string()
+             : NormalizeCatjInputHistory(request, preferences);
+         const auto history_context = model_ready && !history.empty()
+-            ? ExtractCatjHistoryContext(history)
+-            : catj::ExtractedContext();
+-        const auto history_lines = history_context.lines();
+-        const bool use_history_model = HasCatjText(history_lines);
++            ? catj_context_model_->PrepareInputHistory(history)
++            : std::nullopt;
+         const bool use_composition = mode == catj::Mode::kConversion &&
+                                      segments_.conversion_segments_size() > 1;
+         if (history.empty() && !model_ready) {
+@@ -352,19 +340,19 @@
+                 if (history.empty()) {
+                   return std::numeric_limits<double>::quiet_NaN();
+                 }
+-                const double score = use_history_model
+-                    ? catj_context_model_->Score(mode, candidate, history_lines)
++                const double score = history_context
++                    ? catj_context_model_->ScoreInputHistory(mode, candidate,
++                                                             *history_context)
+                     : 0.0;
+                 auto surface = catj::NormalizeNfc(candidate.candidate_value);
+                 if (!surface || history.find(*surface) == std::string::npos) {
+                   return score;
+                 }
+-                if (preferences.catj_context_preview) {
++                if (!history_context && preferences.catj_context_preview) {
+                   history_matches.emplace_back(index, std::move(*surface));
+                 }
+-                // Recent history uses the normal model margins. A recurrence
+-                // anywhere in the retained history can break a close tie.
+-                return score + (use_history_model ? 0.25 : 1.0);
++                // A recurrence in the retained history can break a close tie.
++                return score + (history_context ? 0.25 : 1.0);
+               },
+               deadline, &compared_segment);
+           if (compared_segment && preferences.catj_context_preview) {
+@@ -377,11 +365,9 @@
+                   matched_surfaces.push_back(surface);
+                 }
+               }
+-              const std::span<const catj::ContextLine> model_lines =
+-                  use_history_model ? std::span<const catj::ContextLine>(history_lines)
+-                                    : std::span<const catj::ContextLine>();
+               preview = catj::FormatInputHistoryPreview(
+-                  model_lines, matched_surfaces, promoted);
++                  history_context ? std::string_view(history) : std::string_view(),
++                  matched_surfaces, promoted);
+             } else {
+               preview = catj::FormatCaretContextPreview(
+                   lines, promoted, from_commits, preview_composition);

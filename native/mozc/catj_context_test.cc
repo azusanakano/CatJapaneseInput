@@ -175,16 +175,15 @@ int main() {
             "the preview displays the actual text used by the model");
   }
   {
-    const auto history = ExtractContext(Utf16Le(u"川で石を拾った。\n食卓に箸を置いた。"), false);
-    const std::array<std::string_view, 3> matches = {"箸", "橋", "橋"};
+    const std::string history = "先頭😀\r\n二\r三\n四\u0085五\u2028六\u2029" +
+                                std::string(300, 'a') + "末尾";
     const auto preview = mozc::catj::FormatInputHistoryPreview(
-        history.lines(), matches, false);
+        history, {}, false);
     Require(preview ==
                 "変換に使った文脈［順位変更なし］\r\n［入力履歴を使用］"
-                "\r\n入力履歴（1行前）　川で石を拾った。"
-                "\r\n入力履歴　食卓に箸を置いた。"
-                "\r\n入力履歴と一致した候補　橋",
-            "the preview shows the scored history lines and extra exact matches once");
+                "\r\n入力履歴　先頭😀↵二↵三↵四↵五↵六↵" +
+                    std::string(300, 'a') + "末尾",
+            "the preview includes every scored line and both ends of a long line");
   }
   {
     const std::string long_match = std::string(31, 'x') + "👨‍👩‍👧";

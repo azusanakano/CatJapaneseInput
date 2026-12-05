@@ -38,6 +38,48 @@ std::string Utf16Le(std::u16string_view text) {
   return bytes;
 }
 
+void CheckInputHistory(const ContextModel& model) {
+  using mozc::catj::ContextLines;
+  using mozc::catj::LineState;
+  Check(!model.PrepareInputHistory("\r\n\u2028\u2029") &&
+            !model.PrepareInputHistory("\xFF"),
+        "empty lines and invalid UTF-8 supplied model text");
+  const CandidateFeatures candidate = {
+      .segment_reading = "かいとう", .candidate_reading = "かいとう",
+      .candidate_value = "解凍"};
+  const std::string oldest = "肉" + std::string(1022, '\n');
+  const ContextLines expected_oldest = {{{LineState::kText, "肉"},
+                                         {LineState::kText, "肉"},
+                                         {LineState::kEmpty, ""}}};
+  const std::string short_history = "魚\r\n冷凍庫\u2028";
+  const ContextLines expected_short = {{{LineState::kText, "魚"},
+                                        {LineState::kText, "冷凍庫"},
+                                        {LineState::kEmpty, ""}}};
+  std::string single_line = "解凍";
+  for (int i = 0; i < 1021; ++i) single_line += "😀";
+  const std::string other_line =
+      "回答" + single_line.substr(std::string_view("解凍").size());
+  std::string half;
+  for (int i = 0; i < 255; ++i) half += "肉\n";
+  const std::string middle = half + "解凍\n" + half;
+  const std::string other_middle = half + "回答\n" + half;
+  for (const auto mode : {Mode::kConversion, Mode::kPrediction}) {
+    auto score = [&](std::string_view text) {
+      const auto prepared = model.PrepareInputHistory(text);
+      Check(prepared.has_value(), "valid history was discarded");
+      return model.ScoreInputHistory(mode, candidate, *prepared);
+    };
+    Check(score(oldest) == model.Score(mode, candidate, expected_oldest),
+          "a cue followed by 1,022 newlines did not reach the model");
+    Check(score(short_history) == model.Score(mode, candidate, expected_short),
+          "short history changed the trained line positions");
+    Check(score(single_line) != score(other_line),
+          "the start of a 1,023-scalar line did not affect the model");
+    Check(score(middle) != score(other_middle),
+          "a cue in the middle of 511 nonempty lines did not affect the model");
+  }
+}
+
 int Run(const std::filesystem::path& path) {
   std::ifstream input(path, std::ios::binary);
   Check(input.is_open(), "cannot open model fixture");
@@ -53,6 +95,7 @@ int Run(const std::filesystem::path& path) {
   Check(model && model->Trained(Mode::kConversion) &&
             model->Trained(Mode::kPrediction),
         "valid blob rejected");
+  CheckInputHistory(*model);
   Check(!ContextModel::Load(bytes, std::string(64, 'b')), "wrong hash accepted");
   Check(!ContextModel::Load(std::string_view(bytes).substr(1), hash),
         "truncated blob accepted");
