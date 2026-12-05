@@ -1,0 +1,34 @@
+# Run with the Windows session_handler_main --dictionary=oss --test and a fresh profile.
+SET_CONFIG	catj_context_scope	CATJ_CONTEXT_FIELD
+SET_CONFIG	history_learning_level	DEFAULT_HISTORY
+SEND_KEY	on
+
+# The food-related history contains no literal 箸.
+SEND_KEYS	hashi
+SEND_KEY_WITH_OPTION	space	context.input_field_type=NORMAL	context.catj_left_clipped=false	context.catj_preceding_utf16le=""
+EXPECT_CANDIDATE	0	橋
+RESET_CONTEXT
+SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=CATJ_RECORD_CONFIRMED_TEXT	context.input_field_type=NORMAL	context.catj_history_starts_new_run=true	context.catj_confirmed_text="食事が並び、食卓の席に座った。\n"
+EXPECT_CONSUMED	true
+SEND_KEYS	hashi
+SEND_KEY_WITH_OPTION	space	context.input_field_type=NORMAL	context.catj_left_clipped=false	context.catj_preceding_utf16le=""
+EXPECT_CANDIDATE	0	箸
+RESET_CONTEXT
+
+# The existing history deletion command makes the dictionary order return.
+SEND_KEY_WITH_OPTION	enter	type=CLEAR_USER_HISTORY
+SEND_KEYS	hashi
+SEND_KEY_WITH_OPTION	space	context.input_field_type=NORMAL	context.catj_left_clipped=false	context.catj_preceding_utf16le=""
+EXPECT_CANDIDATE	0	橋
+RESET_CONTEXT
+
+# Prediction uses the history before the final key. No literal 解凍 was recorded.
+SEND_KEYS	kaitou
+EXPECT_CANDIDATE	0	回答
+RESET_CONTEXT
+SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=CATJ_RECORD_CONFIRMED_TEXT	context.input_field_type=NORMAL	context.catj_history_starts_new_run=true	context.catj_confirmed_text="冷凍庫から魚を出したので、これから"
+EXPECT_CONSUMED	true
+SEND_KEYS	kaito
+SEND_KEY_WITH_OPTION	u	context.input_field_type=NORMAL	context.catj_left_clipped=false	context.catj_preceding_utf16le=""
+EXPECT_PREEDIT	かいとう
+EXPECT_CANDIDATE	0	解凍

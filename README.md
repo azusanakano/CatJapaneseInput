@@ -92,9 +92,11 @@ Bazel がシンボリックリンク作成権限で停止する場合は、起�
 
 Windows 11 で、未確定の文字を Space または専用の「変換」キーで変換するときに周辺の文章を使います。読み取りに対応する入力欄では、未確定範囲の前から3論理行、後ろから2論理行までを取得します。文脈の設定で欄外を有効にすると、同じウィンドウの表示中の本文から、入力カーソルに近い最大2行も候補の採点に使います。アプリが公開する文字データを端末内で扱い、書記素境界と NFC の処理には同梱の utf8proc を使います。モデルは変換サーバー内で辞書データの SHA-256 と照合します。[文脈の設計書](docs/superpowers/specs/2026-11-28-caret-context-design.md)・[utf8proc v2.11.3](https://github.com/JuliaStrings/utf8proc/releases/tag/v2.11.3)
 
-左側の文脈には、入力欄から読めた本文を優先します。Asteria を参考に、Windows の同期読み取りが遅いときは取得上限を UTF-16 で256単位から64、20へと縮め、速くなると段階的に戻します。本文を取得できなかったときは、同じ入力欄で直前に確定した文字列の末尾（UTF-8 で最大768バイト）を使います。確定位置と未確定範囲の先頭が一致することを確認し、フォーカスの移動や外部からの編集で履歴を破棄します。左側が空だと確認できた場合は空のまま採点します。[Asteria の文脈取得処理](https://github.com/aruiki/Asteria-Japanese-IME/blob/main/mozc/patches/0002-kotori-lm-rerank.patch)
+左側の文脈には、入力欄から読めた本文を優先します。Asteria を参考に、Windows の同期読み取りが遅いときは取得上限を UTF-16 で256単位から64、20へと縮め、速くなると段階的に戻します。本文を取得できなかったときは、同じ入力欄で直前に確定した文字列の末尾（UTF-8 で最大768バイト）を使います。確定位置と未確定範囲の先頭が一致することを確認し、フォーカスの移動や外部からの編集で同じ欄の一時記録を破棄します。[Asteria の文脈取得処理](https://github.com/aruiki/Asteria-Japanese-IME/blob/main/mozc/patches/0002-kotori-lm-rerank.patch)
 
 入力中の予測候補にも、取得済みの入力欄の文章や、同じ欄で未確定入力の直前に確定した文章を使います。予測を学習したモデルで、入力済みの読み全体に対応する候補を表示前に比較します。Space／変換キーでは、変換対象の文節の前後にある未確定文も採点に加えます。
+
+通常の入力欄だと確認でき、比較に使える周辺の文脈が空のときは、直近1,023文字の確定入力を変換と予測の候補比較に使います。モデルは履歴の直近3行を文脈として採点し、候補の表記が現れるかは履歴全体で確認します。履歴は XPRESS で圧縮し、Windows ユーザー単位の DPAPI で暗号化して `%LOCALAPPDATA%\CatJapaneseInput\catj-input-history.bin` に保存します。保護された入力欄、シークレットモード、文脈無効時は履歴の追加と参照を停止します。既存の学習履歴を削除する操作で、この履歴も削除できます。
 
 候補採取に使う固定版の未改修チェックアウトと、パッケージ用のチェックアウトを用意します。追加辞書を組み込んだ `mozc.data` を先に作り、その辞書で候補を採取してモデルを学習します。追加辞書を変更すると辞書の SHA-256 が変わるため、この手順でモデルを作り直します。入力ファイルは動作確認用の合成データです。
 
@@ -126,13 +128,13 @@ bazelisk --nowindows_enable_symlinks test --config=release_build --platforms=//:
 
 メモ帳で「川を渡るため、橋を探した。」または「夕食のため、箸を探した。」を1行目に置き、2行目で `h a s h i` → Space を押して先頭候補を比べます。ブラウザーでは、検証用ページを Edge または Chrome で開き、空の返信欄で同じ操作を試せます。URL の末尾に `?target=bridge` を付けると、欄の直上の発言が橋の話に切り替わります。同梱モデルは合成例で訓練した動作確認用です。[ブラウザーの検証用ページ](test/fixtures/caret-context-browser.html)
 
-サーバーの変換と確定を単独で再現する場合は、同じ条件で `//session:session_handler_main` をビルドします。`src/bazel-bin/session/session_handler_main.exe` に `--dictionary=oss --test --profile=<未作成の一時ディレクトリの絶対パス> --input=<試験ファイルの絶対パス>` を渡します。[文脈変換](test/fixtures/mozc-context-smoke.tsv)、[英字変換](test/fixtures/mozc-english-conversion.tsv)、[漫画の技名変換](test/fixtures/mozc-manga-conversion.tsv)、[事件関連語の変換](test/fixtures/mozc-incident-conversion.tsv)、[統計用語の変換](test/fixtures/mozc-statistics-conversion.tsv)を別々のプロファイルで試せます。
+サーバーの変換と確定を単独で再現する場合は、同じ条件で `//session:session_handler_main` をビルドします。`src/bazel-bin/session/session_handler_main.exe` に `--dictionary=oss --test --profile=<未作成の一時ディレクトリの絶対パス> --input=<試験ファイルの絶対パス>` を渡します。[文脈変換](test/fixtures/mozc-context-smoke.tsv)、[入力履歴を使った変換と予測](test/fixtures/mozc-input-history-smoke.tsv)、[英字変換](test/fixtures/mozc-english-conversion.tsv)、[漫画の技名変換](test/fixtures/mozc-manga-conversion.tsv)、[事件関連語の変換](test/fixtures/mozc-incident-conversion.tsv)、[統計用語の変換](test/fixtures/mozc-statistics-conversion.tsv)を別々のプロファイルで試せます。
 
 ### 変換に使った文脈を表示する
 
 文脈モデル入りの MSI をインストールしたら、スタートメニューで［CatJapaneseInput の設定］を開きます。［プライバシー］の［変換に使う文脈］は初期値が［入力欄の前後］です。チャットの発言なども使うには［入力欄の前後と近くの表示文］を選びます。使った文章を確認するには［変換に使った文脈を表示する］もオンにしてください。この表示は初期値がオフです。
 
-小窓には候補の比較に使った「入力位置の前」「入力位置の後」「近くの表示文」が表示されます。変換中の他の文節を使った場合は「入力中の文を含む」と表示します。候補順が変わらない比較も「順位変更なし」として確認できます。文章を取得できなかった場合などは「文脈の使用なし」と理由を表示します。アプリが本文や位置を公開する範囲で利用できます。
+小窓には候補の比較に使った「入力位置の前」「入力位置の後」「近くの表示文」が表示されます。変換中の他の文節を使った場合は「入力中の文を含む」、保存済みの確定入力を使った場合は「入力履歴を使用」と表示します。候補順が変わらない比較も「順位変更なし」として確認できます。文章を取得できなかった場合などは「文脈の使用なし」と理由を表示します。アプリが本文や位置を公開する範囲で利用できます。
 
 パスワードや PIN、プライベート入力欄、IME のシークレットモードでは小窓の表示を抑えます。次の打鍵、本文・選択範囲・入力欄の種別の変更、フォーカス移動で小窓が閉じます。言語属性や装飾だけが更新されたときは表示を保ちます。
 

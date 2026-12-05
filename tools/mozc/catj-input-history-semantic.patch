@@ -1,0 +1,72 @@
+diff --git a/src/engine/BUILD.bazel b/src/engine/BUILD.bazel
+index 6d9d971..b1be434 100644
+--- a/src/engine/BUILD.bazel
++++ b/src/engine/BUILD.bazel
+@@ -439,6 +439,7 @@ mozc_cc_library(
+     ] + select({
+         "@platforms//os:windows": [
+             ":catj_reranker",
++            "//base/win32:wide_char",
+             "//catj:context",
+             "//catj:context_model",
+         ],
+diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
+index 3f51855..ce54fc7 100644
+--- a/src/engine/engine_converter.cc
++++ b/src/engine/engine_converter.cc
+@@ -70,6 +70,7 @@
+ #include "transliteration/transliteration.h"
+ 
+ #ifdef _WIN32
++#include "base/win32/wide_char.h"
+ #include "catj/catj_context.h"
+ #include "catj/catj_context_model.h"
+ #include "engine/catj_reranker.h"
+@@ -167,6 +168,15 @@ std::string NormalizeCatjInputHistory(const ConversionRequest& request,
+   return std::move(*normalized);
+ }
+ 
++catj::ExtractedContext ExtractCatjHistoryContext(std::string_view history) {
++  static_assert(sizeof(wchar_t) == 2);
++  const std::wstring utf16 = win32::Utf8ToWide(history);
++  return catj::ExtractContext(
++      {reinterpret_cast<const char*>(utf16.data()),
++       utf16.size() * sizeof(wchar_t)},
++      false);
++}
++
+ bool HasFullCatjPrediction(const composer::Composer& composer,
+                           const ConversionRequest& request) {
+   return composer.GetCursor() == composer.GetLength() &&
+@@ -294,6 +304,11 @@ void EngineConverter::RerankCatjCandidates(
+         const std::string history = HasCatjText(all_lines)
+             ? std::string()
+             : NormalizeCatjInputHistory(request, preferences);
++        const auto history_context = model_ready && !history.empty()
++            ? ExtractCatjHistoryContext(history)
++            : catj::ExtractedContext();
++        const auto history_lines = history_context.lines();
++        const bool use_history_model = HasCatjText(history_lines);
+         const bool use_composition = mode == catj::Mode::kConversion &&
+                                      segments_.conversion_segments_size() > 1;
+         if (history.empty() && !model_ready) {
+@@ -330,10 +345,16 @@ void EngineConverter::RerankCatjCandidates(
+                 if (history.empty()) {
+                   return std::numeric_limits<double>::quiet_NaN();
+                 }
++                const double score = use_history_model
++                    ? catj_context_model_->Score(mode, candidate, history_lines)
++                    : 0.0;
+                 const auto surface = catj::NormalizeNfc(candidate.candidate_value);
+-                return surface && history.find(*surface) != std::string::npos
+-                           ? 1.0
+-                           : 0.0;
++                if (!surface || history.find(*surface) == std::string::npos) {
++                  return score;
++                }
++                // Recent history uses the normal model margins. A recurrence
++                // anywhere in the retained history can break a close tie.
++                return score + (use_history_model ? 0.25 : 1.0);
+               },
+               deadline, &compared_segment);
+           if (compared_segment && preferences.catj_context_preview) {

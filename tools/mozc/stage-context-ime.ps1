@@ -66,9 +66,13 @@ $fieldPatch = 'catj-field-context.patch'
 $editPatch = 'catj-context-preview-edit.patch'
 $appearancePatch = 'catj-context-preview-appearance.patch'
 $transparencyPatch = 'catj-context-preview-transparency.patch'
+$startupFixVersionPatch = 'catj-version-6372.patch'
+$releaseVersionPatch = 'catj-version-6373.patch'
 # The preview patches share hunks with earlier patches. Check the newest
 # applied patch first so an existing checkout can be staged again.
-$transparencyPatchApplied = Test-CatjPatchApplied $transparencyPatch
+$transparencyPatchApplied = (Test-CatjPatchApplied $releaseVersionPatch) -or
+    (Test-CatjPatchApplied $startupFixVersionPatch) -or
+    (Test-CatjPatchApplied $transparencyPatch)
 $appearancePatchApplied = $transparencyPatchApplied -or
     (Test-CatjPatchApplied $appearancePatch)
 $fieldPatchApplied = $appearancePatchApplied -or
@@ -107,8 +111,30 @@ if (-not $transparencyPatchApplied) {
     }
     Apply-CatjPatch $transparencyPatch
 }
-Apply-CatjPatch 'catj-input-prediction-server.patch'
-Apply-CatjPatch 'catj-input-prediction-tsf.patch'
+$historyServerPatch = 'catj-input-history-server.patch'
+$historyEnginePatch = 'catj-input-history-engine.patch'
+$historySemanticPatch = 'catj-input-history-semantic.patch'
+$historyTsfPatch = 'catj-input-history-tsf.patch'
+$historySemanticApplied = Test-CatjPatchApplied $historySemanticPatch
+if (-not (Test-CatjPatchApplied $historyServerPatch) -and
+    -not (Test-CatjPatchApplied $historyEnginePatch) -and
+    -not $historySemanticApplied) {
+    Apply-CatjPatch 'catj-input-prediction-server.patch'
+}
+if (-not (Test-CatjPatchApplied $historyTsfPatch)) {
+    Apply-CatjPatch 'catj-input-prediction-tsf.patch'
+}
+if (-not (Test-CatjPatchApplied $releaseVersionPatch)) {
+    Apply-CatjPatch $startupFixVersionPatch
+}
+Apply-CatjPatch $releaseVersionPatch
+Apply-CatjPatch 'catj-context-settings-layout.patch'
+Apply-CatjPatch $historyServerPatch
+if (-not $historySemanticApplied) {
+    Apply-CatjPatch $historyEnginePatch
+    Apply-CatjPatch $historySemanticPatch
+}
+Apply-CatjPatch $historyTsfPatch
 
 $target = Join-Path $checkout 'src/catj'
 New-Item -ItemType Directory -Path $target -Force | Out-Null
@@ -121,7 +147,8 @@ $win32Target = Join-Path $checkout 'src/win32/catj'
 New-Item -ItemType Directory -Path $win32Target -Force | Out-Null
 foreach ($file in @('BUILD.bazel', 'caret_context.h', 'caret_context.cc',
                     'visible_text.h', 'visible_text.cc', 'capture_lease.h',
-                    'field_context.h', 'field_context_test.cc')) {
+                    'field_context.h', 'field_context_test.cc',
+                    'input_history.h', 'input_history.cc', 'input_history_test.cc')) {
     Copy-Item -LiteralPath (Join-Path $source "win32/$file") -Destination $win32Target -Force
 }
 $utf8proc = 'third_party/utf8proc'

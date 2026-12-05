@@ -21,6 +21,33 @@ mozc_cc_library(
 )
 
 mozc_cc_library(
+    name = "input_history",
+    srcs = ["input_history.cc"],
+    hdrs = ["input_history.h"],
+    linkopts = ["cabinet.lib", "crypt32.lib"],
+    target_compatible_with = ["@platforms//os:windows"],
+    visibility = ["//session:__pkg__"],
+    deps = [
+        "//base/strings:unicode",
+        "@com_google_absl//absl/log",
+        "@com_microsoft_wil//:wil",
+    ],
+)
+
+mozc_cc_test(
+    name = "input_history_test",
+    size = "small",
+    srcs = ["input_history_test.cc"],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        ":input_history",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "@com_microsoft_wil//:wil",
+    ],
+)
+
+mozc_cc_library(
     name = "caret_context",
     srcs = ["caret_context.cc", "visible_text.cc"],
     hdrs = ["caret_context.h", "visible_text.h"],
