@@ -101,20 +101,20 @@ std::size_t ConfirmedStart(const Points& line) {
 }
 
 std::span<const utf8proc_int32_t> RetainSuffix(
-    std::span<const utf8proc_int32_t> line) {
-  if (line.size() <= kRetainPoints) return line;
+    std::span<const utf8proc_int32_t> line, std::size_t limit) {
+  if (line.size() <= limit) return line;
   const auto boundaries = ClusterStarts(line);
   const auto start = std::lower_bound(boundaries.begin(), boundaries.end(),
-                                      line.size() - kRetainPoints);
+                                      line.size() - limit);
   return start == boundaries.end() ? line.last(0) : line.subspan(*start);
 }
 
 std::span<const utf8proc_int32_t> RetainPrefix(
-    std::span<const utf8proc_int32_t> line) {
-  if (line.size() <= kRetainPoints) return line;
+    std::span<const utf8proc_int32_t> line, std::size_t limit) {
+  if (line.size() <= limit) return line;
   const auto boundaries = ClusterStarts(line);
   return line.first(*std::prev(
-      std::upper_bound(boundaries.begin(), boundaries.end(), kRetainPoints)));
+      std::upper_bound(boundaries.begin(), boundaries.end(), limit)));
 }
 
 struct RetainedLine {
@@ -125,12 +125,12 @@ struct RetainedLine {
 std::optional<RetainedLine> NormalizeRetainedLine(
     std::span<const utf8proc_int32_t> complete, bool retain_suffix) {
   const auto retain = retain_suffix ? RetainSuffix : RetainPrefix;
-  const auto retained = retain(complete);
+  const auto retained = retain(complete, kRetainPoints);
   const auto normalized = NormalizeNfc(EncodeUtf8(retained));
   if (!normalized) return std::nullopt;
   const auto normalized_points = DecodeUtf8(*normalized);
   if (!normalized_points) return std::nullopt;
-  const auto kept = retain(*normalized_points);
+  const auto kept = retain(*normalized_points, kRetainPoints);
   return RetainedLine{EncodeUtf8(kept), retained.size() < complete.size() ||
                                         kept.size() < normalized_points->size()};
 }
@@ -162,6 +162,22 @@ void AppendPreviewLine(std::string& preview, const ContextLine& line) {
       }
       break;
   }
+}
+
+void AppendPreviewMatch(std::string& preview, std::string_view surface) {
+  constexpr std::size_t kMaxMatchPoints = 32;
+  auto points = DecodeUtf8(surface);
+  if (!points) return;
+  const auto retained = RetainPrefix(*points, kMaxMatchPoints);
+  for (auto& point : *points) {
+    if (point == '\0') point = U'␀';
+    if (point == '\r' || point == '\n' || point == U'\u2028' ||
+        point == U'\u2029') {
+      point = U'↵';
+    }
+  }
+  preview.append(EncodeUtf8(retained));
+  if (retained.size() < points->size()) preview.append("…");
 }
 
 }  // namespace
@@ -318,7 +334,8 @@ std::string FormatContextPreview(const ContextLines& lines) {
 }
 
 std::string FormatCaretContextPreview(std::span<const ContextLine> lines,
-                                      bool promoted, bool from_commits) {
+                                      bool promoted, bool from_commits,
+                                      PreviewComposition composition) {
   constexpr std::array<std::string_view, kCaretLineCount> labels = {
       "入力位置の前（2行前）", "入力位置の前（1行前）", "入力位置の前",
       "入力位置の後", "入力位置の後（次の行）", "近くの表示文", "近くの表示文"};
@@ -328,11 +345,56 @@ std::string FormatCaretContextPreview(std::span<const ContextLine> lines,
     const auto& line = lines[i];
     if (line.state == LineState::kUnavailable && !line.read_truncated) continue;
     preview.append("\r\n").append(labels[i]).append("　");
-    if (from_commits && i < kBeforeLineCount && line.state == LineState::kText) {
+    const bool nearest_before = i == kBeforeLineCount - 1;
+    if (from_commits && i < kBeforeLineCount && line.state == LineState::kText &&
+        !(nearest_before && composition.replaces_before)) {
       preview.append("［確定履歴］");
+    }
+    if ((nearest_before && composition.before) ||
+        (i == kBeforeLineCount && composition.after)) {
+      preview.append("［入力中の文を含む］");
     }
     if (line.read_truncated || line.retention_truncated) preview.append("［一部省略］");
     AppendPreviewLine(preview, line);
+  }
+  return preview;
+}
+
+std::string FormatInputHistoryPreview(
+    std::span<const ContextLine> model_lines,
+    std::span<const std::string_view> matched_surfaces, bool promoted) {
+  constexpr std::array<std::string_view, kBeforeLineCount> labels = {
+      "入力履歴（2行前）", "入力履歴（1行前）", "入力履歴"};
+  std::string preview = FormatCaretContextPreview({}, promoted);
+  preview.append("\r\n［入力履歴を使用］");
+  for (std::size_t i = 0; i < std::min(model_lines.size(), labels.size()); ++i) {
+    const ContextLine& line = model_lines[i];
+    if (line.state == LineState::kUnavailable && !line.read_truncated) continue;
+    preview.append("\r\n").append(labels[i]).append("　");
+    if (line.read_truncated || line.retention_truncated) preview.append("［一部省略］");
+    AppendPreviewLine(preview, line);
+  }
+
+  constexpr std::size_t kMaxMatches = 8;
+  std::size_t shown = 0;
+  for (std::size_t i = 0; i < matched_surfaces.size(); ++i) {
+    const auto surface = matched_surfaces[i];
+    const auto earlier_matches = matched_surfaces.first(i);
+    if (surface.empty() ||
+        std::find(earlier_matches.begin(), earlier_matches.end(), surface) !=
+            earlier_matches.end() ||
+        std::any_of(model_lines.begin(), model_lines.end(), [&](const ContextLine& line) {
+          return line.state == LineState::kText &&
+                 line.text.find(surface) != std::string_view::npos;
+        })) {
+      continue;
+    }
+    if (shown == kMaxMatches) {
+      preview.append("、…");
+      break;
+    }
+    preview.append(shown++ == 0 ? "\r\n入力履歴と一致した候補　" : "、");
+    AppendPreviewMatch(preview, surface);
   }
   return preview;
 }

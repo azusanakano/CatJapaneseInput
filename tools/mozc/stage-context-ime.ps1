@@ -67,10 +67,12 @@ $editPatch = 'catj-context-preview-edit.patch'
 $appearancePatch = 'catj-context-preview-appearance.patch'
 $transparencyPatch = 'catj-context-preview-transparency.patch'
 $startupFixVersionPatch = 'catj-version-6372.patch'
-$releaseVersionPatch = 'catj-version-6373.patch'
+$inputHistoryVersionPatch = 'catj-version-6373.patch'
+$releaseVersionPatch = 'catj-version-6374.patch'
 # The preview patches share hunks with earlier patches. Check the newest
 # applied patch first so an existing checkout can be staged again.
 $transparencyPatchApplied = (Test-CatjPatchApplied $releaseVersionPatch) -or
+    (Test-CatjPatchApplied $inputHistoryVersionPatch) -or
     (Test-CatjPatchApplied $startupFixVersionPatch) -or
     (Test-CatjPatchApplied $transparencyPatch)
 $appearancePatchApplied = $transparencyPatchApplied -or
@@ -115,26 +117,37 @@ $historyServerPatch = 'catj-input-history-server.patch'
 $historyEnginePatch = 'catj-input-history-engine.patch'
 $historySemanticPatch = 'catj-input-history-semantic.patch'
 $historyTsfPatch = 'catj-input-history-tsf.patch'
-$historySemanticApplied = Test-CatjPatchApplied $historySemanticPatch
+$historyPreviewEnginePatch = 'catj-history-preview-engine.patch'
+$historyPreviewTsfPatch = 'catj-history-preview-tsf.patch'
+$historyPreviewTsfApplied = Test-CatjPatchApplied $historyPreviewTsfPatch
+$historySemanticApplied = (Test-CatjPatchApplied $historyPreviewEnginePatch) -or
+    (Test-CatjPatchApplied $historySemanticPatch)
 if (-not (Test-CatjPatchApplied $historyServerPatch) -and
     -not (Test-CatjPatchApplied $historyEnginePatch) -and
     -not $historySemanticApplied) {
     Apply-CatjPatch 'catj-input-prediction-server.patch'
 }
-if (-not (Test-CatjPatchApplied $historyTsfPatch)) {
+if (-not $historyPreviewTsfApplied -and -not (Test-CatjPatchApplied $historyTsfPatch)) {
     Apply-CatjPatch 'catj-input-prediction-tsf.patch'
 }
 if (-not (Test-CatjPatchApplied $releaseVersionPatch)) {
-    Apply-CatjPatch $startupFixVersionPatch
+    if (-not (Test-CatjPatchApplied $inputHistoryVersionPatch)) {
+        Apply-CatjPatch $startupFixVersionPatch
+        Apply-CatjPatch $inputHistoryVersionPatch
+    }
+    Apply-CatjPatch $releaseVersionPatch
 }
-Apply-CatjPatch $releaseVersionPatch
 Apply-CatjPatch 'catj-context-settings-layout.patch'
 Apply-CatjPatch $historyServerPatch
 if (-not $historySemanticApplied) {
     Apply-CatjPatch $historyEnginePatch
     Apply-CatjPatch $historySemanticPatch
 }
-Apply-CatjPatch $historyTsfPatch
+Apply-CatjPatch $historyPreviewEnginePatch
+if (-not $historyPreviewTsfApplied) {
+    Apply-CatjPatch $historyTsfPatch
+    Apply-CatjPatch $historyPreviewTsfPatch
+}
 
 $target = Join-Path $checkout 'src/catj'
 New-Item -ItemType Directory -Path $target -Force | Out-Null

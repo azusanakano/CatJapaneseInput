@@ -1,0 +1,351 @@
+diff --git a/src/win32/tip/tip_surrounding_text.cc b/src/win32/tip/tip_surrounding_text.cc
+index 25983e3..24e03ea 100644
+--- a/src/win32/tip/tip_surrounding_text.cc
++++ b/src/win32/tip/tip_surrounding_text.cc
+@@ -187,24 +187,129 @@ std::optional<LONG> CatjRangeStart(ITfRange* range) {
+   return start;
+ }
+ 
+-bool IsNormalCatjField(ITfContext* context, HWND editor, HRESULT scope_status,
+-                       std::span<const InputScope> scopes, InputScopeFailure failure) {
++bool IsCatjStandardEditor(ITfContext* context, HWND editor) {
+   wil::com_ptr_nothrow<ITfContextView> view;
+   HWND view_window = nullptr;
+-  const bool single_field = IsStandardEditWindow(editor) &&
+-      context->GetActiveView(&view) == S_OK && view &&
+-      view->GetWnd(&view_window) == S_OK && view_window == editor;
+-  const bool notepad = GetCatjEditor() == editor && IsPackagedNotepad() &&
+-                       IsTestedNotepadPackage();
+-  return (single_field || notepad) && TipSurroundingTextUtil::CanReadCatjContext(
+-      true, scope_status, scopes, failure, notepad);
++  return IsStandardEditWindow(editor) &&
++         context->GetActiveView(&view) == S_OK && view &&
++         view->GetWnd(&view_window) == S_OK && view_window == editor;
++}
++
++bool IsCatjTestedNotepadEditor(HWND editor) {
++  return GetCatjEditor() == editor && IsPackagedNotepad() &&
++         IsTestedNotepadPackage();
++}
++
++bool IsNormalCatjField(ITfContext* context, HWND editor, HRESULT scope_status,
++                       std::span<const InputScope> scopes, InputScopeFailure failure) {
++  const bool notepad = IsCatjTestedNotepadEditor(editor);
++  return TipSurroundingTextUtil::CanReadCatjContext(
++      IsCatjStandardEditor(context, editor) || notepad,
++      scope_status, scopes, failure, notepad);
++}
++
++bool HasCatjNonNormalScope(std::span<const InputScope> scopes) {
++  return std::any_of(scopes.begin(), scopes.end(),
++                     [](InputScope scope) { return scope != IS_DEFAULT; });
+ }
+ 
+ bool IsExplicitCatjNormalScope(HRESULT status,
+                                std::span<const InputScope> scopes) {
+-  return status == S_OK && !scopes.empty() &&
+-         std::all_of(scopes.begin(), scopes.end(),
+-                     [](InputScope scope) { return scope == IS_DEFAULT; });
++  return status == S_OK && !scopes.empty() && !HasCatjNonNormalScope(scopes);
++}
++
++bool IsCatjHistoryField(ITfContext* context, HWND editor, HRESULT scope_status,
++                        std::span<const InputScope> scopes,
++                        InputScopeFailure failure) {
++  const auto full = TipTransitoryExtension::AsFullContext(context);
++  if (!full || !IsEditorContext(full.get(), editor)) return false;
++
++  // The original edit cookie can establish privacy only for its own
++  // store. A distinct backing context needs its own scope verification.
++  const bool same_context =
++      full.get() == context || IsSameComObject(context, full.get());
++  const bool notepad = IsCatjTestedNotepadEditor(editor);
++  return TipSurroundingTextUtil::CanUseCatjHistoryContext(
++      same_context, IsCatjStandardEditor(full.get(), editor) || notepad,
++      scope_status, scopes, failure, notepad);
++}
++
++class CatjBackingScopeReader final : public TipComImplements<ITfEditSession> {
++ public:
++  CatjBackingScopeReader(TipTextService* service, ITfContext* original,
++                         ITfContext* backing, HWND editor, int32_t revision)
++      : service_(service), original_(original), backing_(backing),
++        editor_(editor), revision_(revision) {}
++
++  bool StillFocused() const {
++    auto* thread = service_->GetThreadContext();
++    if (!thread || thread->GetFocusRevision() != revision_ ||
++        TipSurroundingText::GetCatjContextPreviewAnchor(service_) != editor_ ||
++        !TipSurroundingText::IsFocusedContext(service_, original_.get())) {
++      return false;
++    }
++    const auto current_backing =
++        TipTransitoryExtension::AsFullContext(original_.get());
++    return IsSameComObject(backing_.get(), current_backing.get()) &&
++           IsEditorContext(backing_.get(), editor_) &&
++           service_->GetThreadContext() == thread &&
++           thread->GetFocusRevision() == revision_;
++  }
++
++  bool verified() const { return verified_; }
++
++ private:
++  STDMETHODIMP DoEditSession(TfEditCookie cookie) override {
++    if (!StillFocused()) return S_FALSE;
++    wil::com_ptr_nothrow<ITfRange> selection;
++    BOOL empty = FALSE;
++    if (TipRangeUtil::GetDefaultSelection(backing_.get(), cookie, &selection,
++                                          nullptr) != S_OK ||
++        !selection || selection->IsEmpty(cookie, &empty) != S_OK || !empty) {
++      return S_FALSE;
++    }
++    std::vector<InputScope> scopes;
++    InputScopeFailure failure = InputScopeFailure::kNone;
++    const HRESULT status =
++        TipRangeUtil::GetInputScopes(selection.get(), cookie, &scopes, &failure);
++    verified_ = IsNormalCatjField(backing_.get(), editor_, status, scopes, failure) &&
++                StillFocused();
++    return verified_ ? S_OK : S_FALSE;
++  }
++
++  TipTextService* service_;
++  wil::com_ptr_nothrow<ITfContext> original_;
++  wil::com_ptr_nothrow<ITfContext> backing_;
++  HWND editor_;
++  int32_t revision_;
++  bool verified_ = false;
++};
++
++bool VerifyCatjBackingScopeForCommit(TipTextService* service,
++                                    ITfContext* original, HWND editor,
++                                    int32_t revision,
++                                    std::span<const InputScope> original_scopes) {
++  if (HasCatjNonNormalScope(original_scopes)) return false;
++  const auto backing = TipTransitoryExtension::AsFullContext(original);
++  if (!backing || IsSameComObject(backing.get(), original) ||
++      (!IsCatjStandardEditor(backing.get(), editor) &&
++       !IsCatjTestedNotepadEditor(editor))) {
++    return false;
++  }
++  const auto reader = MakeComPtr<CatjBackingScopeReader>(
++      service, original, backing.get(), editor, revision);
++  if (!reader || !reader->StillFocused()) return false;
++
++  // The original write was confirmed, but its cookie cannot validate the
++  // backing store. Attempt one synchronous scope-only read and never queue it.
++  HRESULT session_result = E_FAIL;
++  const HRESULT request_result = backing->RequestEditSession(
++      service->GetClientID(), reader.get(), TF_ES_SYNC | TF_ES_READ,
++      &session_result);
++  return TipSurroundingTextUtil::CanRecordCatjBackingCommit(
++             original_scopes, request_result, session_result,
++             reader->verified()) &&
++         reader->StillFocused();
+ }
+ 
+ std::optional<CatjTextSide> ReadCatjSide(ITfContext* context,
+@@ -624,15 +729,17 @@ std::optional<CatjFieldText> TipSurroundingText::GetCatjFieldText(
+   // A reader that ran and rejected the field supersedes that earlier check.
+   if (!reader->entered() &&
+       (hr == TF_E_SYNCHRONOUS || session_result == TF_E_SYNCHRONOUS) &&
+-      IsSameComObject(context, full_context.get()) &&
+-      CanTrackCatjCommits(text_service, context) && reader->StillFocused()) {
+-    const auto text = thread->CatjCommitsAtPreedit(context, editor);
+-    if (!text.empty()) {
+-      CatjFieldText field;
+-      field.committed = CatjTextSide{Utf8ToWide(text), thread->catj_commits().clipped()};
+-      return field;
++      IsSameComObject(context, full_context.get())) {
++    if (CanTrackCatjCommits(text_service, context) && reader->StillFocused()) {
++      const auto text = thread->CatjCommitsAtPreedit(context, editor);
++      if (!text.empty()) {
++        CatjFieldText field;
++        field.committed = CatjTextSide{Utf8ToWide(text), thread->catj_commits().clipped()};
++        return field;
++      }
+     }
+-    if (thread->IsCatjHistoryFieldVerified(editor, context)) {
++    if (reader->StillFocused() && text_service->GetThreadContext() == thread &&
++        thread->IsCatjHistoryFieldVerified(editor, context)) {
+       return CatjFieldText{};
+     }
+   }
+@@ -687,15 +794,13 @@ void TipSurroundingText::CacheCatjCaret(TipTextService* service,
+   std::vector<InputScope> scopes;
+   InputScopeFailure failure = InputScopeFailure::kNone;
+   const HRESULT scope_result = TipRangeUtil::GetInputScopes(range.get(), cookie, &scopes, &failure);
+-  const bool non_normal_scope = scope_result == S_OK &&
+-      std::any_of(scopes.begin(), scopes.end(),
+-                  [](InputScope scope) { return scope != IS_DEFAULT; });
+-  const bool verified = !non_normal_scope && CanTrackCatjCommits(service, context) &&
+-      IsEditorContext(context, window) &&
+-      (IsExplicitCatjNormalScope(scope_result, scopes) ||
+-       IsNormalCatjField(context, window, scope_result, scopes, failure));
+-  const auto preedit_start = verified && has_commits
+-      ? CatjRangeStart(range.get()) : std::nullopt;
++  const bool non_normal_scope = HasCatjNonNormalScope(scopes);
++  const auto* data = service->GetPrivateContext(context);
++  const bool verified = !non_normal_scope && data && data->has_text_edit_sink() &&
++      IsCatjHistoryField(context, window, scope_result, scopes, failure);
++  const auto preedit_start =
++      verified && has_commits && CanTrackCatjCommits(service, context)
++          ? CatjRangeStart(range.get()) : std::nullopt;
+   if (window != GetCatjContextPreviewAnchor(service) ||
+       !IsFocusedContext(service, context) ||
+       service->GetThreadContext() != thread ||
+@@ -725,18 +830,19 @@ void TipSurroundingText::NoteCatjCommit(TipTextService* service, ITfContext* con
+   if (!thread) return;
+   const auto revision = thread->GetFocusRevision();
+   const HWND editor = GetCatjContextPreviewAnchor(service);
+-  if (!editor || !IsFullCatjTextStore(context) ||
+-      !IsFocusedContext(service, context) || !IsEditorContext(context, editor)) {
++  if (!editor || !IsFocusedContext(service, context)) {
+     if (auto* current = service->GetThreadContext()) current->catj_commits().Clear();
+     return;
+   }
+-  const auto position = CatjRangeStart(end);
++  const auto position = CanTrackCatjCommits(service, context)
++      ? CatjRangeStart(end) : std::nullopt;
+   std::vector<InputScope> scopes;
+   InputScopeFailure failure = InputScopeFailure::kNone;
+   const HRESULT status =
+       TipRangeUtil::GetInputScopes(committed_range, cookie, &scopes, &failure);
+-  const bool verified = IsExplicitCatjNormalScope(status, scopes) ||
+-      IsNormalCatjField(context, editor, status, scopes, failure);
++  const bool verified =
++      IsCatjHistoryField(context, editor, status, scopes, failure) ||
++      VerifyCatjBackingScopeForCommit(service, context, editor, revision, scopes);
+   if (editor != GetCatjContextPreviewAnchor(service) ||
+       !IsFocusedContext(service, context) || service->GetThreadContext() != thread ||
+       thread->GetFocusRevision() != revision) {
+@@ -748,9 +854,7 @@ void TipSurroundingText::NoteCatjCommit(TipTextService* service, ITfContext* con
+   }
+ 
+   auto& adjacent = thread->catj_commits();
+-  const auto* data = service->GetPrivateContext(context);
+-  const bool can_track = position && *position >= moved && data &&
+-                         data->has_text_edit_sink();
++  const bool can_track = position && *position >= moved;
+   const bool starts_new_run =
+       !can_track || adjacent.At(context, editor, *position - moved).empty();
+   if (can_track) {
+@@ -888,6 +992,26 @@ bool TipSurroundingTextUtil::CanReadCatjContext(
+                      [](InputScope scope) { return scope == IS_DEFAULT; });
+ }
+ 
++bool TipSurroundingTextUtil::CanUseCatjHistoryContext(
++    bool same_context, bool trusted_editor, HRESULT scope_result,
++    std::span<const InputScope> scopes, InputScopeFailure failure,
++    bool tested_notepad_document) {
++  if (!same_context) return false;
++  if (failure == InputScopeFailure::kNone &&
++      IsExplicitCatjNormalScope(scope_result, scopes)) {
++    return true;
++  }
++  return CanReadCatjContext(trusted_editor, scope_result, scopes, failure,
++                            tested_notepad_document);
++}
++
++bool TipSurroundingTextUtil::CanRecordCatjBackingCommit(
++    std::span<const InputScope> original_scopes, HRESULT request_result,
++    HRESULT session_result, bool backing_verified) {
++  return !HasCatjNonNormalScope(original_scopes) && request_result == S_OK &&
++         session_result == S_OK && backing_verified;
++}
++
+ bool PrepareForReconversionTSF(TipTextService* text_service,
+                                ITfContext* context,
+                                TipSurroundingTextInfo* info) {
+diff --git a/src/win32/tip/tip_surrounding_text.h b/src/win32/tip/tip_surrounding_text.h
+index 22c7221..5c8ec5b 100644
+--- a/src/win32/tip/tip_surrounding_text.h
++++ b/src/win32/tip/tip_surrounding_text.h
+@@ -150,6 +150,15 @@ class TipSurroundingTextUtil {
+                                  InputScopeFailure failure = InputScopeFailure::kNone,
+                                  bool tested_notepad_document = false);
+ 
++  // An input-scope result is evidence only for the text store it describes.
++  static bool CanUseCatjHistoryContext(
++      bool same_context, bool trusted_editor, HRESULT scope_result,
++      std::span<const InputScope> scopes, InputScopeFailure failure,
++      bool tested_notepad_document = false);
++  static bool CanRecordCatjBackingCommit(
++      std::span<const InputScope> original_scopes, HRESULT request_result,
++      HRESULT session_result, bool backing_verified);
++
+   // Returns true if |text| has more than |characters_in_codepoint| characters.
+   // When succeeds, the last |*characters_in_utf16| characters in |text|
+   // can be measured as |characters_in_codepoint| in the unit of UCS4.
+diff --git a/src/win32/tip/tip_surrounding_text_test.cc b/src/win32/tip/tip_surrounding_text_test.cc
+index 5dffbca..1372c02 100644
+--- a/src/win32/tip/tip_surrounding_text_test.cc
++++ b/src/win32/tip/tip_surrounding_text_test.cc
+@@ -75,6 +75,68 @@ TEST(TipSurroundingTextUtilTest, ScopeValueUnavailableRequiresVerifiedNotepadBod
+       true, E_FAIL, {}, InputScopeFailure::kNone, true));
+ }
+ 
++TEST(TipSurroundingTextUtilTest, HistoryScopeRequiresProofForTheBackingField) {
++  constexpr InputScope kDefault[] = {IS_DEFAULT};
++  constexpr InputScope kPrivate[] = {IS_DEFAULT, IS_PRIVATE};
++  constexpr InputScope kPassword[] = {IS_PASSWORD};
++  constexpr InputScope kPin[] = {IS_NUMERIC_PIN};
++  constexpr auto kNone = InputScopeFailure::kNone;
++  constexpr auto kUnsupported = InputScopeFailure::kUnsupportedAppProperty;
++  // A same-context store, including Chromium, can explicitly declare normal.
++  EXPECT_TRUE(TipSurroundingTextUtil::CanUseCatjHistoryContext(
++      true, false, S_OK, kDefault, kNone));
++  EXPECT_FALSE(TipSurroundingTextUtil::CanUseCatjHistoryContext(
++      true, false, S_OK, {}, kNone));
++  EXPECT_FALSE(TipSurroundingTextUtil::CanUseCatjHistoryContext(
++      true, false, S_FALSE, {}, kUnsupported));
++  EXPECT_FALSE(TipSurroundingTextUtil::CanUseCatjHistoryContext(
++      true, false, S_OK, kDefault, kUnsupported));
++  // A wrapper cannot establish the scope of a distinct backing field,
++  // even when the actual HWND belongs to a trusted native editor.
++  EXPECT_FALSE(TipSurroundingTextUtil::CanUseCatjHistoryContext(
++      false, false, S_OK, kDefault, kNone));
++  EXPECT_FALSE(TipSurroundingTextUtil::CanUseCatjHistoryContext(
++      false, true, S_OK, kDefault, kNone));
++  EXPECT_FALSE(TipSurroundingTextUtil::CanUseCatjHistoryContext(
++      false, true, S_FALSE, {}, kUnsupported));
++  EXPECT_TRUE(TipSurroundingTextUtil::CanUseCatjHistoryContext(
++      true, true, S_FALSE, {}, kUnsupported));
++  EXPECT_FALSE(TipSurroundingTextUtil::CanUseCatjHistoryContext(
++      false, true, E_FAIL, {}, kNone));
++  for (auto scopes : {std::span<const InputScope>(kPrivate),
++                      std::span<const InputScope>(kPassword),
++                      std::span<const InputScope>(kPin)}) {
++    EXPECT_FALSE(TipSurroundingTextUtil::CanUseCatjHistoryContext(
++        true, true, S_OK, scopes, kNone));
++    EXPECT_FALSE(TipSurroundingTextUtil::CanUseCatjHistoryContext(
++        false, true, S_OK, scopes, kNone));
++  }
++}
++
++TEST(TipSurroundingTextUtilTest, BackingCommitNeedsAnIndependentScopeCheck) {
++  constexpr InputScope kDefault[] = {IS_DEFAULT};
++  constexpr InputScope kPrivate[] = {IS_DEFAULT, IS_PRIVATE};
++  constexpr InputScope kPassword[] = {IS_PASSWORD};
++  const bool normal = TipSurroundingTextUtil::CanReadCatjContext(
++      true, S_OK, kDefault);
++  const bool protected_backing = TipSurroundingTextUtil::CanReadCatjContext(
++      true, S_OK, kPassword);
++  EXPECT_TRUE(TipSurroundingTextUtil::CanRecordCatjBackingCommit(
++      kDefault, S_OK, S_OK, normal));
++  EXPECT_TRUE(TipSurroundingTextUtil::CanRecordCatjBackingCommit(
++      {}, S_OK, S_OK, normal));
++  EXPECT_FALSE(TipSurroundingTextUtil::CanRecordCatjBackingCommit(
++      kPrivate, S_OK, S_OK, normal));
++  EXPECT_FALSE(TipSurroundingTextUtil::CanRecordCatjBackingCommit(
++      kDefault, S_OK, S_FALSE, protected_backing));
++  EXPECT_FALSE(TipSurroundingTextUtil::CanRecordCatjBackingCommit(
++      kDefault, S_OK, S_OK, false));
++  EXPECT_FALSE(TipSurroundingTextUtil::CanRecordCatjBackingCommit(
++      kDefault, S_OK, TF_E_SYNCHRONOUS, normal));
++  EXPECT_FALSE(TipSurroundingTextUtil::CanRecordCatjBackingCommit(
++      kDefault, TF_E_LOCKED, S_OK, normal));
++}
++
+ TEST(TipSurroundingTextUtilTest, OnlyExplicitlyUnsupportedAppPropertyIsAbsent) {
+   EXPECT_TRUE(TipRangeUtil::IsUnsupportedAppProperty(S_FALSE, false));
+   EXPECT_FALSE(TipRangeUtil::IsUnsupportedAppProperty(S_FALSE, true));

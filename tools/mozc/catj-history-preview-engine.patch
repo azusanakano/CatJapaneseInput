@@ -1,0 +1,84 @@
+diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
+index ce54fc7..533c3ce 100644
+--- a/src/engine/engine_converter.cc
++++ b/src/engine/engine_converter.cc
+@@ -318,6 +318,7 @@ void EngineConverter::RerankCatjCandidates(
+         } else {
+           std::optional<size_t> prepared_segment;
+           std::string before, after;
++          catj::PreviewComposition preview_composition;
+           const auto prepare = [&](size_t index) {
+             if (!use_composition || prepared_segment == index) return;
+             prepared_segment = index;
+@@ -329,9 +330,15 @@ void EngineConverter::RerankCatjCandidates(
+             if (lines.size() > catj::kBeforeLineCount) {
+               after = catj::JoinCompositionLine(right, composition.after, false);
+             }
++            preview_composition = {
++                .before = !before.empty(),
++                .after = !after.empty(),
++                .replaces_before = !before.empty() && before == composition.before,
++            };
+             if (!before.empty()) left.text = before;
+             if (!after.empty()) right.text = after;
+           };
++          std::vector<std::pair<size_t, std::string>> history_matches;
+           std::optional<size_t> compared_segment;
+           const bool promoted = TryRerankCatjCandidates(
+               segments_, mode,
+@@ -348,10 +355,13 @@ void EngineConverter::RerankCatjCandidates(
+                 const double score = use_history_model
+                     ? catj_context_model_->Score(mode, candidate, history_lines)
+                     : 0.0;
+-                const auto surface = catj::NormalizeNfc(candidate.candidate_value);
++                auto surface = catj::NormalizeNfc(candidate.candidate_value);
+                 if (!surface || history.find(*surface) == std::string::npos) {
+                   return score;
+                 }
++                if (preferences.catj_context_preview) {
++                  history_matches.emplace_back(index, std::move(*surface));
++                }
+                 // Recent history uses the normal model margins. A recurrence
+                 // anywhere in the retained history can break a close tie.
+                 return score + (use_history_model ? 0.25 : 1.0);
+@@ -361,13 +371,20 @@ void EngineConverter::RerankCatjCandidates(
+             prepare(*compared_segment);
+             auto& preview = *preferences.catj_context_preview;
+             if (!HasCatjText(lines) && !history.empty()) {
+-              preview = catj::FormatCaretContextPreview({}, promoted);
+-              preview.append("\r\n［入力履歴を使用］");
+-            } else {
+-              preview = catj::FormatCaretContextPreview(lines, promoted, from_commits);
+-              if (!before.empty() || !after.empty()) {
+-                preview.append("\r\n［入力中の文を含む］");
++              std::vector<std::string_view> matched_surfaces;
++              for (const auto& [index, surface] : history_matches) {
++                if (index == *compared_segment) {
++                  matched_surfaces.push_back(surface);
++                }
+               }
++              const std::span<const catj::ContextLine> model_lines =
++                  use_history_model ? std::span<const catj::ContextLine>(history_lines)
++                                    : std::span<const catj::ContextLine>();
++              preview = catj::FormatInputHistoryPreview(
++                  model_lines, matched_surfaces, promoted);
++            } else {
++              preview = catj::FormatCaretContextPreview(
++                  lines, promoted, from_commits, preview_composition);
+             }
+           }
+           if (std::chrono::steady_clock::now() < deadline) {
+diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
+index aeecda8..1af478d 100644
+--- a/src/engine/engine_converter_test.cc
++++ b/src/engine/engine_converter_test.cc
+@@ -480,7 +480,8 @@ TEST_F(EngineConverterTest, CatjInputHistoryUsesOldestRetainedEvidence) {
+                                 preferences));
+   EXPECT_EQ(GetSegments(converter).conversion_segment(0).candidate(0).value,
+             "アイウエオ");
+-  EXPECT_EQ(preview, "変換に使った文脈\r\n［入力履歴を使用］");
++  EXPECT_EQ(preview, "変換に使った文脈\r\n［入力履歴を使用］"
++                     "\r\n入力履歴と一致した候補　アイウエオ");
+ }
+ 
+ TEST_F(EngineConverterTest, CatjInputHistoryDefersToCurrentText) {

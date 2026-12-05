@@ -143,6 +143,15 @@ int main() {
     Require(preview == "変換に使った文脈\r\n入力位置の前　［確定履歴］直前に確定した箸"
                        "\r\n入力位置の後　を渡る",
             "only the left side is labeled as confirmed history");
+    auto composed = from_commits.caret_lines();
+    composed[2].text = "入力中の前文";
+    composed[3].text = "入力中の後文を渡る";
+    const auto composed_preview = mozc::catj::FormatCaretContextPreview(
+        composed, true, true, {.before = true, .after = true, .replaces_before = true});
+    Require(composed_preview ==
+                "変換に使った文脈\r\n入力位置の前　［入力中の文を含む］入力中の前文"
+                "\r\n入力位置の後　［入力中の文を含む］入力中の後文を渡る",
+            "the preview labels the parts of the scored line from the composition");
     const auto fresh = extract(ContextText{current});
     const auto empty = extract(ContextText{""});
     Require(fresh.lines()[2].text == "川の橋" &&
@@ -164,5 +173,27 @@ int main() {
     Require(mozc::catj::FormatCaretContextPreview(lines, false).find(
                 "近くの表示文　食卓に箸を並べてください。") != std::string::npos,
             "the preview displays the actual text used by the model");
+  }
+  {
+    const auto history = ExtractContext(Utf16Le(u"川で石を拾った。\n食卓に箸を置いた。"), false);
+    const std::array<std::string_view, 3> matches = {"箸", "橋", "橋"};
+    const auto preview = mozc::catj::FormatInputHistoryPreview(
+        history.lines(), matches, false);
+    Require(preview ==
+                "変換に使った文脈［順位変更なし］\r\n［入力履歴を使用］"
+                "\r\n入力履歴（1行前）　川で石を拾った。"
+                "\r\n入力履歴　食卓に箸を置いた。"
+                "\r\n入力履歴と一致した候補　橋",
+            "the preview shows the scored history lines and extra exact matches once");
+  }
+  {
+    const std::string long_match = std::string(31, 'x') + "👨‍👩‍👧";
+    const std::array<std::string_view, 2> matches = {long_match, "改\n行"};
+    const auto preview = mozc::catj::FormatInputHistoryPreview({}, matches, true);
+    Require(preview ==
+                "変換に使った文脈\r\n［入力履歴を使用］"
+                "\r\n入力履歴と一致した候補　" + std::string(31, 'x') +
+                    "…、改↵行",
+            "exact-only matches are bounded, grapheme-safe and displayed inline");
   }
 }

@@ -56,10 +56,20 @@ ExtractedContext ExtractCaretContext(std::optional<ContextText> preceding,
 std::string JoinCompositionLine(ContextLine& line, std::string_view composition,
                                 bool retain_suffix);
 
+struct PreviewComposition {
+  bool before = false;
+  bool after = false;
+  bool replaces_before = false;
+};
+
 // Format the same three line slots that were passed to the conversion model.
 std::string FormatContextPreview(const ContextLines& lines);
 std::string FormatCaretContextPreview(std::span<const ContextLine> lines,
-                                      bool promoted, bool from_commits = false);
+                                      bool promoted, bool from_commits = false,
+                                      PreviewComposition composition = {});
+std::string FormatInputHistoryPreview(
+    std::span<const ContextLine> model_lines,
+    std::span<const std::string_view> matched_surfaces, bool promoted);
 
 }  // namespace mozc::catj
 
