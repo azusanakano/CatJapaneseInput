@@ -47,7 +47,7 @@ node --test
 
 ## Windows x64 用の TSF 試作パッケージ
 
-[英字表記](native/mozc/english-dictionary.tsv)、[漫画の技名](native/mozc/manga-dictionary.tsv)、[過去の事件の通称・関連語](native/mozc/incident-dictionary.tsv)、[統計用語](native/mozc/statistics-dictionary.tsv)の各一覧を変換辞書に組み込みます。`ゆーちゅーぶ`、`ユーチューブ`、`ﾕｰﾁｭｰﾌﾞ` などの読みを入力して Space を押すと、`YouTube` を選べます。`ぐろっく` → `Grok`、`くうひけん` → `空飛拳`、`らせんがん` → `螺旋丸` も同じ手順です。一覧の列は、ひらがなの読み、左品詞ID、右品詞ID、変換コスト、変換後の表記の順です。全角と半角のカタカナの読みはビルドの準備時に生成されます。
+[英字表記](native/mozc/english-dictionary.tsv)、[カタカナ英語用語](native/mozc/katakana-english-terms-dictionary.tsv)、[漫画の技名](native/mozc/manga-dictionary.tsv)、[過去の事件の通称・関連語](native/mozc/incident-dictionary.tsv)、[統計用語](native/mozc/statistics-dictionary.tsv)の各一覧を変換辞書に組み込みます。`ゆーちゅーぶ`、`ユーチューブ`、`ﾕｰﾁｭｰﾌﾞ` などの読みを入力して Space を押すと、`YouTube` を選べます。`ぐろっく` → `Grok`、`ぷれみあむ` → `Premium`、`くうひけん` → `空飛拳`、`らせんがん` → `螺旋丸` も同じ手順です。一覧の列は、ひらがなの読み、左品詞ID、右品詞ID、変換コスト、変換後の表記の順です。全角と半角のカタカナの読みはビルドの準備時に生成されます。
 
 社名の英字表記も選べます。`えねおす`、`エネオス`、`ｴﾈｵｽ` → `ENEOS` のほか、`あいしん` → `AISIN`、`いんぺっくす` → `INPEX`、`じゃぺっくす` → `JAPEX`、`でんそー` → `DENSO`、`ろーむ` → `ROHM` を登録しています。[ENEOS](https://www.eneos.co.jp/company/outline.html)・[AISIN](https://www.aisin.com/jp/profile/outline/)・[INPEX](https://www.inpex.com/company/profile.html)・[JAPEX](https://www.japex.co.jp/company/overview/profile/)・[DENSO](https://www.denso.com/global/en/corporate-info/)・[ROHM](https://www.rohm.co.jp/company/about/profile)
 

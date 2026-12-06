@@ -38,6 +38,7 @@ Apply-CatjPatch 'catj-english-dictionary.patch'
 $entries = @(
     foreach ($dictionary in @(
         'english-dictionary.tsv'
+        'katakana-english-terms-dictionary.tsv'
         'listed-companies-dictionary.tsv'
         'manga-dictionary.tsv'
         'incident-dictionary.tsv'
@@ -71,10 +72,12 @@ $startupFixVersionPatch = 'catj-version-6372.patch'
 $inputHistoryVersionPatch = 'catj-version-6373.patch'
 $previewVersionPatch = 'catj-version-6374.patch'
 $fullHistoryVersionPatch = 'catj-version-6375.patch'
-$releaseVersionPatch = 'catj-version-6376.patch'
+$previousReleaseVersionPatch = 'catj-version-6376.patch'
+$releaseVersionPatch = 'catj-version-6377.patch'
 # The preview patches share hunks with earlier patches. Check the newest
 # applied patch first so an existing checkout can be staged again.
 $transparencyPatchApplied = (Test-CatjPatchApplied $releaseVersionPatch) -or
+    (Test-CatjPatchApplied $previousReleaseVersionPatch) -or
     (Test-CatjPatchApplied $fullHistoryVersionPatch) -or
     (Test-CatjPatchApplied $previewVersionPatch) -or
     (Test-CatjPatchApplied $inputHistoryVersionPatch) -or
@@ -139,15 +142,18 @@ if (-not $historyPreviewTsfApplied -and -not (Test-CatjPatchApplied $historyTsfP
     Apply-CatjPatch 'catj-input-prediction-tsf.patch'
 }
 if (-not (Test-CatjPatchApplied $releaseVersionPatch)) {
-    if (-not (Test-CatjPatchApplied $fullHistoryVersionPatch)) {
-        if (-not (Test-CatjPatchApplied $previewVersionPatch)) {
-            if (-not (Test-CatjPatchApplied $inputHistoryVersionPatch)) {
-                Apply-CatjPatch $startupFixVersionPatch
-                Apply-CatjPatch $inputHistoryVersionPatch
+    if (-not (Test-CatjPatchApplied $previousReleaseVersionPatch)) {
+        if (-not (Test-CatjPatchApplied $fullHistoryVersionPatch)) {
+            if (-not (Test-CatjPatchApplied $previewVersionPatch)) {
+                if (-not (Test-CatjPatchApplied $inputHistoryVersionPatch)) {
+                    Apply-CatjPatch $startupFixVersionPatch
+                    Apply-CatjPatch $inputHistoryVersionPatch
+                }
+                Apply-CatjPatch $previewVersionPatch
             }
-            Apply-CatjPatch $previewVersionPatch
+            Apply-CatjPatch $fullHistoryVersionPatch
         }
-        Apply-CatjPatch $fullHistoryVersionPatch
+        Apply-CatjPatch $previousReleaseVersionPatch
     }
     Apply-CatjPatch $releaseVersionPatch
 }
