@@ -4,10 +4,14 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
+
+#include "catj/catj_correction_history.h"
 
 namespace mozc::win32 {
 
@@ -21,8 +25,16 @@ class CatjInputHistory {
   CatjInputHistory(const CatjInputHistory&) = delete;
   CatjInputHistory& operator=(const CatjInputHistory&) = delete;
 
-  void Append(std::string_view confirmed_utf8, bool starts_new_run);
+  // A generation-tagged acknowledgement may only append to its own history.
+  bool Append(std::string_view confirmed_utf8, bool starts_new_run,
+              std::optional<uint64_t> expected_generation = std::nullopt);
   std::string Snapshot();
+
+  // A commit prepared before Clear must not restore deleted learning data.
+  uint64_t CorrectionGeneration();
+  void RecordCorrection(catj::Correction correction,
+                        uint64_t expected_generation);
+  std::shared_ptr<const catj::CorrectionHistory> CorrectionSnapshot();
 
   // Returns whether the worker removed the stored history. The worker marks
   // it for removal before attempting to delete the file.
@@ -36,6 +48,7 @@ class CatjInputHistory {
   std::mutex mutex_;
   std::condition_variable wake_;
   std::string history_;
+  std::shared_ptr<const catj::CorrectionHistory> corrections_;
   uint64_t revision_ = 0;
   uint64_t clear_revision_ = 0;
   uint64_t completed_clear_revision_ = 0;

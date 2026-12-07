@@ -74,9 +74,11 @@ $previewVersionPatch = 'catj-version-6374.patch'
 $fullHistoryVersionPatch = 'catj-version-6375.patch'
 $previousReleaseVersionPatch = 'catj-version-6376.patch'
 $releaseVersionPatch = 'catj-version-6377.patch'
+$correctionReleaseVersionPatch = 'catj-version-6378.patch'
 # The preview patches share hunks with earlier patches. Check the newest
 # applied patch first so an existing checkout can be staged again.
-$transparencyPatchApplied = (Test-CatjPatchApplied $releaseVersionPatch) -or
+$transparencyPatchApplied = (Test-CatjPatchApplied $correctionReleaseVersionPatch) -or
+    (Test-CatjPatchApplied $releaseVersionPatch) -or
     (Test-CatjPatchApplied $previousReleaseVersionPatch) -or
     (Test-CatjPatchApplied $fullHistoryVersionPatch) -or
     (Test-CatjPatchApplied $previewVersionPatch) -or
@@ -128,8 +130,14 @@ $historyTsfPatch = 'catj-input-history-tsf.patch'
 $historyPreviewEnginePatch = 'catj-history-preview-engine.patch'
 $historyPreviewTsfPatch = 'catj-history-preview-tsf.patch'
 $fullHistoryPatch = 'catj-full-input-history.patch'
-$fullHistoryApplied = Test-CatjPatchApplied $fullHistoryPatch
-$historyPreviewTsfApplied = Test-CatjPatchApplied $historyPreviewTsfPatch
+$correctionEnginePatch = 'catj-correction-engine.patch'
+$correctionCommitPatch = 'catj-correction-commit.patch'
+$correctionEngineApplied = Test-CatjPatchApplied $correctionEnginePatch
+$correctionCommitApplied = Test-CatjPatchApplied $correctionCommitPatch
+$fullHistoryApplied = $correctionEngineApplied -or
+    (Test-CatjPatchApplied $fullHistoryPatch)
+$historyPreviewTsfApplied = $correctionCommitApplied -or
+    (Test-CatjPatchApplied $historyPreviewTsfPatch)
 $historySemanticApplied = $fullHistoryApplied -or
     (Test-CatjPatchApplied $historyPreviewEnginePatch) -or
     (Test-CatjPatchApplied $historySemanticPatch)
@@ -141,7 +149,8 @@ if (-not (Test-CatjPatchApplied $historyServerPatch) -and
 if (-not $historyPreviewTsfApplied -and -not (Test-CatjPatchApplied $historyTsfPatch)) {
     Apply-CatjPatch 'catj-input-prediction-tsf.patch'
 }
-if (-not (Test-CatjPatchApplied $releaseVersionPatch)) {
+if (-not (Test-CatjPatchApplied $correctionReleaseVersionPatch) -and
+    -not (Test-CatjPatchApplied $releaseVersionPatch)) {
     if (-not (Test-CatjPatchApplied $previousReleaseVersionPatch)) {
         if (-not (Test-CatjPatchApplied $fullHistoryVersionPatch)) {
             if (-not (Test-CatjPatchApplied $previewVersionPatch)) {
@@ -157,8 +166,11 @@ if (-not (Test-CatjPatchApplied $releaseVersionPatch)) {
     }
     Apply-CatjPatch $releaseVersionPatch
 }
+Apply-CatjPatch $correctionReleaseVersionPatch
 Apply-CatjPatch 'catj-context-settings-layout.patch'
-Apply-CatjPatch $historyServerPatch
+if (-not $correctionCommitApplied) {
+    Apply-CatjPatch $historyServerPatch
+}
 if (-not $historySemanticApplied) {
     Apply-CatjPatch $historyEnginePatch
     Apply-CatjPatch $historySemanticPatch
@@ -171,11 +183,15 @@ if (-not $historyPreviewTsfApplied) {
     Apply-CatjPatch $historyTsfPatch
     Apply-CatjPatch $historyPreviewTsfPatch
 }
+Apply-CatjPatch $correctionEnginePatch
+Apply-CatjPatch $correctionCommitPatch
 
 $target = Join-Path $checkout 'src/catj'
 New-Item -ItemType Directory -Path $target -Force | Out-Null
 foreach ($file in @('BUILD.bazel', 'catj_context.h', 'catj_context.cc', 'catj_context_test.cc',
                     'catj_context_model.h', 'catj_context_model.cc', 'catj_context_model_test.cc',
+                    'catj_correction_history.h', 'catj_correction_history.cc',
+                    'catj_correction_history_test.cc',
                     'catj_packaged_model.h', 'catj_packaged_model.cc')) {
     Copy-Item -LiteralPath (Join-Path $source $file) -Destination (Join-Path $target $file) -Force
 }

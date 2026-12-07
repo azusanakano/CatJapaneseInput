@@ -7,12 +7,14 @@
 #include <wil/resource.h>
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <filesystem>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "absl/log/log.h"
 #include "base/strings/unicode.h"
@@ -22,8 +24,13 @@ namespace {
 
 constexpr size_t kMaxCharacters = 1023;
 constexpr size_t kMaxTextBytes = kMaxCharacters * 4;
-constexpr size_t kMaxFileBytes = 16 * 1024;
-constexpr std::string_view kFormat = "CatjInputHistory1";
+constexpr size_t kTextSizeBytes = 4;
+constexpr size_t kMaxPayloadBytes = kTextSizeBytes + kMaxTextBytes +
+                                    catj::CorrectionHistory::kMaxSerializedBytes;
+// Allow overhead for XPRESS and DPAPI, including incompressible input.
+constexpr size_t kMaxFileBytes = kMaxPayloadBytes + 16 * 1024;
+constexpr std::string_view kLegacyFormat = "CatjInputHistory1";
+constexpr std::string_view kCurrentFormat = "CatjInputHistory2";
 constexpr auto kWriteDelay = std::chrono::milliseconds(250);
 
 using Compressor = wil::unique_any<COMPRESSOR_HANDLE,
@@ -31,6 +38,11 @@ using Compressor = wil::unique_any<COMPRESSOR_HANDLE,
 using Decompressor =
     wil::unique_any<DECOMPRESSOR_HANDLE, decltype(&CloseDecompressor),
                     CloseDecompressor>;
+
+struct StoredHistory {
+  std::string text;
+  std::optional<catj::CorrectionHistory> corrections;
+};
 
 void AppendTo(std::string& history, std::string_view text, bool starts_new_run) {
   if (text.empty()) {
@@ -45,32 +57,40 @@ void AppendTo(std::string& history, std::string_view text, bool starts_new_run) 
   history.erase(0, history.size() - retained);
 }
 
-std::string ReadHistory(const std::filesystem::path& path) {
+StoredHistory ReadHistory(const std::filesystem::path& path) {
   const wil::unique_hfile file(CreateFileW(
       path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
   if (!file) {
     return {};
   }
-  std::array<BYTE, kMaxFileBytes + 1> ciphertext;
-  DWORD file_size = 0;
+  LARGE_INTEGER file_size;
+  if (!GetFileSizeEx(file.get(), &file_size) || file_size.QuadPart <= 0 ||
+      file_size.QuadPart > kMaxFileBytes) {
+    return {};
+  }
+  std::vector<BYTE> ciphertext(static_cast<size_t>(file_size.QuadPart));
+  DWORD bytes_read = 0;
   if (!ReadFile(file.get(), ciphertext.data(),
-                static_cast<DWORD>(ciphertext.size()), &file_size, nullptr) ||
-      file_size == 0 || file_size > kMaxFileBytes) {
+                static_cast<DWORD>(ciphertext.size()), &bytes_read, nullptr) ||
+      bytes_read != ciphertext.size()) {
     return {};
   }
 
-  DATA_BLOB encrypted = {file_size, ciphertext.data()};
+  DATA_BLOB encrypted = {bytes_read, ciphertext.data()};
   DATA_BLOB decrypted = {};
   if (!CryptUnprotectData(&encrypted, nullptr, nullptr, nullptr, nullptr,
                           CRYPTPROTECT_UI_FORBIDDEN, &decrypted)) {
     return {};
   }
   const wil::unique_hlocal_ptr<BYTE> data(decrypted.pbData);
-  if (!data || decrypted.cbData <= kFormat.size() ||
-      decrypted.cbData > kMaxFileBytes ||
-      std::string_view(reinterpret_cast<const char*>(data.get()),
-                       kFormat.size()) != kFormat) {
+  if (!data || decrypted.cbData <= kCurrentFormat.size() ||
+      decrypted.cbData > kMaxFileBytes) {
+    return {};
+  }
+  const std::string_view format(reinterpret_cast<const char*>(data.get()),
+                                kCurrentFormat.size());
+  if (format != kLegacyFormat && format != kCurrentFormat) {
     return {};
   }
 
@@ -79,21 +99,40 @@ std::string ReadHistory(const std::filesystem::path& path) {
                           decompressor.put())) {
     return {};
   }
-  std::array<char, kMaxTextBytes> text;
-  SIZE_T text_size = 0;
-  if (!Decompress(decompressor.get(), data.get() + kFormat.size(),
-                  decrypted.cbData - kFormat.size(), text.data(), text.size(),
-                  &text_size) ||
-      text_size > text.size()) {
+  std::vector<char> payload(format == kLegacyFormat ? kMaxTextBytes
+                                                    : kMaxPayloadBytes);
+  SIZE_T payload_size = 0;
+  if (!Decompress(decompressor.get(), data.get() + format.size(),
+                  decrypted.cbData - format.size(), payload.data(),
+                  payload.size(), &payload_size) ||
+      payload_size > payload.size()) {
     return {};
   }
-  const std::string_view decoded(text.data(), text_size);
-  if (!strings::IsValidUtf8(decoded) ||
-      strings::Utf8SubstringFromEnd(decoded, kMaxCharacters).size() !=
-          decoded.size()) {
+
+  std::string_view text(payload.data(), payload_size);
+  std::optional<catj::CorrectionHistory> corrections;
+  if (format == kCurrentFormat) {
+    if (text.size() < kTextSizeBytes) {
+      return {};
+    }
+    uint32_t text_size = 0;
+    for (size_t i = 0; i < kTextSizeBytes; ++i) {
+      text_size |= static_cast<uint32_t>(static_cast<unsigned char>(text[i]))
+                   << (i * 8);
+    }
+    text.remove_prefix(kTextSizeBytes);
+    if (text_size > kMaxTextBytes || text_size > text.size()) {
+      return {};
+    }
+    corrections = catj::CorrectionHistory::Deserialize(text.substr(text_size));
+    text = text.substr(0, text_size);
+  }
+  if (!strings::IsValidUtf8(text) ||
+      strings::Utf8SubstringFromEnd(text, kMaxCharacters).size() !=
+          text.size()) {
     return {};
   }
-  return std::string(decoded);
+  return {std::string(text), std::move(corrections)};
 }
 
 bool IsMissing(DWORD error) {
@@ -151,20 +190,33 @@ bool WriteAtomically(const std::filesystem::path& path,
 
 bool PersistHistory(const std::filesystem::path& path,
                     const std::filesystem::path& temporary,
-                    std::string_view text) {
+                    std::string_view text,
+                    const catj::CorrectionHistory* corrections) {
+  // V1 is a compressed UTF-8 string. V2 prefixes that string with its byte
+  // length (little endian) and appends a serialized correction history.
+  const std::string_view format = corrections ? kCurrentFormat : kLegacyFormat;
+  std::string payload;
+  if (corrections) {
+    for (size_t i = 0; i < kTextSizeBytes; ++i) {
+      payload.push_back(static_cast<char>((text.size() >> (i * 8)) & 0xff));
+    }
+    payload.append(text);
+    payload.append(corrections->Serialize());
+    text = payload;
+  }
   Compressor compressor;
   if (!CreateCompressor(COMPRESS_ALGORITHM_XPRESS, nullptr, compressor.put())) {
     return false;
   }
-  std::array<BYTE, kMaxFileBytes> compressed;
-  std::ranges::copy(kFormat, compressed.begin());
+  std::vector<BYTE> compressed(kMaxFileBytes);
+  std::ranges::copy(format, compressed.begin());
   SIZE_T compressed_size = 0;
   if (!Compress(compressor.get(), text.data(), text.size(),
-                compressed.data() + kFormat.size(),
-                compressed.size() - kFormat.size(), &compressed_size)) {
+                compressed.data() + format.size(),
+                compressed.size() - format.size(), &compressed_size)) {
     return false;
   }
-  DATA_BLOB plaintext = {static_cast<DWORD>(kFormat.size() + compressed_size),
+  DATA_BLOB plaintext = {static_cast<DWORD>(format.size() + compressed_size),
                          compressed.data()};
   DATA_BLOB encrypted = {};
   if (!CryptProtectData(&plaintext, nullptr, nullptr, nullptr, nullptr,
@@ -190,20 +242,25 @@ CatjInputHistory::~CatjInputHistory() {
   worker_.join();
 }
 
-void CatjInputHistory::Append(std::string_view confirmed_utf8,
-                             bool starts_new_run) {
+bool CatjInputHistory::Append(std::string_view confirmed_utf8,
+                             bool starts_new_run,
+                             std::optional<uint64_t> expected_generation) {
   if (confirmed_utf8.empty() || !strings::IsValidUtf8(confirmed_utf8)) {
-    return;
+    return false;
   }
   {
     const std::lock_guard lock(mutex_);
-    if (revision_ == 0) {
+    if (expected_generation && *expected_generation != clear_revision_) {
+      return false;
+    }
+    if (history_.empty()) {
       first_append_starts_new_run_ = starts_new_run;
     }
     AppendTo(history_, confirmed_utf8, starts_new_run);
     ++revision_;
   }
   wake_.notify_all();
+  return true;
 }
 
 std::string CatjInputHistory::Snapshot() {
@@ -211,10 +268,42 @@ std::string CatjInputHistory::Snapshot() {
   return history_;
 }
 
+uint64_t CatjInputHistory::CorrectionGeneration() {
+  const std::lock_guard lock(mutex_);
+  return clear_revision_;
+}
+
+void CatjInputHistory::RecordCorrection(catj::Correction correction,
+                                       uint64_t expected_generation) {
+  {
+    const std::lock_guard lock(mutex_);
+    if (clear_revision_ != expected_generation) {
+      return;
+    }
+    auto updated = corrections_
+                       ? std::make_shared<catj::CorrectionHistory>(*corrections_)
+                       : std::make_shared<catj::CorrectionHistory>();
+    updated->Record(std::move(correction));
+    if (updated->empty()) {
+      return;
+    }
+    corrections_ = std::move(updated);
+    ++revision_;
+  }
+  wake_.notify_all();
+}
+
+std::shared_ptr<const catj::CorrectionHistory>
+CatjInputHistory::CorrectionSnapshot() {
+  const std::lock_guard lock(mutex_);
+  return corrections_;
+}
+
 bool CatjInputHistory::Clear() {
   const std::lock_guard serialize_clear(clear_mutex_);
   std::unique_lock lock(mutex_);
   history_.clear();
+  corrections_.reset();
   const uint64_t target = ++revision_;
   clear_revision_ = target;
   wake_.notify_all();
@@ -229,7 +318,7 @@ void CatjInputHistory::Run() {
   marker += L".cleared";
   DeleteIfPresent(temporary);
 
-  std::string restored;
+  StoredHistory restored;
   if (GetFileAttributesW(marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
     DeleteHistory(path_, temporary, marker);
   } else if (IsMissing(GetLastError())) {
@@ -237,8 +326,17 @@ void CatjInputHistory::Run() {
   }
   std::unique_lock lock(mutex_);
   if (clear_revision_ == 0) {
-    AppendTo(restored, history_, first_append_starts_new_run_);
-    history_ = std::move(restored);
+    AppendTo(restored.text, history_, first_append_starts_new_run_);
+    history_ = std::move(restored.text);
+    if (restored.corrections && !restored.corrections->empty()) {
+      if (corrections_) {
+        for (const auto& correction : corrections_->entries()) {
+          restored.corrections->Record(correction);
+        }
+      }
+      corrections_ = std::make_shared<catj::CorrectionHistory>(
+          std::move(*restored.corrections));
+    }
   }
 
   for (;;) {
@@ -257,10 +355,13 @@ void CatjInputHistory::Run() {
     const uint64_t clear_target = clear_revision_;
     const bool clearing = clear_target > completed_clear_revision_;
     const std::string text = history_;
+    const auto corrections = corrections_;
+    const bool has_data = !text.empty() || corrections;
     lock.unlock();
     const bool deleted = clearing && DeleteHistory(path_, temporary, marker);
-    const bool saved = !text.empty() && PersistHistory(path_, temporary, text);
-    const bool finalized = text.empty() || (saved && DeleteIfPresent(marker));
+    const bool saved = has_data && PersistHistory(path_, temporary, text,
+                                                    corrections.get());
+    const bool finalized = !has_data || (saved && DeleteIfPresent(marker));
     if ((clearing && !deleted && !saved) || !finalized) {
       LOG(WARNING) << "Could not update the encrypted CatJapaneseInput history";
     }

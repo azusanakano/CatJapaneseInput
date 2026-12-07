@@ -34,6 +34,24 @@ mozc_cc_test(
     deps = [":context"],
 )
 
+mozc_cc_library(
+    name = "correction_history",
+    srcs = ["catj_correction_history.cc"],
+    hdrs = ["catj_correction_history.h"],
+    visibility = [
+        "//engine:__pkg__",
+        "//session:__pkg__",
+        "//win32/catj:__pkg__",
+    ],
+    deps = [":context_model", ":utf8proc"],
+)
+
+mozc_cc_test(
+    name = "correction_history_test",
+    srcs = ["catj_correction_history_test.cc"],
+    deps = [":correction_history"],
+)
+
 mozc_cc_binary(
     name = "context_model_probe",
     srcs = ["catj_context_model_test.cc"],

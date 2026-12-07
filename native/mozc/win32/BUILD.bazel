@@ -29,6 +29,7 @@ mozc_cc_library(
     visibility = ["//session:__pkg__"],
     deps = [
         "//base/strings:unicode",
+        "//catj:correction_history",
         "@com_google_absl//absl/log",
         "@com_microsoft_wil//:wil",
     ],
