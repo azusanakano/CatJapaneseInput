@@ -1,5 +1,37 @@
 # CatJapaneseInput
 
+CatJapaneseInput は、Windows 11 向けの日本語入力ソフトです。前後の文章を手がかりに変換し、選び直した表記を覚えて、似た文脈で優先します。訂正の履歴は PC 内に暗号化して保存します。
+
+## ダウンロード
+
+**[Windows 11（x64）版をダウンロードする](https://github.com/azusanakano/CatJapaneseInput/raw/refs/heads/main/dist/CatJapaneseInput-3.35.6378.100/CatJapaneseInput-3.35.6378.100-Windows-x64-unsigned.msi)**
+
+バージョンは **3.35.6378.100** です。拡張子が `.msi` のインストール用ファイルがダウンロードされます。ダウンロードが始まらない場合は、ファイルページを開き、右上のダウンロードアイコンを押してください。 [GitHub のファイルページ](https://github.com/azusanakano/CatJapaneseInput/blob/main/dist/CatJapaneseInput-3.35.6378.100/CatJapaneseInput-3.35.6378.100-Windows-x64-unsigned.msi)
+
+お使いの PC が対象か確認するには、スタートメニューから［設定］→［システム］→［バージョン情報］を開きます。［Windows の仕様］に「Windows 11」、［システムの種類］に「x64 ベース プロセッサ」と表示されていれば対象です。 [Microsoft の確認手順](https://support.microsoft.com/ja-jp/windows/experience/find-information-about-your-windows-device)
+
+## インストールする
+
+1. エクスプローラーを開き、左側の［ダウンロード］をクリックします。
+2. ダウンロードした `CatJapaneseInput-3.35.6378.100-Windows-x64-unsigned.msi` をダブルクリックします。
+3. インストーラーの画面の案内に沿って進め、完了したら閉じます。
+
+インストールには管理者権限が必要です。このファイルは未署名のため、Windows に「発行元を確認できません」などと表示される場合があります。
+
+## メモ帳で試す
+
+1. スタートメニューから［メモ帳］を開き、文字を入力する場所をクリックします。
+2. キーボードの Windows ロゴキーを押しながらスペースキーを押し、一覧から［CatJapaneseInput］を選びます。
+3. タスクバー右下の入力モードが `A` の場合は、右クリックして［ひらがな］を選びます。
+4. キーボードで `nihongo` と打つと「にほんご」と表示されます。スペースキーで「日本語」に変換し、Enter キーで確定します。別の候補を選ぶには、変換中にもう一度スペースキーを押して候補を表示します。
+
+いつもの日本語入力に戻すときも、Windows ロゴキーを押しながらスペースキーを押し、一覧から選べます。 [Microsoft の入力切り替え手順](https://support.microsoft.com/ja-jp/windows/hardware/input-devices/manage-the-language-and-keyboard-input-layout-settings-in-windows)
+
+## 開発者向け情報
+
+<details>
+<summary>ビルド・開発・変換テストの手順を表示する</summary>
+
 [設計書 v0.4](local-japanese-ime-design.md)に沿った Windows 11 x64 向けローカル日本語入力の試作です。現在は Mozc の候補採取、固定候補での文脈比較、小型モデルの学習と推論、編集プロトコルの故障注入を実行できます。
 
 ## すぐに試す
@@ -172,3 +204,5 @@ node tools/evaluate.mjs evaluation-capture.jsonl --model model.json
 - 文脈抽出のオフライン実装は ICU の Unicode 17.0 を使います。Windows 版には C++ と utf8proc v2.11.3 を使います。左3行用の既存モデルも読み込めます。
 - 編集プロトコルの試験は、Prepare の未着・応答消失、Ack の応答消失、書き込みの部分失敗、欄と機密区分の変更を模擬します。実アプリでの composition の所有と書き込みは未検証です。
 - 文脈モデル入りの TSF パッケージは、対応欄で入力中の予測と Space／「変換」キーによる手動変換にモデルを使います。アプリごとの対応状況と実データでの変換精度を引き続き測定します。
+
+</details>
