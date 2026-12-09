@@ -67,20 +67,26 @@ void WriteVersionOneHistory(const std::filesystem::path& path) {
   ASSERT_TRUE(file.good());
 }
 
-TEST_F(CatjInputHistoryTest, KeepsAtMost1023ScalarsAcrossAppends) {
-  CatjInputHistory history(path_);
-  std::string cjk;
-  for (int i = 0; i < 1023; ++i) {
-    cjk += "猫";
+TEST_F(CatjInputHistoryTest, KeepsAndRestoresAtMost8193Scalars) {
+  constexpr std::string_view cat = "🐱";
+  std::string cats;
+  for (int i = 0; i < 8193; ++i) {
+    cats += cat;
   }
-  history.Append(cjk, true);
-  EXPECT_EQ(history.Snapshot(), cjk);
+  const std::string expected = cats.substr(cat.size()) + "𠮷";
+  {
+    CatjInputHistory history(path_);
+    ASSERT_TRUE(history.Append(cats, true));
+    EXPECT_EQ(history.Snapshot(), cats);
 
-  history.Append("𠮷😀", false);
-  EXPECT_EQ(history.Snapshot(), cjk.substr(6) + "𠮷😀");
+    ASSERT_TRUE(history.Append("𠮷😀", true));
+    EXPECT_EQ(history.Snapshot(), cats.substr(3 * cat.size()) + "\n𠮷😀");
 
-  history.Append("終" + cjk + "𠮷", true);
-  EXPECT_EQ(history.Snapshot(), cjk.substr(3) + "𠮷");
+    ASSERT_TRUE(history.Append("終" + cats + "𠮷", true));
+    EXPECT_EQ(history.Snapshot(), expected);
+  }
+  CatjInputHistory history(path_);
+  ExpectRestored(history, expected);
 }
 
 TEST_F(CatjInputHistoryTest, RestoresInOrderAndSeparatesDiscontinuousRuns) {

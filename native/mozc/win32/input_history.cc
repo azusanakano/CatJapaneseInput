@@ -22,7 +22,7 @@
 namespace mozc::win32 {
 namespace {
 
-constexpr size_t kMaxCharacters = 1023;
+constexpr size_t kMaxCharacters = 8193;
 constexpr size_t kMaxTextBytes = kMaxCharacters * 4;
 constexpr size_t kTextSizeBytes = 4;
 constexpr size_t kMaxPayloadBytes = kTextSizeBytes + kMaxTextBytes +

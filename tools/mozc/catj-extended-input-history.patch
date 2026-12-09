@@ -1,0 +1,59 @@
+diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
+--- a/src/engine/engine_converter.cc
++++ b/src/engine/engine_converter.cc
+@@ -154,7 +154,7 @@
+ std::string NormalizeCatjInputHistory(const ConversionRequest& request,
+                                     const ConversionPreferences& preferences) {
+-  constexpr size_t kMaxCharacters = 1023;
++  constexpr size_t kMaxCharacters = 8193;
+   const std::string_view history = preferences.catj_input_history;
+   if (history.empty() || history.size() > 4 * kMaxCharacters ||
+       !preferences.use_history ||
+       request.config().catj_context_scope() == Config::CATJ_CONTEXT_OFF ||
+diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
+--- a/src/engine/engine_converter_test.cc
++++ b/src/engine/engine_converter_test.cc
+@@ -468,8 +468,8 @@ TEST_F(EngineConverterTest, CatjInputHistoryUsesOldestRetainedEvidence) {
+   context.set_input_field_type(Context::NORMAL);
+   context.set_catj_preceding_utf16le("");
+   context.set_catj_left_clipped(false);
+-  const std::string history = "アイウエオ\n" + std::string(1016, 'x') + "\xCD\x84";
+-  ASSERT_EQ(Util::CharsLen(history), 1023);
++  const std::string history = "アイウエオ\n" + std::string(8186, 'x') + "\xCD\x84";
++  ASSERT_EQ(Util::CharsLen(history), 8193);
+   std::string preview;
+   ConversionPreferences preferences = converter.conversion_preferences();
+   preferences.catj_context = &context;
+diff --git a/src/session/session.cc b/src/session/session.cc
+--- a/src/session/session.cc
++++ b/src/session/session.cc
+@@ -351,7 +351,7 @@ bool Session::SendCommand(commands::Command* command) {
+           commands::SessionCommand::CATJ_RECORD_CONFIRMED_TEXT) {
+     const auto& field = input.context();
+     const auto& confirmed = field.catj_confirmed_text();
+-    constexpr size_t kMaxCommitBytes = 4 * 1023;
++    constexpr size_t kMaxCommitBytes = 4 * 8193;
+     if (catj_input_history_ != nullptr && IsVerifiedCatjField(field) &&
+         !confirmed.empty() && confirmed.size() <= kMaxCommitBytes &&
+         field.revision() == context_->client_context().revision() &&
+@@ -2976,7 +2976,7 @@ void Session::Output(commands::Command* command) {
+       output->result().type() == commands::Result::STRING &&
+       output->result().cursor_offset() == 0 &&
+       !output->result().value().empty() &&
+-      output->result().value().size() <= 4 * 1023 &&
++      output->result().value().size() <= 4 * 8193 &&
+       AllowsCatjContext(*context_, field) &&
+       context_->GetConfig().history_learning_level() ==
+           config::Config::DEFAULT_HISTORY) {
+diff --git a/src/win32/tip/tip_thread_context.cc b/src/win32/tip/tip_thread_context.cc
+--- a/src/win32/tip/tip_thread_context.cc
++++ b/src/win32/tip/tip_thread_context.cc
+@@ -101,7 +101,7 @@ void TipThreadContext::InvalidateCatjDocument() {
+ void TipThreadContext::QueueCatjConfirmedText(
+     ITfContext* context, HWND window, std::string_view value,
+     bool starts_new_run, uint64_t correction_commit_id) {
+-  constexpr std::size_t kMaxCommitBytes = 4 * 1023;
++  constexpr std::size_t kMaxCommitBytes = 4 * 8193;
+   if (value.size() > kMaxCommitBytes) {
+     value.remove_prefix(value.size() - kMaxCommitBytes);
+     while (!value.empty() &&

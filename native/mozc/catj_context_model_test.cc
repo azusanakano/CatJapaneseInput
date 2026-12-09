@@ -47,7 +47,7 @@ void CheckInputHistory(const ContextModel& model) {
   const CandidateFeatures candidate = {
       .segment_reading = "かいとう", .candidate_reading = "かいとう",
       .candidate_value = "解凍"};
-  const std::string oldest = "肉" + std::string(1022, '\n');
+  const std::string oldest = "肉" + std::string(8192, '\n');
   const ContextLines expected_oldest = {{{LineState::kText, "肉"},
                                          {LineState::kText, "肉"},
                                          {LineState::kEmpty, ""}}};
@@ -56,7 +56,7 @@ void CheckInputHistory(const ContextModel& model) {
                                         {LineState::kText, "冷凍庫"},
                                         {LineState::kEmpty, ""}}};
   std::string single_line = "解凍";
-  for (int i = 0; i < 1021; ++i) single_line += "😀";
+  for (int i = 0; i < 8191; ++i) single_line += "😀";
   const std::string other_line =
       "回答" + single_line.substr(std::string_view("解凍").size());
   std::string half;
@@ -70,11 +70,11 @@ void CheckInputHistory(const ContextModel& model) {
       return model.ScoreInputHistory(mode, candidate, *prepared);
     };
     Check(score(oldest) == model.Score(mode, candidate, expected_oldest),
-          "a cue followed by 1,022 newlines did not reach the model");
+          "a cue followed by 8,192 newlines did not reach the model");
     Check(score(short_history) == model.Score(mode, candidate, expected_short),
           "short history changed the trained line positions");
     Check(score(single_line) != score(other_line),
-          "the start of a 1,023-scalar line did not affect the model");
+          "the start of an 8,193-scalar line did not affect the model");
     Check(score(middle) != score(other_middle),
           "a cue in the middle of 511 nonempty lines did not affect the model");
   }
