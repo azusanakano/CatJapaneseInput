@@ -18,6 +18,17 @@ struct Correction {
   std::string following_reading;
 };
 
+struct CommittedSegment {
+  std::string reading;
+  std::string value;
+};
+
+// Compare the deleted suffix with its verified replacement. Only learn one
+// changed surface, with aligned segment boundaries and matching readings.
+std::optional<Correction> FindRetypedCorrection(
+    std::span<const CommittedSegment> original,
+    std::span<const CommittedSegment> replacement, std::size_t offset_utf16);
+
 class CorrectionHistory {
  public:
   static constexpr std::size_t kMaxEntries = 256;

@@ -1,0 +1,361 @@
+diff --git a/src/client/client.cc b/src/client/client.cc
+index f5f0e1b..f8ddee3 100644
+--- a/src/client/client.cc
++++ b/src/client/client.cc
+@@ -409,6 +409,8 @@ bool Client::EnsureCallCommand(commands::Input* input,
+     context->clear_catj_confirmed_text();
+     context->clear_catj_history_starts_new_run();
+     context->clear_catj_correction_commit_id();
++    context->clear_catj_replaced_commit_id();
++    context->clear_catj_replaced_offset_utf16();
+   }
+   if (!delivered) {  // server is not running
+     LOG(ERROR) << "Call command failed";
+diff --git a/src/protocol/commands.proto b/src/protocol/commands.proto
+index a390936..fe6e6e6 100644
+--- a/src/protocol/commands.proto
++++ b/src/protocol/commands.proto
+@@ -585,6 +585,10 @@ message Context {
+   optional bool catj_history_starts_new_run = 12;
+   // Returned only with the acknowledgement of the corresponding host edit.
+   optional uint64 catj_correction_commit_id = 13;
++  // On a confirmed edit only: the previous confirmed result whose suffix
++  // was deleted at this caret, and the UTF-16 offset where that suffix began.
++  optional uint64 catj_replaced_commit_id = 14;
++  optional uint32 catj_replaced_offset_utf16 = 15 [default = 0];
+ 
+   // Repeated fields to be used for experimental features.
+   repeated string experimental_features = 100;
+diff --git a/src/session/session.cc b/src/session/session.cc
+index 2180c07..da73b93 100644
+--- a/src/session/session.cc
++++ b/src/session/session.cc
+@@ -150,6 +150,56 @@ bool IsVerifiedCatjField(const commands::Context& field) {
+          field.input_field_type() == commands::Context::NORMAL;
+ }
+ 
++std::vector<catj::CommittedSegment> CatjCommitSegments(
++    const commands::Result& result) {
++  // Mozc marks the first and last token of each selected segment with its
++  // left/right POS. Functional words can occupy tokens inside that segment.
++  constexpr size_t kMaxSegments = 32;
++  if (result.tokens_size() == 0 && !result.key().empty() &&
++      !result.value().empty() &&
++      result.key().size() <= catj::CorrectionHistory::kMaxFieldBytes &&
++      result.value().size() <= catj::CorrectionHistory::kMaxFieldBytes) {
++    return {{result.key(), result.value()}};
++  }
++  std::vector<catj::CommittedSegment> segments;
++  std::string reading, text;
++  bool inside = false;
++  for (const auto& token : result.tokens()) {
++    if (token.has_lid()) {
++      if (inside || segments.size() == kMaxSegments) return {};
++      segments.emplace_back();
++      inside = true;
++    }
++    if (!inside) {
++      // CommitPreedit submits an unconverted reading with one untagged token.
++      if (result.tokens_size() == 1 && !token.has_rid() &&
++          result.key() == result.value() && token.key() == result.key() &&
++          token.value() == result.value() && !result.key().empty() &&
++          result.key().size() <= catj::CorrectionHistory::kMaxFieldBytes) {
++        return {{token.key(), token.value()}};
++      }
++      return {};
++    }
++    auto& segment = segments.back();
++    segment.reading.append(token.key());
++    segment.value.append(token.value());
++    if (segment.reading.size() > catj::CorrectionHistory::kMaxFieldBytes ||
++        segment.value.size() > catj::CorrectionHistory::kMaxFieldBytes) {
++      return {};
++    }
++    if (token.has_rid()) {
++      if (segment.reading.empty() || segment.value.empty()) return {};
++      reading.append(segment.reading);
++      text.append(segment.value);
++      inside = false;
++    }
++  }
++  // A suggestion may only consume part of a reading. Learn from complete
++  // boundaries only, with the exact text the host acknowledged.
++  if (inside || reading != result.key() || text != result.value()) return {};
++  return segments;
++}
++
+ std::string ReadCatjInputHistory(win32::CatjInputHistory* history,
+                                  const ImeContext& session,
+                                  const commands::Context& field) {
+@@ -174,6 +224,8 @@ void ClearCatjScoringContext(commands::Context& field) {
+   field.clear_catj_confirmed_text();
+   field.clear_catj_history_starts_new_run();
+   field.clear_catj_correction_commit_id();
++  field.clear_catj_replaced_commit_id();
++  field.clear_catj_replaced_offset_utf16();
+ }
+ 
+ commands::Context CaptureCatjScoringContext(const commands::Input& input,
+@@ -380,7 +432,28 @@ bool Session::SendCommand(commands::Command* command) {
+           catj_input_history_->RecordCorrection(std::move(correction),
+                                                 commit.generation);
+         }
++        if (last_catj_commit_ && field.has_catj_replaced_commit_id() &&
++            field.catj_replaced_commit_id() == last_catj_commit_->id &&
++            commit.id == last_catj_commit_->id + 1 &&
++            commit.focus_revision == last_catj_commit_->focus_revision &&
++            commit.generation == last_catj_commit_->generation) {
++          if (auto change = catj::FindRetypedCorrection(
++                  last_catj_commit_->segments, commit.segments,
++                  field.catj_replaced_offset_utf16())) {
++            catj_input_history_->RecordCorrection(std::move(*change),
++                                                 commit.generation);
++          }
++        }
++        // Allow a delayed explicit choice above, but never make an older
++        // acknowledgement the source for a subsequent retype.
++        if (!last_catj_commit_ || last_catj_commit_->id < commit.id) {
++          commit.corrections.clear();
++          commit.result.clear();
++          last_catj_commit_ = std::move(commit);
++        }
+       } else {
++        last_catj_commit_.reset();
++        for (auto& pending : pending_catj_corrections_) pending.segments.clear();
+         catj_input_history_->Append(confirmed,
+                                    field.catj_history_starts_new_run());
+       }
+@@ -633,6 +706,8 @@ bool Session::SendKey(commands::Command* command) {
+ #ifdef _WIN32
+   if (command->input().has_context() &&
+       !AllowsCatjContext(*context_, command->input().context())) {
++    last_catj_commit_.reset();
++    pending_catj_corrections_.clear();
+     ClearCatjScoringText(*command->mutable_input()->mutable_context());
+   }
+ #endif
+@@ -1329,12 +1404,26 @@ void Session::SetTable(std::shared_ptr<const composer::Table> table) {
+ 
+ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
+   DCHECK(config);
++#ifdef _WIN32
++  if (config->incognito_mode() ||
++      config->catj_context_scope() == config::Config::CATJ_CONTEXT_OFF ||
++      config->history_learning_level() != config::Config::DEFAULT_HISTORY) {
++    last_catj_commit_.reset();
++    pending_catj_corrections_.clear();
++  }
++#endif
+   ClearUndoContext();
+   context_->SetConfig(std::move(config));
+ }
+ 
+ void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
+   DCHECK(request);
++#ifdef _WIN32
++  if (request->is_incognito_mode()) {
++    last_catj_commit_.reset();
++    pending_catj_corrections_.clear();
++  }
++#endif
+   ClearUndoContext();
+   context_->SetRequest(std::move(request));
+ }
+@@ -2975,11 +3064,15 @@ void Session::Output(commands::Command* command) {
+   converter->PopOutput(context_->composer(), output);
+ #ifdef _WIN32
+   const auto& field = command->input().context();
+-  if (!corrections.empty() && catj_input_history_ && output->has_result() &&
++  if (!output->has_result()) return;
++  const uint64_t id = ++next_catj_correction_commit_id_;
++  if (catj_input_history_ &&
+       output->result().type() == commands::Result::STRING &&
+       output->result().cursor_offset() == 0 &&
+       !output->result().value().empty() &&
+       output->result().value().size() <= 4 * 8193 &&
++      (!field.has_revision() ||
++       field.revision() == context_->client_context().revision()) &&
+       AllowsCatjContext(*context_, field) &&
+       context_->GetConfig().history_learning_level() ==
+           config::Config::DEFAULT_HISTORY) {
+@@ -2989,11 +3082,10 @@ void Session::Output(commands::Command* command) {
+     if (pending_catj_corrections_.size() == kMaxPendingCommits) {
+       pending_catj_corrections_.pop_front();
+     }
+-    const uint64_t id = ++next_catj_correction_commit_id_;
+     pending_catj_corrections_.push_back(
+         {id, catj_input_history_->CorrectionGeneration(),
+          context_->client_context().revision(), output->result().value(),
+-         std::move(corrections)});
++         std::move(corrections), CatjCommitSegments(output->result())});
+     output->set_catj_correction_commit_id(id);
+   }
+ #endif
+diff --git a/src/session/session.h b/src/session/session.h
+index 87b83b8..ffe278f 100644
+--- a/src/session/session.h
++++ b/src/session/session.h
+@@ -36,6 +36,7 @@
+ #include <cstdint>
+ #include <deque>
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <utility>
+ #include <vector>
+@@ -303,9 +304,11 @@ class Session {
+     int32_t focus_revision;
+     std::string result;
+     std::vector<catj::Correction> corrections;
++    std::vector<catj::CommittedSegment> segments;
+   };
+   uint64_t next_catj_correction_commit_id_ = 0;
+   std::deque<PendingCatjCorrection> pending_catj_corrections_;
++  std::optional<PendingCatjCorrection> last_catj_commit_;
+ #endif
+ 
+   // Undo stack. *begin is the oldest, and *back is the newest.
+diff --git a/src/session/session_test.cc b/src/session/session_test.cc
+index 2bfbb4c..c8447c3 100644
+--- a/src/session/session_test.cc
++++ b/src/session/session_test.cc
+@@ -913,7 +913,138 @@ TEST_F(SessionTest, CatjLearnsOnlyAcknowledgedCorrections) {
+   convert();
+   EXPECT_SINGLE_SEGMENT("維持", command);
+   ASSERT_TRUE(send("Enter"));
+-  EXPECT_FALSE(command.output().has_catj_correction_commit_id());
++  EXPECT_TRUE(command.output().has_catj_correction_commit_id());
++}
++
++TEST_F(SessionTest, CatjLearnsOnlyVerifiedRetypedCommitPairs) {
++  const std::string profile = SystemUtil::GetUserProfileDirectory();
++  win32::CatjInputHistory history(
++      std::filesystem::path(std::u8string(profile.begin(), profile.end())) /
++      L"catj-retyped-commit-test.bin");
++  MockEngine engine;
++  auto converter = CreateEngineConverterMock(&engine);
++  Session session(engine, &history);
++  config::Config config;
++  config.set_catj_context_scope(config::Config::CATJ_CONTEXT_FIELD);
++  session.SetConfig(config);
++  InitSessionToPrecomposition(&session);
++
++  Segments segments;
++  EXPECT_CALL(*converter, StartConversion(_, _))
++      .WillRepeatedly([&](const auto&, Segments* result) {
++        *result = segments;
++        return true;
++      });
++  commands::Command command;
++  const auto send = [&](absl::string_view key) {
++    if (!SetSendKeyCommand(key, &command)) return false;
++    auto* field = command.mutable_input()->mutable_context();
++    field->set_input_field_type(commands::Context::NORMAL);
++    field->set_revision(42);
++    return session.SendKey(&command);
++  };
++  const auto commit = [&](absl::string_view value, bool different_reading = false,
++                          bool include_prefix = false) {
++    segments.Clear();
++    if (include_prefix) {
++      auto* preceding = segments.add_segment();
++      preceding->set_key("ねこ");
++      AddCandidate("ねこ", "🐈", preceding);
++      EXPECT_TRUE(send("n"));
++      EXPECT_TRUE(send("e"));
++      EXPECT_TRUE(send("k"));
++      EXPECT_TRUE(send("o"));
++    }
++    auto* segment = segments.add_segment();
++    const std::string reading = different_reading ? "あ" : "いじ";
++    segment->set_key(reading);
++    AddCandidate(reading, value, segment);
++    if (different_reading) {
++      EXPECT_TRUE(send("a"));
++    } else {
++      EXPECT_TRUE(send("i"));
++      EXPECT_TRUE(send("j"));
++      EXPECT_TRUE(send("i"));
++    }
++    EXPECT_TRUE(send("Space"));
++    EXPECT_TRUE(send("Enter"));
++    std::string expected = include_prefix ? "🐈" : "";
++    expected.append(value);
++    EXPECT_EQ(command.output().result().value(), expected);
++    EXPECT_TRUE(command.output().has_catj_correction_commit_id());
++    return command.output().catj_correction_commit_id();
++  };
++  const auto ack = [&](uint64_t id, absl::string_view text, uint64_t replaced = 0,
++                       int revision = 42, uint32_t offset = 0) {
++    SetSendCommandCommand(commands::SessionCommand::CATJ_RECORD_CONFIRMED_TEXT,
++                          &command);
++    auto* field = command.mutable_input()->mutable_context();
++    field->set_input_field_type(commands::Context::NORMAL);
++    field->set_revision(revision);
++    field->set_catj_confirmed_text(text);
++    field->set_catj_correction_commit_id(id);
++    if (replaced) field->set_catj_replaced_commit_id(replaced);
++    if (offset) field->set_catj_replaced_offset_utf16(offset);
++    EXPECT_TRUE(session.SendCommand(&command));
++  };
++
++  const auto initial = commit("維持");
++  ack(initial, "維持");
++  const auto adjacent = commit("意地");
++  ack(adjacent, "意地");
++  EXPECT_FALSE(history.CorrectionSnapshot());
++
++  const auto unchanged = commit("意地");
++  ack(unchanged, "意地", adjacent);
++  const auto stale = commit("維持");
++  ack(stale, "維持", adjacent);
++  EXPECT_FALSE(history.CorrectionSnapshot());
++
++  const auto other = commit("亜", true);
++  ack(other, "亜", stale);
++  EXPECT_FALSE(history.CorrectionSnapshot());
++
++  const auto original = commit("維持");
++  ack(original, "維持");
++  const auto corrected = commit("意地");
++  ack(corrected, "意地", original, 41);
++  EXPECT_FALSE(history.CorrectionSnapshot());
++  ack(corrected, "意地", original);
++  const auto learned = history.CorrectionSnapshot();
++  ASSERT_TRUE(learned);
++  ASSERT_EQ(learned->entries().size(), 1);
++  EXPECT_EQ(learned->entries().front().reading, "いじ");
++  EXPECT_EQ(learned->entries().front().rejected, "維持");
++  EXPECT_EQ(learned->entries().front().accepted, "意地");
++
++  const auto pending = commit("維持");
++  ASSERT_TRUE(history.Clear());
++  ack(pending, "維持", corrected);
++  EXPECT_FALSE(history.CorrectionSnapshot());
++  EXPECT_TRUE(history.Snapshot().empty());
++
++  const auto delayed = commit("維持");
++  const auto latest = commit("意地");
++  ack(latest, "意地", delayed);
++  ack(delayed, "維持");
++  const auto third = commit("意地");
++  ack(third, "意地", delayed);
++  EXPECT_FALSE(history.CorrectionSnapshot());
++
++  const auto prefix = commit("維持", false, true);
++  ack(prefix, "🐈維持");
++  EXPECT_TRUE(send("i"));
++  EXPECT_TRUE(send("j"));
++  EXPECT_TRUE(send("i"));
++  EXPECT_TRUE(send("Enter"));  // Submit raw kana without selecting a candidate.
++  ASSERT_EQ(command.output().result().value(), "いじ");
++  ack(command.output().catj_correction_commit_id(), "いじ", prefix, 42, 2);
++  const auto suffix = history.CorrectionSnapshot();
++  ASSERT_TRUE(suffix);
++  ASSERT_EQ(suffix->entries().size(), 1);
++  EXPECT_EQ(suffix->entries().front().preceding_reading, "ねこ");
++  EXPECT_EQ(suffix->entries().front().rejected, "維持");
++  EXPECT_EQ(suffix->entries().front().accepted, "いじ");
+ }
+ #endif
+ 

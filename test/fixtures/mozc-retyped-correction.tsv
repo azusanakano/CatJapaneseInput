@@ -1,0 +1,22 @@
+# Use a fresh profile. The two acknowledgements represent edits confirmed by TSF.
+SET_CONFIG	catj_context_scope	CATJ_CONTEXT_FIELD
+SET_CONFIG	history_learning_level	DEFAULT_HISTORY
+SEND_KEY	on
+SEND_KEYS	kaitou
+SEND_KEY_WITH_OPTION	space	context.input_field_type=NORMAL	context.catj_left_clipped=false	context.catj_preceding_utf16le=""
+EXPECT_CANDIDATE	0	回答
+SEND_KEY_WITH_OPTION	enter	context.input_field_type=NORMAL
+EXPECT_RESULT	回答
+SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=CATJ_RECORD_CONFIRMED_TEXT	context.input_field_type=NORMAL	context.catj_correction_commit_id=1	context.catj_confirmed_text="回答"
+EXPECT_CONSUMED	true
+
+# Erase the previous commit and submit the same reading as raw kana, with no candidate selection.
+SEND_KEYS	kaitou
+SEND_KEY_WITH_OPTION	enter	context.input_field_type=NORMAL
+EXPECT_RESULT	かいとう
+SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=CATJ_RECORD_CONFIRMED_TEXT	context.input_field_type=NORMAL	context.catj_correction_commit_id=2	context.catj_replaced_commit_id=1	context.catj_replaced_offset_utf16=0	context.catj_confirmed_text="かいとう"
+EXPECT_CONSUMED	true
+
+SEND_KEYS	kaitou
+SEND_KEY_WITH_OPTION	space	context.input_field_type=NORMAL	context.catj_left_clipped=false	context.catj_preceding_utf16le=""
+EXPECT_CANDIDATE	0	かいとう

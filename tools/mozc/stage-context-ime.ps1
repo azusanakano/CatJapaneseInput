@@ -77,9 +77,12 @@ $releaseVersionPatch = 'catj-version-6377.patch'
 $correctionReleaseVersionPatch = 'catj-version-6378.patch'
 $historyCapacityVersionPatch = 'catj-version-6379.patch'
 $historyOnlyVersionPatch = 'catj-version-6380.patch'
+$retypeVersionPatch = 'catj-version-6381.patch'
 # The preview patches share hunks with earlier patches. Check the newest
 # applied patch first so an existing checkout can be staged again.
-$historyOnlyVersionApplied = Test-CatjPatchApplied $historyOnlyVersionPatch
+$retypeVersionApplied = Test-CatjPatchApplied $retypeVersionPatch
+$historyOnlyVersionApplied = $retypeVersionApplied -or
+    (Test-CatjPatchApplied $historyOnlyVersionPatch)
 $correctionVersionApplied = $historyOnlyVersionApplied -or
     (Test-CatjPatchApplied $historyCapacityVersionPatch) -or
     (Test-CatjPatchApplied $correctionReleaseVersionPatch)
@@ -184,7 +187,9 @@ if (-not $correctionVersionApplied) {
 if (-not $historyOnlyVersionApplied) {
     Apply-CatjPatch $historyCapacityVersionPatch
 }
-Apply-CatjPatch $historyOnlyVersionPatch
+if (-not $retypeVersionApplied) {
+    Apply-CatjPatch $historyOnlyVersionPatch
+}
 Apply-CatjPatch 'catj-context-settings-layout.patch'
 if (-not $correctionCommitApplied) {
     Apply-CatjPatch $historyServerPatch
@@ -211,6 +216,9 @@ if (-not $extendedHistoryApplied) {
     Apply-CatjPatch $extendedHistoryPatch
 }
 Apply-CatjPatch $historyOnlyPredictionPatch
+Apply-CatjPatch 'catj-retype-server.patch'
+Apply-CatjPatch 'catj-retype-tsf.patch'
+Apply-CatjPatch $retypeVersionPatch
 
 $target = Join-Path $checkout 'src/catj'
 New-Item -ItemType Directory -Path $target -Force | Out-Null

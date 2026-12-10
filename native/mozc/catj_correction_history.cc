@@ -197,6 +197,49 @@ std::optional<CorrectionHistory> CorrectionHistory::Deserialize(std::string_view
   return history;
 }
 
+std::optional<Correction> FindRetypedCorrection(
+    std::span<const CommittedSegment> original,
+    std::span<const CommittedSegment> replacement, std::size_t offset_utf16) {
+  if (replacement.empty() || replacement.size() > original.size()) {
+    return std::nullopt;
+  }
+  const std::size_t start = original.size() - replacement.size();
+  for (const auto& part : original.first(start)) {
+    std::string_view remaining = part.value;
+    while (!remaining.empty()) {
+      utf8proc_int32_t point;
+      const auto width = utf8proc_iterate(
+          reinterpret_cast<const utf8proc_uint8_t*>(remaining.data()),
+          static_cast<utf8proc_ssize_t>(remaining.size()), &point);
+      const std::size_t units = width == 4 ? 2 : 1;
+      if (width <= 0 || offset_utf16 < units) return std::nullopt;
+      offset_utf16 -= units;
+      remaining.remove_prefix(static_cast<std::size_t>(width));
+    }
+  }
+  if (offset_utf16 != 0) return std::nullopt;
+
+  std::optional<Correction> change;
+  for (std::size_t i = 0; i < replacement.size(); ++i) {
+    const std::size_t index = start + i;
+    const auto& before = original[index];
+    const auto& after = replacement[i];
+    const auto reading = NormalizeField(before.reading, true);
+    if (!reading || NormalizeField(after.reading, true) != reading) {
+      return std::nullopt;
+    }
+    const auto rejected = NormalizeField(before.value, false);
+    const auto accepted = NormalizeField(after.value, false);
+    if (!rejected || !accepted) return std::nullopt;
+    if (*rejected == *accepted) continue;
+    if (change) return std::nullopt;
+    change = Correction{*reading, *rejected, *accepted,
+                        index > 0 ? original[index - 1].reading : "",
+                        index + 1 < original.size() ? original[index + 1].reading : ""};
+  }
+  return change;
+}
+
 bool MatchesCorrection(const Correction& correction, std::string_view reading,
                        std::string_view preceding_reading,
                        std::string_view following_reading) {

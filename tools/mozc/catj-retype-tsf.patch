@@ -1,0 +1,240 @@
+diff --git a/src/win32/tip/tip_edit_session_impl.cc b/src/win32/tip/tip_edit_session_impl.cc
+index c3d8808..38ec947 100644
+--- a/src/win32/tip/tip_edit_session_impl.cc
++++ b/src/win32/tip/tip_edit_session_impl.cc
+@@ -228,6 +228,7 @@ wil::com_ptr_nothrow<ITfComposition> CommitText(
+         output.catj_correction_commit_id());
+   } else if (auto* thread = text_service->GetThreadContext()) {
+     thread->catj_commits().Clear();
++    thread->catj_retype().Clear();
+   }
+   return composition;
+ }
+@@ -663,6 +664,7 @@ HRESULT TipEditSessionImpl::UpdateContext(TipTextService* text_service,
+       (output.status().has_activated() && !output.status().activated())) {
+     if (auto* thread = text_service->GetThreadContext()) {
+       thread->catj_commits().Clear();
++      thread->catj_retype().Clear();
+     }
+   }
+   if (SUCCEEDED(result) && output.has_preedit() &&
+diff --git a/src/win32/tip/tip_surrounding_text.cc b/src/win32/tip/tip_surrounding_text.cc
+index 294155d..1cf9744 100644
+--- a/src/win32/tip/tip_surrounding_text.cc
++++ b/src/win32/tip/tip_surrounding_text.cc
+@@ -37,6 +37,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <chrono>
++#include <climits>
+ #include <cstddef>
+ #include <cstdint>
+ #include <memory>
+@@ -176,15 +177,70 @@ bool CanTrackCatjCommits(TipTextService* service, ITfContext* context) {
+   return data && data->has_text_edit_sink() && IsFullCatjTextStore(context);
+ }
+ 
+-std::optional<LONG> CatjRangeStart(ITfRange* range) {
++std::optional<CatjAcpSpan> CatjRangeSpan(ITfRange* range) {
+   wil::com_ptr_nothrow<ITfRangeACP> acp;
+   LONG start = 0;
+   LONG length = 0;
+-  if (range->QueryInterface(IID_PPV_ARGS(&acp)) != S_OK || !acp ||
+-      acp->GetExtent(&start, &length) != S_OK || start < 0 || length < 0) {
++  if (!range || range->QueryInterface(IID_PPV_ARGS(&acp)) != S_OK || !acp ||
++      acp->GetExtent(&start, &length) != S_OK || start < 0 || length < 0 ||
++      length > LONG_MAX - start) {
++    return std::nullopt;
++  }
++  return CatjAcpSpan{start, start + length};
++}
++
++std::optional<LONG> CatjRangeStart(ITfRange* range) {
++  const auto span = CatjRangeSpan(range);
++  return span ? std::optional<LONG>(span->start) : std::nullopt;
++}
++
++std::optional<LONG> CatjDocumentEnd(ITfContext* context, TfEditCookie cookie) {
++  wil::com_ptr_nothrow<ITfRange> end;
++  if (context->GetEnd(cookie, &end) != S_OK) return std::nullopt;
++  return CatjRangeStart(end.get());
++}
++
++struct CatjRetypeEdit {
++  long document_end;
++  CatjAcpSpan selection;
++  std::optional<CatjAcpSpan> change;
++  std::optional<CatjAcpSpan> composition;
++};
++
++std::optional<CatjRetypeEdit> ReadCatjRetypeEdit(
++    ITfContext* context, TfEditCookie cookie, ITfEditRecord* record, bool own) {
++  wil::com_ptr_nothrow<ITfRange> selection;
++  if (TipRangeUtil::GetDefaultSelection(context, cookie, &selection, nullptr) != S_OK) {
++    return std::nullopt;
++  }
++  const auto selected = CatjRangeSpan(selection.get());
++  const auto end = CatjDocumentEnd(context, cookie);
++  if (!selected || !end) return std::nullopt;
++  CatjRetypeEdit edit{*end, *selected, std::nullopt, std::nullopt};
++  wil::com_ptr_nothrow<IEnumTfRanges> changes;
++  if (!record || record->GetTextAndPropertyUpdates(TF_GTP_INCL_TEXT, nullptr, 0,
++                                                   &changes) != S_OK || !changes) {
+     return std::nullopt;
+   }
+-  return start;
++  wil::com_ptr_nothrow<ITfRange> range;
++  ULONG count = 0;
++  const HRESULT first = changes->Next(1, &range, &count);
++  if (first == S_OK && count == 1) {
++    edit.change = CatjRangeSpan(range.get());
++    if (!edit.change || changes->Skip(1) != S_FALSE) return std::nullopt;
++  } else if (first != S_FALSE || count != 0) {
++    return std::nullopt;
++  }
++  if (own) {
++    const auto view = TipCompositionUtil::GetCompositionView(context, cookie);
++    if (view) {
++      range.reset();
++      if (view->GetRange(&range) != S_OK) return std::nullopt;
++      edit.composition = CatjRangeSpan(range.get());
++      if (!edit.composition) return std::nullopt;
++    }
++  }
++  return edit;
+ }
+ 
+ bool IsCatjStandardEditor(ITfContext* context, HWND editor) {
+@@ -832,11 +888,13 @@ void TipSurroundingText::NoteCatjCommit(TipTextService* service, ITfContext* con
+   const auto revision = thread->GetFocusRevision();
+   const HWND editor = GetCatjContextPreviewAnchor(service);
+   if (!editor || !IsFocusedContext(service, context)) {
+-    if (auto* current = service->GetThreadContext()) current->catj_commits().Clear();
++    if (auto* current = service->GetThreadContext()) current->ClearCatjPredictionContext();
+     return;
+   }
+   const auto position = CanTrackCatjCommits(service, context)
+       ? CatjRangeStart(end) : std::nullopt;
++  const auto document_end = correction_commit_id && position
++      ? CatjDocumentEnd(context, cookie) : std::nullopt;
+   std::vector<InputScope> scopes;
+   InputScopeFailure failure = InputScopeFailure::kNone;
+   const HRESULT status =
+@@ -863,8 +921,15 @@ void TipSurroundingText::NoteCatjCommit(TipTextService* service, ITfContext* con
+   } else {
+     adjacent.Clear();
+   }
++  CatjRetypeTracker::Replacement replaced;
++  if (can_track && document_end) {
++    replaced = thread->catj_retype().Commit(context, editor, {*position - moved, *position},
++                                            *document_end, correction_commit_id);
++  } else {
++    thread->catj_retype().Clear();
++  }
+   thread->QueueCatjConfirmedText(context, editor, value, starts_new_run,
+-                                 correction_commit_id);
++                                 correction_commit_id, replaced);
+   service->PostUIUpdateMessage();
+ }
+ 
+@@ -877,9 +942,23 @@ void TipSurroundingText::NoteCatjDocumentEdit(TipTextService* service,
+ 
+   BOOL own_write = FALSE;
+   const bool input_scope_changed = TipRangeUtil::HasInputScopeUpdates(record);
++  const bool writer_known = context->InWriteSession(service->GetClientID(), &own_write) == S_OK;
+   if (input_scope_changed) thread->ClearCatjPredictionContext();
+-  if (input_scope_changed ||
+-      context->InWriteSession(service->GetClientID(), &own_write) != S_OK || !own_write) {
++  if (thread->catj_retype().Active()) {
++    const auto revision = thread->GetFocusRevision();
++    const HWND editor = GetCatjContextPreviewAnchor(service);
++    const auto edit = writer_known && thread->catj_retype().Matches(context, editor)
++        ? ReadCatjRetypeEdit(context, cookie, record, own_write != FALSE) : std::nullopt;
++    if (GetCatjContextPreviewAnchor(service) != editor || !IsFocusedContext(service, context) ||
++        service->GetThreadContext() != thread || thread->GetFocusRevision() != revision) return;
++    if (edit) {
++      thread->catj_retype().Observe(own_write != FALSE, edit->document_end, edit->selection,
++                                    edit->change, edit->composition);
++    } else {
++      thread->catj_retype().Clear();
++    }
++  }
++  if (input_scope_changed || !writer_known || !own_write) {
+     thread->catj_commits().Clear();
+     thread->SetCatjPreeditStart(std::nullopt);
+   }
+diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.cc
+index f2c25e3..8c07d37 100644
+--- a/src/win32/tip/tip_text_service.cc
++++ b/src/win32/tip/tip_text_service.cc
+@@ -1396,6 +1396,10 @@ class TipTextServiceImpl
+       context.set_catj_history_starts_new_run(item.starts_new_run || starts_new_run);
+       if (item.correction_commit_id != 0) {
+         context.set_catj_correction_commit_id(item.correction_commit_id);
++        if (item.replaced.commit_id != 0) {
++          context.set_catj_replaced_commit_id(item.replaced.commit_id);
++          context.set_catj_replaced_offset_utf16(item.replaced.offset_utf16);
++        }
+       }
+       commands::Output output;
+       starts_new_run =
+diff --git a/src/win32/tip/tip_thread_context.cc b/src/win32/tip/tip_thread_context.cc
+index 3e6f903..efa460d 100644
+--- a/src/win32/tip/tip_thread_context.cc
++++ b/src/win32/tip/tip_thread_context.cc
+@@ -100,7 +100,8 @@ void TipThreadContext::InvalidateCatjDocument() {
+ 
+ void TipThreadContext::QueueCatjConfirmedText(
+     ITfContext* context, HWND window, std::string_view value,
+-    bool starts_new_run, uint64_t correction_commit_id) {
++    bool starts_new_run, uint64_t correction_commit_id,
++    CatjRetypeTracker::Replacement replaced) {
+   constexpr std::size_t kMaxCommitBytes = 4 * 8193;
+   if (value.size() > kMaxCommitBytes) {
+     value.remove_prefix(value.size() - kMaxCommitBytes);
+@@ -119,7 +120,7 @@ void TipThreadContext::QueueCatjConfirmedText(
+   pending_catj_confirmed_text_.push_back(
+       CatjConfirmedText{wil::com_ptr_nothrow<ITfContext>(context), window,
+                        focus_revision_, std::string(value), starts_new_run,
+-                       correction_commit_id});
++                       correction_commit_id, replaced});
+ }
+ 
+ std::deque<TipThreadContext::CatjConfirmedText>
+diff --git a/src/win32/tip/tip_thread_context.h b/src/win32/tip/tip_thread_context.h
+index b6618fc..7c4c263 100644
+--- a/src/win32/tip/tip_thread_context.h
++++ b/src/win32/tip/tip_thread_context.h
+@@ -102,8 +102,10 @@ class TipThreadContext {
+     catj_prediction_context_allowed_ = false;
+     catj_history_field_verified_ = false;
+     catj_commits_.Clear();
++    catj_retype_.Clear();
+     pending_catj_confirmed_text_.clear();
+   }
++  CatjRetypeTracker& catj_retype() { return catj_retype_; }
+   void SetCatjHistoryFieldVerified(bool verified) {
+     catj_history_field_verified_ = verified;
+   }
+@@ -119,10 +121,12 @@ class TipThreadContext {
+     std::string value;
+     bool starts_new_run;
+     uint64_t correction_commit_id;
++    CatjRetypeTracker::Replacement replaced;
+   };
+   void QueueCatjConfirmedText(ITfContext* context, HWND window,
+                              std::string_view value, bool starts_new_run,
+-                             uint64_t correction_commit_id);
++                             uint64_t correction_commit_id,
++                             CatjRetypeTracker::Replacement replaced);
+   std::deque<CatjConfirmedText> TakeCatjConfirmedText();
+ 
+   uint64_t catj_lease() const { return catj_lease_; }
+@@ -167,6 +171,7 @@ class TipThreadContext {
+   int32_t focus_revision_ = 0;
+   CatjPrecedingReadWindow catj_read_window_;
+   CatjCommittedText catj_commits_;
++  CatjRetypeTracker catj_retype_;
+   std::optional<LONG> catj_preedit_start_;
+ 
+   // A workaround for MS Word's failure mode.

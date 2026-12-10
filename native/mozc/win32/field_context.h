@@ -5,6 +5,8 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -76,6 +78,114 @@ class CatjCommittedText {
   long end_ = -1;
   std::string text_;
   bool clipped_ = false;
+};
+
+struct CatjAcpSpan {
+  long start;
+  long end;
+
+  bool Contains(CatjAcpSpan other) const {
+    return start <= other.start && other.start <= other.end && other.end <= end;
+  }
+};
+
+// Only geometry and an opaque server-issued ID survive the edit session.
+// The document tail length proves that the old range was actually removed.
+class CatjRetypeTracker {
+ public:
+  struct Replacement {
+    uint64_t commit_id = 0;
+    uint32_t offset_utf16 = 0;
+  };
+  void Clear() { *this = {}; }
+  bool Active() const { return id_ != 0; }
+  bool Matches(const void* document, const void* field) const {
+    return Active() && document == document_ && field == field_;
+  }
+
+  Replacement Commit(const void* document, const void* field, CatjAcpSpan span,
+                     long document_end, uint64_t id) {
+    Replacement replaced;
+    if (document && field && id && span.start >= 0 && span.start < span.end &&
+        span.end <= document_end) {
+      if (Matches(document, field) && phase_ != Phase::kOriginal &&
+          span.start == replacement_start_ && document_end - span.end == tail_) {
+        replaced = {id_, static_cast<uint32_t>(span.start - remaining_.start)};
+      }
+      document_ = document;
+      field_ = field;
+      id_ = id;
+      remaining_ = span;
+      original_end_ = span.end;
+      suffix_only_ = true;
+      tail_ = document_end - span.end;
+      phase_ = Phase::kOriginal;
+      pending_own_notification_ = true;
+    } else {
+      Clear();
+    }
+    return replaced;
+  }
+
+  // change is empty for selection-only notifications. The caller rejects
+  // ambiguous (multiple or unreadable) changed ranges before calling this.
+  void Observe(bool own, long document_end, CatjAcpSpan selection,
+               std::optional<CatjAcpSpan> change,
+               std::optional<CatjAcpSpan> composition) {
+    if (!Active()) return;
+    const bool own_commit = pending_own_notification_ && own;
+    pending_own_notification_ = false;
+    if (document_end < tail_ ||
+        !CatjAcpSpan{0, document_end}.Contains(selection)) return Clear();
+    const long end = document_end - tail_;
+    if (own_commit && end == remaining_.end && selection.start == end &&
+        selection.end == end && (!change || remaining_.Contains(*change))) return;
+    if (own && composition) {
+      if (phase_ == Phase::kOriginal || composition->start != replacement_start_ ||
+          composition->end != end || !composition->Contains(selection) ||
+          (change && !composition->Contains(*change))) return Clear();
+      phase_ = Phase::kComposing;
+      return;
+    }
+    if (phase_ == Phase::kComposing) return Clear();
+    if (change) {
+      // A deletion has a collapsed changed range and a correspondingly
+      // shorter document. Any insert, paste, or unrelated deletion cancels.
+      if (own || end < remaining_.start || end >= remaining_.end ||
+          change->start != change->end || selection.start != change->start ||
+          selection.end != change->end || change->start < remaining_.start ||
+          change->start > end) return Clear();
+      suffix_only_ = suffix_only_ && change->start == end;
+      remaining_.end = end;
+    } else if (end != remaining_.end || !remaining_.Contains(selection) ||
+               (phase_ == Phase::kDeleted && selection.end != end)) {
+      return Clear();
+    }
+    if (end == remaining_.start ||
+        (suffix_only_ && end < original_end_ && selection.start == end && selection.end == end)) {
+      phase_ = Phase::kDeleted;
+      replacement_start_ = end;
+    } else if (selection.end == end && selection.start < end &&
+               (selection.start == remaining_.start || suffix_only_)) {
+      phase_ = Phase::kSelected;
+      replacement_start_ = selection.start;
+    } else {
+      phase_ = Phase::kOriginal;
+    }
+  }
+
+ private:
+  enum class Phase { kOriginal, kSelected, kDeleted, kComposing };
+  const void* document_ = nullptr;
+  const void* field_ = nullptr;
+  uint64_t id_ = 0;
+  CatjAcpSpan remaining_{};
+  long original_end_ = 0;
+  long replacement_start_ = 0;
+  long tail_ = 0;
+  Phase phase_ = Phase::kOriginal;
+  bool pending_own_notification_ = false;
+  bool suffix_only_ = true;
 };
 
 }  // namespace mozc::win32

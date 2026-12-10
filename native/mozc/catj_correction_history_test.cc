@@ -9,6 +9,8 @@ namespace {
 using mozc::catj::Correction;
 using mozc::catj::CorrectionHistory;
 using mozc::catj::MatchesCorrection;
+using mozc::catj::CommittedSegment;
+using mozc::catj::FindRetypedCorrection;
 
 void Require(bool ok, const char* description) {
   if (!ok) {
@@ -74,6 +76,36 @@ void TestMatching() {
               MatchesCorrection(bounded, "いじでも", "ひんいを", "") &&
               MatchesCorrection(bounded, "いじでも", "", "たもつ"),
           "bound both sides without cutting off the part next to the correction");
+}
+
+void TestRetypedCorrection() {
+  const std::vector<CommittedSegment> original = {
+      {"しつもんに", "質問に"}, {"かいとう", "回答"}, {"した", "した"}};
+  auto revised = original;
+  revised[1] = {"カイトウ", "解凍"};
+  auto correction = FindRetypedCorrection(original, revised, 0);
+  Require(correction && correction->reading == "かいとう" &&
+              correction->rejected == "回答" && correction->accepted == "解凍" &&
+              correction->preceding_reading == "しつもんに" &&
+              correction->following_reading == "した",
+          "a single changed segment keeps the original neighboring readings");
+  const std::vector<CommittedSegment> phrase = {
+      {"えもじ", "🐈"}, {"かいとう", "回答"}};
+  const std::vector<CommittedSegment> suffix = {{"かいとう", "解凍"}};
+  correction = FindRetypedCorrection(phrase, suffix, 2);
+  Require(correction && correction->preceding_reading == "えもじ" &&
+              correction->following_reading.empty(), "align a suffix by UTF-16 units");
+  Require(!FindRetypedCorrection(phrase, suffix, 1) &&
+              !FindRetypedCorrection(phrase, suffix, 3),
+          "ignore an edit starting within a character or segment");
+  revised[0].value = "質問二";
+  Require(!FindRetypedCorrection(original, revised, 0),
+          "ignore ambiguous edits affecting multiple segments");
+  revised = original;
+  revised[1] = {"こたえ", "答え"};
+  Require(!FindRetypedCorrection(original, revised, 0) &&
+              !FindRetypedCorrection(original, original, 0),
+          "ignore a different reading or an unchanged surface");
 }
 
 void TestReplacementAndBounds() {
@@ -153,6 +185,7 @@ void TestInvalidRecords() {
 
 int main() {
   TestMatching();
+  TestRetypedCorrection();
   TestReplacementAndBounds();
   TestSerialization();
   TestInvalidRecords();
