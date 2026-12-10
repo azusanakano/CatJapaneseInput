@@ -4,16 +4,16 @@ CatJapaneseInput は、Windows 11 向けの日本語入力ソフトです。前�
 
 ## ダウンロード
 
-**[Windows 11（x64）版をダウンロードする](https://github.com/azusanakano/CatJapaneseInput/raw/refs/heads/main/dist/CatJapaneseInput-3.35.6379.100/CatJapaneseInput-3.35.6379.100-Windows-x64-unsigned.msi)**
+**[Windows 11（x64）版をダウンロードする](https://github.com/azusanakano/CatJapaneseInput/raw/refs/heads/main/dist/CatJapaneseInput-3.35.6380.100/CatJapaneseInput-3.35.6380.100-Windows-x64-unsigned.msi)**
 
-バージョンは **3.35.6379.100** です。拡張子が `.msi` のインストール用ファイルがダウンロードされます。ダウンロードが始まらない場合は、ファイルページを開き、右上のダウンロードアイコンを押してください。 [GitHub のファイルページ](https://github.com/azusanakano/CatJapaneseInput/blob/main/dist/CatJapaneseInput-3.35.6379.100/CatJapaneseInput-3.35.6379.100-Windows-x64-unsigned.msi)
+バージョンは **3.35.6380.100** です。拡張子が `.msi` のインストール用ファイルがダウンロードされます。ダウンロードが始まらない場合は、ファイルページを開き、右上のダウンロードアイコンを押してください。 [GitHub のファイルページ](https://github.com/azusanakano/CatJapaneseInput/blob/main/dist/CatJapaneseInput-3.35.6380.100/CatJapaneseInput-3.35.6380.100-Windows-x64-unsigned.msi)
 
 お使いの PC が対象か確認するには、スタートメニューから［設定］→［システム］→［バージョン情報］を開きます。［Windows の仕様］に「Windows 11」、［システムの種類］に「x64 ベース プロセッサ」と表示されていれば対象です。 [Microsoft の確認手順](https://support.microsoft.com/ja-jp/windows/experience/find-information-about-your-windows-device)
 
 ## インストールする
 
 1. エクスプローラーを開き、左側の［ダウンロード］をクリックします。
-2. ダウンロードした `CatJapaneseInput-3.35.6379.100-Windows-x64-unsigned.msi` をダブルクリックします。
+2. ダウンロードした `CatJapaneseInput-3.35.6380.100-Windows-x64-unsigned.msi` をダブルクリックします。
 3. インストーラーの画面の案内に沿って進め、完了したら閉じます。
 
 インストールには管理者権限が必要です。このファイルは未署名のため、Windows に「発行元を確認できません」などと表示される場合があります。
@@ -132,9 +132,9 @@ Windows 11 で、未確定の文字を Space または専用の「変換」キ�
 
 左側の文脈には、入力欄から読めた本文を優先します。Asteria を参考に、Windows の同期読み取りが遅いときは取得上限を UTF-16 で256単位から64、20へと縮め、速くなると段階的に戻します。本文を取得できなかったときは、同じ入力欄で直前に確定した文字列の末尾（UTF-8 で最大768バイト）を使います。確定位置と未確定範囲の先頭が一致することを確認し、フォーカスの移動や外部からの編集で同じ欄の一時記録を破棄します。[Asteria の文脈取得処理](https://github.com/aruiki/Asteria-Japanese-IME/blob/main/mozc/patches/0002-kotori-lm-rerank.patch)
 
-入力中の予測候補にも、取得済みの入力欄の文章や、同じ欄で未確定入力の直前に確定した文章を使います。予測を学習したモデルで、入力済みの読み全体に対応する候補を表示前に比較します。Space／変換キーでは、変換対象の文節の前後にある未確定文も採点に加えます。
+入力中の AI 予測では、入力済みの読み全体に対応する候補を、確定済みの入力履歴だけを文脈として比較します。履歴が空の場合は Mozc の通常の予測候補を表示します。Space／変換キーによる手動変換では、変換対象の文節の前後にある未確定文も採点に加え、周辺の文脈が空の場合は入力履歴も候補の比較に使います。
 
-通常の入力欄だと確認でき、比較に使える周辺の文脈が空のときは、直近8,193文字の確定入力を変換と予測の候補比較に使います。改行も文字数に含め、行数にかかわらず履歴全体をモデルの採点と候補表記の照合に使います。絵文字などの補助平面の文字も1文字と数えます。履歴は XPRESS で圧縮し、Windows ユーザー単位の DPAPI で暗号化して `%USERPROFILE%\AppData\LocalLow\CatJapaneseInput\catj-input-history.bin` に保存します。保護された入力欄、シークレットモード、文脈無効時は履歴の追加と参照を停止します。既存の学習履歴を削除する操作で、この履歴も削除できます。
+入力履歴には、直近の確定入力を UTF-8 で最大 32 KiB（32,768 バイト）保持します。改行もバイト数に含め、上限を超えた分は古い側から文字単位で取り除きます。保持した履歴全体をモデルの採点と候補表記の照合に使います。履歴は XPRESS で圧縮し、Windows ユーザー単位の DPAPI で暗号化して `%USERPROFILE%\AppData\LocalLow\CatJapaneseInput\catj-input-history.bin` に保存します。保護された入力欄、シークレットモード、文脈無効時は履歴の追加と参照を停止します。既存の学習履歴を削除する操作で、この履歴も削除できます。
 
 かな漢字変換で先頭から別の候補を選び直して確定すると、訂正の読み、選び直す前後の表記、同じ変換中の前後の読みを最大256件まで端末に記憶します。たとえば「品位を維持でも保つ」の「維持でも」を「意地でも」に選び直すと、次に同じ読みと周囲の条件で両方が候補にある場合に「意地でも」を優先します。訂正の履歴は確定入力の履歴と同じファイルに暗号化して保存します。履歴を使うだけの設定では保存済みの訂正を参照し、学習履歴の削除で訂正も消去します。[nagamochi-v1 の履歴検索と干渉対策](https://zenn.dev/azookey/articles/1f566c7167b6e4)
 

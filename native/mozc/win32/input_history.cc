@@ -22,10 +22,11 @@
 namespace mozc::win32 {
 namespace {
 
-constexpr size_t kMaxCharacters = 8193;
-constexpr size_t kMaxTextBytes = kMaxCharacters * 4;
+constexpr size_t kMaxTextBytes = 32 * 1024;
+// Older files could contain up to 8,193 four-byte scalars.
+constexpr size_t kMaxReadableTextBytes = std::max(kMaxTextBytes, size_t{8193 * 4});
 constexpr size_t kTextSizeBytes = 4;
-constexpr size_t kMaxPayloadBytes = kTextSizeBytes + kMaxTextBytes +
+constexpr size_t kMaxPayloadBytes = kTextSizeBytes + kMaxReadableTextBytes +
                                     catj::CorrectionHistory::kMaxSerializedBytes;
 // Allow overhead for XPRESS and DPAPI, including incompressible input.
 constexpr size_t kMaxFileBytes = kMaxPayloadBytes + 16 * 1024;
@@ -44,17 +45,35 @@ struct StoredHistory {
   std::optional<catj::CorrectionHistory> corrections;
 };
 
-void AppendTo(std::string& history, std::string_view text, bool starts_new_run) {
+// The caller has already validated the UTF-8.
+std::string_view RetainedSuffix(std::string_view text) {
+  if (text.size() > kMaxTextBytes) {
+    text.remove_prefix(text.size() - kMaxTextBytes);
+    while ((static_cast<unsigned char>(text.front()) & 0xc0) == 0x80) {
+      text.remove_prefix(1);
+    }
+  }
+  return text;
+}
+
+bool AppendTo(std::string& history, std::string_view text, bool starts_new_run) {
   if (text.empty()) {
-    return;
+    return false;
+  }
+  if (text.size() >= kMaxTextBytes) {
+    // The previous text and its separator are outside the byte window.
+    const auto retained = RetainedSuffix(text);
+    const bool truncated = retained.size() != text.size() || !history.empty();
+    history.assign(retained);
+    return truncated;
   }
   if (!history.empty() && starts_new_run) {
     history.push_back('\n');
   }
-  history.append(strings::Utf8SubstringFromEnd(text, kMaxCharacters));
-  const size_t retained =
-      strings::Utf8SubstringFromEnd(history, kMaxCharacters).size();
-  history.erase(0, history.size() - retained);
+  history.append(text);
+  const size_t discarded = history.size() - RetainedSuffix(history).size();
+  history.erase(0, discarded);
+  return discarded != 0;
 }
 
 StoredHistory ReadHistory(const std::filesystem::path& path) {
@@ -99,7 +118,7 @@ StoredHistory ReadHistory(const std::filesystem::path& path) {
                           decompressor.put())) {
     return {};
   }
-  std::vector<char> payload(format == kLegacyFormat ? kMaxTextBytes
+  std::vector<char> payload(format == kLegacyFormat ? kMaxReadableTextBytes
                                                     : kMaxPayloadBytes);
   SIZE_T payload_size = 0;
   if (!Decompress(decompressor.get(), data.get() + format.size(),
@@ -121,18 +140,16 @@ StoredHistory ReadHistory(const std::filesystem::path& path) {
                    << (i * 8);
     }
     text.remove_prefix(kTextSizeBytes);
-    if (text_size > kMaxTextBytes || text_size > text.size()) {
+    if (text_size > kMaxReadableTextBytes || text_size > text.size()) {
       return {};
     }
     corrections = catj::CorrectionHistory::Deserialize(text.substr(text_size));
     text = text.substr(0, text_size);
   }
-  if (!strings::IsValidUtf8(text) ||
-      strings::Utf8SubstringFromEnd(text, kMaxCharacters).size() !=
-          text.size()) {
+  if (!strings::IsValidUtf8(text)) {
     return {};
   }
-  return {std::string(text), std::move(corrections)};
+  return {std::string(RetainedSuffix(text)), std::move(corrections)};
 }
 
 bool IsMissing(DWORD error) {
@@ -256,7 +273,7 @@ bool CatjInputHistory::Append(std::string_view confirmed_utf8,
     if (history_.empty()) {
       first_append_starts_new_run_ = starts_new_run;
     }
-    AppendTo(history_, confirmed_utf8, starts_new_run);
+    history_truncated_ |= AppendTo(history_, confirmed_utf8, starts_new_run);
     ++revision_;
   }
   wake_.notify_all();
@@ -326,8 +343,12 @@ void CatjInputHistory::Run() {
   }
   std::unique_lock lock(mutex_);
   if (clear_revision_ == 0) {
-    AppendTo(restored.text, history_, first_append_starts_new_run_);
-    history_ = std::move(restored.text);
+    // Appends may already have discarded text while the worker was reading.
+    // In that case the restored text precedes the entire retained suffix.
+    if (!history_truncated_) {
+      AppendTo(restored.text, history_, first_append_starts_new_run_);
+      history_ = std::move(restored.text);
+    }
     if (restored.corrections && !restored.corrections->empty()) {
       if (corrections_) {
         for (const auto& correction : corrections_->entries()) {

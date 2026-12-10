@@ -1,0 +1,169 @@
+diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
+index 089e284..cd50ea3 100644
+--- a/src/engine/engine_converter.cc
++++ b/src/engine/engine_converter.cc
+@@ -151,15 +151,16 @@ bool HasCatjText(std::span<const catj::ContextLine> lines) {
+   });
+ }
+ 
++constexpr size_t kMaxInputHistoryBytes = 32 * 1024;
++
+ std::string NormalizeCatjInputHistory(const ConversionRequest& request,
+                                     const ConversionPreferences& preferences) {
+-  constexpr size_t kMaxCharacters = 8193;
+   const std::string_view history = preferences.catj_input_history;
+-  if (history.empty() || history.size() > 4 * kMaxCharacters ||
++  if (history.empty() || history.size() > kMaxInputHistoryBytes ||
+       !preferences.use_history ||
+       request.config().catj_context_scope() == Config::CATJ_CONTEXT_OFF ||
+       request.config().history_learning_level() == Config::NO_HISTORY ||
+-      !Util::IsValidUtf8(history) || Util::CharsLen(history) > kMaxCharacters) {
++      !Util::IsValidUtf8(history)) {
+     return {};
+   }
+   auto normalized = catj::NormalizeNfc(history);
+@@ -342,10 +343,12 @@ void EngineConverter::RerankCatjCandidates(
+       const std::unique_lock lock(scoring_mutex, std::try_to_lock);
+       unused_reason = "処理時間内に採点できませんでした";
+       if (lock.owns_lock()) {
+-        const auto deadline = std::chrono::steady_clock::now() +
+-                              std::chrono::milliseconds(2);
++        const auto started = std::chrono::steady_clock::now();
+         bool from_commits = false;
+-        const auto extracted = ExtractCatjContext(*snapshot, from_commits);
++        const bool is_conversion = mode == catj::Mode::kConversion;
++        const auto extracted = is_conversion
++                                   ? ExtractCatjContext(*snapshot, from_commits)
++                                   : catj::ExtractedContext();
+         auto all_lines = extracted.caret_lines();
+         const auto lines = std::span(all_lines).first(
+             model_ready ? catj_context_model_->line_count() : all_lines.size());
+@@ -353,11 +356,17 @@ void EngineConverter::RerankCatjCandidates(
+         const std::string history = HasCatjText(all_lines)
+             ? std::string()
+             : NormalizeCatjInputHistory(request, preferences);
++        // Preparing the full history takes longer than extracting caret text.
++        // Scale the extra budget by the retained UTF-8 size before NFC.
++        const size_t history_bytes =
++            history.empty() ? 0 : preferences.catj_input_history.size();
++        const auto deadline = started + std::chrono::milliseconds(2) +
++            std::chrono::microseconds(6000 * history_bytes / kMaxInputHistoryBytes);
+         const auto history_context = model_ready && !history.empty()
+             ? catj_context_model_->PrepareInputHistory(history)
+             : std::nullopt;
+-        const bool use_composition = mode == catj::Mode::kConversion &&
+-                                     segments_.conversion_segments_size() > 1;
++        const bool use_composition =
++            is_conversion && segments_.conversion_segments_size() > 1;
+         if (history.empty() && !model_ready) {
+           unused_reason = "対応するモデルを読み込めませんでした";
+         } else if (history.empty() && !has_document_text && !use_composition) {
+diff --git a/src/engine/engine_converter_interface.h b/src/engine/engine_converter_interface.h
+index 937b195..963ed50 100644
+--- a/src/engine/engine_converter_interface.h
++++ b/src/engine/engine_converter_interface.h
+@@ -72,7 +72,8 @@ struct ConversionPreferences {
+   const commands::Context* catj_context = nullptr;
+   // Optional display text for this call only, including an unused-context status.
+   std::string* catj_context_preview = nullptr;
+-  // Borrowed for this synchronous request. Only used when live context is empty.
++  // Borrowed for this synchronous request. Prediction uses it as its text
++  // context. Manual conversion uses it when live context is empty.
+   std::string_view catj_input_history;
+ #ifdef _WIN32
+   // Borrowed during Convert. The caller separately authorizes capture.
+diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
+index da469fa..09b4a88 100644
+--- a/src/engine/engine_converter_test.cc
++++ b/src/engine/engine_converter_test.cc
+@@ -468,8 +468,10 @@ TEST_F(EngineConverterTest, CatjInputHistoryUsesOldestRetainedEvidence) {
+   context.set_input_field_type(Context::NORMAL);
+   context.set_catj_preceding_utf16le("");
+   context.set_catj_left_clipped(false);
+-  const std::string history = "アイウエオ\n" + std::string(8186, 'x') + "\xCD\x84";
+-  ASSERT_EQ(Util::CharsLen(history), 8193);
++  const std::string evidence = "アイウエオ\n";
++  const std::string history =
++      evidence + std::string(32768 - evidence.size() - 2, 'x') + "\xCD\x84";
++  ASSERT_EQ(history.size(), 32768);
+   std::string preview;
+   ConversionPreferences preferences = converter.conversion_preferences();
+   preferences.catj_context = &context;
+@@ -549,6 +551,54 @@ TEST_F(EngineConverterTest, CatjInputHistoryDefersToCurrentText) {
+   EXPECT_EQ(preview.find("入力履歴を使用"), std::string::npos);
+ }
+ 
++TEST_F(EngineConverterTest, CatjPredictionUsesOnlyInputHistory) {
++  const auto mock_converter = std::make_shared<MockConverter>();
++  composer_->InsertCharacterPreedit(kChars_Aiueo);
++  Segments segments;
++  SetAiueo(&segments);
++  FillT13Ns(&segments, composer_.get());
++  EXPECT_CALL(*mock_converter, StartPrediction(_, _))
++      .Times(2)
++      .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
++  EXPECT_CALL(*mock_converter, StartPredictionWithPreviousSuggestion(_, _, _))
++      .Times(2)
++      .WillRepeatedly(DoAll(SetArgPointee<2>(segments), Return(true)));
++
++  Context field;
++  field.set_input_field_type(Context::NORMAL);
++  field.set_catj_preceding_utf16le("x\0", 2);
++  field.set_catj_left_clipped(false);
++  auto* caret = field.mutable_catj_caret_context();
++  caret->set_version(1);
++  caret->set_following_utf16le("y\0", 2);
++  caret->set_right_clipped(false);
++  caret->mutable_nearby_first()->set_utf16le("z\0", 2);
++  const std::string evidence = "アイウエオ\n";
++  const std::string history =
++      evidence + std::string(32768 - evidence.size(), 'x');
++  for (bool explicit_prediction : {false, true}) {
++    for (bool has_history : {false, true}) {
++      SCOPED_TRACE(explicit_prediction);
++      SCOPED_TRACE(has_history);
++      EngineConverter converter(mock_converter, request_, config_);
++      std::string preview;
++      ConversionPreferences preferences = converter.conversion_preferences();
++      preferences.catj_context = &field;
++      preferences.catj_context_preview = &preview;
++      if (has_history) preferences.catj_input_history = history;
++
++      ASSERT_TRUE(explicit_prediction
++                      ? converter.Predict(*composer_, Context::default_instance(),
++                                          preferences)
++                      : converter.Suggest(*composer_, Context::default_instance(),
++                                          preferences));
++      EXPECT_EQ(GetSegments(converter).conversion_segment(0).candidate(0).value,
++                has_history ? "アイウエオ" : kChars_Aiueo);
++      EXPECT_EQ(preview.find("入力履歴を使用") != std::string::npos, has_history);
++    }
++  }
++}
++
+ TEST_F(EngineConverterTest, CatjInputHistoryIsUnavailableForProtectedPrediction) {
+   const auto mock_converter = std::make_shared<MockConverter>();
+   composer_->InsertCharacterPreedit(kChars_Aiueo);
+diff --git a/src/session/session.cc b/src/session/session.cc
+index bd94a58..a163993 100644
+--- a/src/session/session.cc
++++ b/src/session/session.cc
+@@ -2167,6 +2167,8 @@ bool Session::Suggest(const commands::Input& input) {
+         field.revision() == context_->client_context().revision() &&
+         AllowsCatjContext(*context_, field)) {
+       captured = CaptureCatjScoringContext(input, context_->GetConfig());
++      // A capture can verify the field for history access.
++      ClearCatjScoringText(captured);
+       preferences.catj_context = &captured;
+       input_history = ReadCatjInputHistory(catj_input_history_, *context_, captured);
+       preferences.catj_input_history = input_history;
+@@ -2932,7 +2934,8 @@ bool Session::PredictAndConvert(commands::Command* command) {
+         context_->state() == ImeContext::COMPOSITION &&
+         input.context().revision() == context_->client_context().revision() &&
+         AllowsCatjContext(*context_, input.context())) {
+-      const auto captured = CaptureCatjScoringContext(input, context_->GetConfig());
++      auto captured = CaptureCatjScoringContext(input, context_->GetConfig());
++      ClearCatjScoringText(captured);
+       ConversionPreferences preferences = context_->converter().conversion_preferences();
+       preferences.catj_context = &captured;
+       const std::string input_history =

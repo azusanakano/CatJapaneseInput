@@ -76,9 +76,12 @@ $previousReleaseVersionPatch = 'catj-version-6376.patch'
 $releaseVersionPatch = 'catj-version-6377.patch'
 $correctionReleaseVersionPatch = 'catj-version-6378.patch'
 $historyCapacityVersionPatch = 'catj-version-6379.patch'
+$historyOnlyVersionPatch = 'catj-version-6380.patch'
 # The preview patches share hunks with earlier patches. Check the newest
 # applied patch first so an existing checkout can be staged again.
-$correctionVersionApplied = (Test-CatjPatchApplied $historyCapacityVersionPatch) -or
+$historyOnlyVersionApplied = Test-CatjPatchApplied $historyOnlyVersionPatch
+$correctionVersionApplied = $historyOnlyVersionApplied -or
+    (Test-CatjPatchApplied $historyCapacityVersionPatch) -or
     (Test-CatjPatchApplied $correctionReleaseVersionPatch)
 $transparencyPatchApplied = $correctionVersionApplied -or
     (Test-CatjPatchApplied $releaseVersionPatch) -or
@@ -136,7 +139,9 @@ $fullHistoryPatch = 'catj-full-input-history.patch'
 $correctionEnginePatch = 'catj-correction-engine.patch'
 $correctionCommitPatch = 'catj-correction-commit.patch'
 $extendedHistoryPatch = 'catj-extended-input-history.patch'
-$extendedHistoryApplied = Test-CatjPatchApplied $extendedHistoryPatch
+$historyOnlyPredictionPatch = 'catj-history-only-prediction.patch'
+$extendedHistoryApplied = (Test-CatjPatchApplied $historyOnlyPredictionPatch) -or
+    (Test-CatjPatchApplied $extendedHistoryPatch)
 $correctionEngineApplied = $extendedHistoryApplied -or
     (Test-CatjPatchApplied $correctionEnginePatch)
 $correctionCommitApplied = $extendedHistoryApplied -or
@@ -176,7 +181,10 @@ if (-not $correctionVersionApplied -and
 if (-not $correctionVersionApplied) {
     Apply-CatjPatch $correctionReleaseVersionPatch
 }
-Apply-CatjPatch $historyCapacityVersionPatch
+if (-not $historyOnlyVersionApplied) {
+    Apply-CatjPatch $historyCapacityVersionPatch
+}
+Apply-CatjPatch $historyOnlyVersionPatch
 Apply-CatjPatch 'catj-context-settings-layout.patch'
 if (-not $correctionCommitApplied) {
     Apply-CatjPatch $historyServerPatch
@@ -199,7 +207,10 @@ if (-not $correctionEngineApplied) {
 if (-not $correctionCommitApplied) {
     Apply-CatjPatch $correctionCommitPatch
 }
-Apply-CatjPatch $extendedHistoryPatch
+if (-not $extendedHistoryApplied) {
+    Apply-CatjPatch $extendedHistoryPatch
+}
+Apply-CatjPatch $historyOnlyPredictionPatch
 
 $target = Join-Path $checkout 'src/catj'
 New-Item -ItemType Directory -Path $target -Force | Out-Null

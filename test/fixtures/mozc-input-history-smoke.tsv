@@ -22,14 +22,17 @@ SEND_KEY_WITH_OPTION	space	context.input_field_type=NORMAL	context.catj_left_cli
 EXPECT_CANDIDATE	0	橋
 RESET_CONTEXT
 
-# Prediction uses the history before the final key. No literal 解凍 was recorded.
-SEND_KEYS	kaitou
+# An empty history leaves the default prediction even with cooking text in the field.
+SEND_KEYS	kaito
+SEND_KEY_WITH_OPTION	u	context.input_field_type=NORMAL	context.catj_left_clipped=false	context.catj_preceding_utf16le="\267\121\315\121\253\136\113\060\211\060\132\233\222\060\372\121\127\060\137\060\156\060\147\060\001\060\123\060\214\060\113\060\211\060"
 EXPECT_CANDIDATE	0	回答
 RESET_CONTEXT
+
+# The saved cooking context wins over the live question. No literal 解凍 was recorded.
 SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=CATJ_RECORD_CONFIRMED_TEXT	context.input_field_type=NORMAL	context.catj_history_starts_new_run=true	context.catj_confirmed_text="冷凍庫から魚を出したので、これから"
 EXPECT_CONSUMED	true
 SEND_KEYS	kaito
-SEND_KEY_WITH_OPTION	u	context.input_field_type=NORMAL	context.catj_left_clipped=false	context.catj_preceding_utf16le=""
+SEND_KEY_WITH_OPTION	u	context.input_field_type=NORMAL	context.catj_left_clipped=false	context.catj_preceding_utf16le="\352\214\117\125\222\060\255\212\223\060\147\060\124\173\110\060\222\060\370\146\117\060\002\060"
 EXPECT_PREEDIT	かいとう
 EXPECT_CANDIDATE	0	解凍
 RESET_CONTEXT

@@ -1,0 +1,9 @@
+diff --git a/src/version.bzl b/src/version.bzl
+--- a/src/version.bzl
++++ b/src/version.bzl
+@@ -34,4 +34,4 @@ MINOR = 35
+ # BUILD number used for the OSS version.
+-BUILD_OSS = 6379
++BUILD_OSS = 6380
+ 
+ # Number to be increased. This value may be replaced by other tools.

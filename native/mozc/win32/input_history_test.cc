@@ -7,8 +7,6 @@
 #include <wil/resource.h>
 
 #include <algorithm>
-#include <array>
-
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
@@ -24,6 +23,7 @@ namespace mozc::win32 {
 namespace {
 
 using namespace std::chrono_literals;
+constexpr size_t kHistoryBytes = 32 * 1024;
 
 class CatjInputHistoryTest : public ::testing::Test {
  protected:
@@ -40,13 +40,26 @@ void ExpectRestored(CatjInputHistory& history, std::string_view expected) {
          std::chrono::steady_clock::now() < deadline) {
     std::this_thread::sleep_for(10ms);
   }
-  EXPECT_EQ(history.Snapshot(), expected);
+  const std::string restored = history.Snapshot();
+  ASSERT_EQ(restored.size(), expected.size());
+  EXPECT_EQ(restored, expected);
 }
 
-void WriteVersionOneHistory(const std::filesystem::path& path) {
-  constexpr std::string_view format = "CatjInputHistory1";
-  constexpr std::string_view text = "以前の入力";
-  std::array<BYTE, 1024> payload;
+void WriteStoredHistory(const std::filesystem::path& path,
+                        std::string_view text,
+                        const catj::CorrectionHistory* corrections = nullptr) {
+  const std::string_view format =
+      corrections ? "CatjInputHistory2" : "CatjInputHistory1";
+  std::string contents;
+  if (corrections) {
+    for (size_t i = 0; i < 4; ++i) {
+      contents.push_back(static_cast<char>((text.size() >> (i * 8)) & 0xff));
+    }
+    contents.append(text);
+    contents.append(corrections->Serialize());
+    text = contents;
+  }
+  std::vector<BYTE> payload(format.size() + text.size() + 1024);
   std::copy(format.begin(), format.end(), payload.begin());
   COMPRESSOR_HANDLE compressor;
   ASSERT_TRUE(CreateCompressor(COMPRESS_ALGORITHM_XPRESS, nullptr,
@@ -67,26 +80,58 @@ void WriteVersionOneHistory(const std::filesystem::path& path) {
   ASSERT_TRUE(file.good());
 }
 
-TEST_F(CatjInputHistoryTest, KeepsAndRestoresAtMost8193Scalars) {
-  constexpr std::string_view cat = "🐱";
-  std::string cats;
-  for (int i = 0; i < 8193; ++i) {
-    cats += cat;
-  }
-  const std::string expected = cats.substr(cat.size()) + "𠮷";
+TEST_F(CatjInputHistoryTest, KeepsAndRestoresNewest32KiB) {
+  const std::string full(kHistoryBytes, 'x');
+  const std::string expected = full.substr(4) + "\n終";
   {
     CatjInputHistory history(path_);
-    ASSERT_TRUE(history.Append(cats, true));
-    EXPECT_EQ(history.Snapshot(), cats);
-
-    ASSERT_TRUE(history.Append("𠮷😀", true));
-    EXPECT_EQ(history.Snapshot(), cats.substr(3 * cat.size()) + "\n𠮷😀");
-
-    ASSERT_TRUE(history.Append("終" + cats + "𠮷", true));
-    EXPECT_EQ(history.Snapshot(), expected);
+    ASSERT_TRUE(history.Append("以前" + full, true));
+    EXPECT_TRUE(history.Snapshot() == full);
+    ASSERT_TRUE(history.Append("終", true));
+    EXPECT_TRUE(history.Snapshot() == expected);
   }
   CatjInputHistory history(path_);
   ExpectRestored(history, expected);
+}
+
+TEST_F(CatjInputHistoryTest, DropsPartialLeadingScalarAtByteBoundary) {
+  const std::string suffix(kHistoryBytes - 1, 'x');
+  WriteStoredHistory(path_, "以前の入力");
+  {
+    CatjInputHistory history(path_);
+    ASSERT_TRUE(history.Append("🐱" + suffix, true));
+    EXPECT_TRUE(history.Snapshot() == suffix);
+  }
+  CatjInputHistory history(path_);
+  ExpectRestored(history, suffix);
+}
+
+std::string PreviousMaximumHistory() {
+  std::string text;
+  for (int i = 0; i < 8193; ++i) {
+    text += "🐱";
+  }
+  return text;
+}
+
+TEST_F(CatjInputHistoryTest, TrimsOversizeVersionOneOnRestore) {
+  const std::string text = PreviousMaximumHistory();
+  WriteStoredHistory(path_, text);
+  CatjInputHistory history(path_);
+  ExpectRestored(history, std::string_view(text).substr(4));
+}
+
+TEST_F(CatjInputHistoryTest, TrimsOversizeVersionTwoAndRestoresCorrections) {
+  const std::string text = PreviousMaximumHistory();
+  catj::CorrectionHistory corrections;
+  corrections.Record({"いじ", "維持", "意地", "を", "でも"});
+  WriteStoredHistory(path_, text, &corrections);
+  CatjInputHistory history(path_);
+  ExpectRestored(history, std::string_view(text).substr(4));
+  const auto restored = history.CorrectionSnapshot();
+  ASSERT_TRUE(restored);
+  ASSERT_EQ(restored->entries().size(), 1);
+  EXPECT_EQ(restored->entries()[0].accepted, "意地");
 }
 
 TEST_F(CatjInputHistoryTest, RestoresInOrderAndSeparatesDiscontinuousRuns) {
@@ -110,7 +155,7 @@ TEST_F(CatjInputHistoryTest, RestoresInOrderAndSeparatesDiscontinuousRuns) {
 }
 
 TEST_F(CatjInputHistoryTest, PreservesVersionOneTextWhenLearningCorrections) {
-  WriteVersionOneHistory(path_);
+  WriteStoredHistory(path_, "以前の入力");
   {
     CatjInputHistory history(path_);
     history.RecordCorrection({"いじ", "維持", "意地", "を", "でも"},

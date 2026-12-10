@@ -55,6 +55,7 @@ class CatjInputHistory {
   uint64_t attempted_revision_ = 0;
   bool clear_succeeded_ = false;
   bool first_append_starts_new_run_ = false;
+  bool history_truncated_ = false;
   bool stopping_ = false;
   std::thread worker_;
 };
