@@ -7,6 +7,7 @@ import test from 'node:test';
 
 import { extractCaretContext, extractContext } from '../../lib/context.mjs';
 import { loadModel, trainModel } from '../../lib/model.mjs';
+import { productScoring } from '../../lib/product.mjs';
 import { exportNativeModel } from './export-model.mjs';
 
 const dictionarySha256 = 'a'.repeat(64);
@@ -60,7 +61,12 @@ test('the native model validates the blob and matches JS INT8 scores for both co
       const values = candidates.map((candidate, candidateIndex) =>
         score({ sample, segment, segmentIndex: 0, candidate, candidateIndex }, lines));
       assert(values[sample.targets[0][0] === '回答' ? 0 : 1] > values[sample.targets[0][0] === '回答' ? 1 : 0]);
-      return values;
+      const inputHistory = sample.context.split('\n')[0] + '\r\n先週\u2028今日\n作業は明日進めます。\n';
+      const historySample = { ...sample, context: null, followingContext: null, visibleContext: [], inputHistory };
+      const product = productScoring(historySample, { score });
+      const historyValues = candidates.map((candidate, candidateIndex) =>
+        product.score({ sample: historySample, segment, segmentIndex: 0, candidate, candidateIndex }));
+      return [...values, ...historyValues];
     });
     const actual = execFileSync(nativeProbe, [binary], { encoding: 'utf8', windowsHide: true }).trim().split(/\s+/).map(Number);
     assert.equal(actual.length, expected.length);

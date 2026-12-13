@@ -122,6 +122,50 @@ test('rejects duplicate candidate IDs within a segment', () => {
   assert.throws(() => validateSample(conversion(segmentWithDuplicate)), TypeError);
 });
 
+test('convertedSegmentCount must be a uint32 when supplied', () => {
+  for (const convertedSegmentCount of [-1, null, 1.2, '1', 2 ** 32]) {
+    const sample = conversion(segment([candidate(0, '回答', { convertedSegmentCount })]));
+    assert.throws(() => validateSample(sample), /candidate/i);
+  }
+});
+
+test('partial and multi-segment candidates stay in their original slots in both modes', () => {
+  for (const mode of ['conversion', 'prediction']) {
+    const candidates = [
+      candidate(0, '回答', { consumption: 'full' }),
+      candidate(1, '解', { attributes: ['PARTIALLY_KEY_CONSUMED'], consumption: 'full' }),
+      candidate(2, '回', { consumption: 'partial' }),
+      candidate(3, '回答する', { convertedSegmentCount: 2, consumption: 'full' }),
+      candidate(4, '解凍', { convertedSegmentCount: 0, consumption: 'full' }),
+    ];
+    const sample = { mode, segments: [segment(candidates)] };
+    assert.deepEqual(scoringGroups(sample), [{ segmentIndex: 0, candidateIndices: [0, 4] }]);
+    assert.deepEqual(ids(rankCase(sample, { score: ({ candidate }) => candidate.id }).segments),
+      [[4, 1, 2, 3, 0]]);
+    for (const ineligible of candidates.slice(1, 4)) {
+      assert.deepEqual(scoringGroups({ mode, segments: [
+        segment([ineligible, candidates[0], candidates[4]]),
+      ] }), []);
+    }
+  }
+});
+
+test('partial and spanning positives neither train nor improve the conversion oracle', () => {
+  for (const fields of [{ attributes: ['PARTIALLY_KEY_CONSUMED'] }, { convertedSegmentCount: 2 }]) {
+    const sample = {
+      ...conversion(segment([candidate(0, '回答'), candidate(1, '解凍', fields), candidate(2, '解答')])),
+      targets: [['解凍']], context: '解凍',
+    };
+    const { conversion: result } = evaluateCases([sample]);
+    assert.equal(result.allCandidateReachable, 0);
+    assert.equal(result.displayedTargetReachable, 1);
+    assert.equal(result.oracle.firstCorrect, 0);
+    assert.equal(result.reachableScoringGroups, 0);
+    assert.equal(result.threeLines.promoted, 0);
+    assert.throws(() => trainModel([sample], { dictionarySha256: 'a'.repeat(64), epochs: 1 }), /positive/i);
+  }
+});
+
 test('protection attributes override omitted and explicitly normal kinds in both modes', () => {
   for (const attribute of [
     'USER_DICTIONARY', 'NO_MODIFICATION', 'COMMAND_CANDIDATE',

@@ -1,0 +1,148 @@
+#Requires -Version 7.0
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string] $MozcCheckout,
+    [Parameter(Mandatory)][string] $ModelPath,
+    [string] $BaselineCheckout,
+    [switch] $BuildMsi
+)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+$repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+$checkout = (Resolve-Path -LiteralPath $MozcCheckout).Path
+$source = Join-Path $checkout 'src'
+$model = (Resolve-Path -LiteralPath $ModelPath).Path
+if ($BaselineCheckout) { $BaselineCheckout = (Resolve-Path -LiteralPath $BaselineCheckout).Path }
+
+function Invoke-CatjBazel([string] $Command, [string[]] $Targets) {
+    Push-Location -LiteralPath $source
+    try {
+        & bazelisk --nowindows_enable_symlinks $Command --config=release_build --platforms=//:windows-x86_64 @Targets
+        if ($LASTEXITCODE -ne 0) { throw "Bazel $Command failed with exit code $LASTEXITCODE." }
+    } finally { Pop-Location }
+}
+
+function Test-CatjModelDictionary([string] $BinaryDirectory) {
+    $dictionary = Join-Path $BinaryDirectory 'data_manager/oss/mozc.data'
+    $hash = (Get-FileHash -LiteralPath $dictionary -Algorithm SHA256).Hash.ToLowerInvariant()
+    $bytes = [IO.File]::ReadAllBytes((Join-Path $source 'catj/catj-model.bin'))
+    if ($bytes.Length -lt 80 -or [Text.Encoding]::ASCII.GetString($bytes, 0, 8) -cne 'CATJINT8' -or
+        [Text.Encoding]::ASCII.GetString($bytes, 16, 64) -cne $hash) {
+        throw "The staged model does not match the built dictionary (SHA-256 $hash)."
+    }
+}
+
+function Invoke-CatjNodeTests([string] $BinaryDirectory) {
+    $probe = Get-Item -LiteralPath (Join-Path $BinaryDirectory 'catj/context_model_probe.exe')
+    $previousProbe = $env:CATJ_NATIVE_MODEL_TEST
+    $previousCheckout = $env:CATJ_MOZC_CHECKOUT
+    Push-Location -LiteralPath $repository
+    try {
+        $env:CATJ_NATIVE_MODEL_TEST = $probe.FullName
+        if ($BaselineCheckout) { $env:CATJ_MOZC_CHECKOUT = $BaselineCheckout }
+        & node --test
+        if ($LASTEXITCODE -ne 0) { throw "Node tests failed with exit code $LASTEXITCODE." }
+    } finally {
+        $env:CATJ_NATIVE_MODEL_TEST = $previousProbe
+        $env:CATJ_MOZC_CHECKOUT = $previousCheckout
+        Pop-Location
+    }
+}
+
+function Invoke-CatjSmokeTests([string] $BinaryDirectory) {
+    $handler = Join-Path $BinaryDirectory 'session/session_handler_main.exe'
+    $fixtures = Get-ChildItem -LiteralPath (Join-Path $repository 'test/fixtures') -File -Filter 'mozc-*.tsv' | Sort-Object Name
+    if (!$fixtures) { throw 'No Mozc smoke fixtures found.' }
+    $temp = (Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName
+    $work = New-Item -ItemType Directory -Path (Join-Path $temp ('catj-smoke-' + [guid]::NewGuid().ToString('N')))
+    Push-Location -LiteralPath $work.FullName
+    try {
+        foreach ($fixture in $fixtures) {
+            $commands = [IO.File]::ReadAllText($fixture.FullName)
+            if ($commands -cnotmatch '(?m)^EXPECT_') {
+                throw "No expectations in $($fixture.Name)."
+            }
+            # The pinned handler also reports success for unreadable input. SHOW prints
+            # the cursor in parentheses, proving it reached the end of the fixture.
+            $inputFile = Join-Path $work.FullName $fixture.Name
+            [IO.File]::WriteAllText($inputFile, $commands.TrimEnd("`r", "`n") + "`nSHOW`n")
+            # The handler creates its own profile. Abseil reads UTF-8 paths from an ASCII-named flag file.
+            $profile = Join-Path $work.FullName $fixture.BaseName
+            [IO.File]::WriteAllLines((Join-Path $work.FullName 'session.flags'), @(
+                '--dictionary=oss', '--test', "--profile=$profile", "--input=$inputFile"
+            ))
+            $output = & $handler --flagfile=session.flags
+            if ($LASTEXITCODE -ne 0 -or !($output -match '\([0-9]+\)$')) {
+                throw "$($fixture.Name) failed with exit code $LASTEXITCODE or missing SHOW output.`n$($output -join "`n")"
+            }
+            Write-Output "Passed $($fixture.Name)"
+        }
+    } finally {
+        Pop-Location
+        if ($work.Parent.FullName -eq [IO.Path]::TrimEndingDirectorySeparator($temp) -and
+            $work.Name -match '^catj-smoke-[0-9a-f]{32}$') {
+            Remove-Item -LiteralPath $work.FullName -Recurse -Force
+        }
+    }
+}
+
+function Test-CatjMsi([string] $BinaryDirectory) {
+    $msi = Get-Item -LiteralPath (Join-Path $BinaryDirectory 'win32/installer/CatJapaneseInput64.msi')
+    $versionFile = Get-Content -LiteralPath (Join-Path $source 'version.bzl') -Raw
+    $parts = foreach ($field in 'MAJOR', 'MINOR', 'BUILD_OSS', 'REVISION') {
+        if ($versionFile -notmatch "(?m)^$field = (\d+)\s*$") { throw "Missing $field in version.bzl." }
+        $Matches[1]
+    }
+    $version = $parts -join '.'
+    $installer = $db = $summary = $null
+    try {
+        # Open the MSI database read-only. No installation or registration takes place.
+        $installer = New-Object -ComObject WindowsInstaller.Installer
+        $db = $installer.OpenDatabase($msi.FullName, 0)
+        $summary = $db.SummaryInformation(0)
+        if ($summary.Property(7) -notlike 'x64;*') { throw 'Expected an x64 package.' }
+        foreach ($property in 'ProductName', 'ProductVersion') {
+            $view = $db.OpenView("SELECT Value FROM Property WHERE Property='$property'")
+            $record = $null
+            try {
+                $view.Execute()
+                $record = $view.Fetch()
+                $value = $record.StringData(1)
+            } finally {
+                if ($record) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($record) }
+                $view.Close()
+                [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+            }
+            $expected = if ($property -eq 'ProductName') { 'CatJapaneseInput' } else { $version }
+            if ($value -cne $expected) { throw "Expected $property $expected, found $value." }
+        }
+    } catch {
+        throw "MSI verification failed for $($msi.FullName). $($_.Exception.Message)"
+    } finally {
+        foreach ($item in $summary, $db, $installer) {
+            if ($null -ne $item) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($item) }
+        }
+    }
+    $hash = (Get-FileHash -LiteralPath $msi.FullName -Algorithm SHA256).Hash
+    Write-Output "$hash  $($msi.FullName)"
+}
+
+# Re-apply to the same pinned tree to exercise the upgrade and idempotent paths.
+foreach ($pass in 1..2) {
+    & (Join-Path $PSScriptRoot 'stage-context-ime.ps1') -MozcCheckout $checkout -ModelPath $model
+}
+Invoke-CatjBazel build @('//catj:context_model_probe', '//session:session_handler_main', '//data_manager/oss:mozc.data')
+$bin = Invoke-CatjBazel info 'bazel-bin' | Select-Object -Last 1
+Test-CatjModelDictionary $bin
+Invoke-CatjBazel test @(
+    '//catj:context_test', '//catj:correction_history_test', '//catj:commit_tracker_test',
+    '//win32/catj:field_context_test', '//win32/catj:input_history_test', '//win32/tip:tip_surrounding_text_test',
+    '//engine:catj_reranker_test', '//engine:engine_converter_test', '//session:session_test'
+)
+Invoke-CatjNodeTests $bin
+Invoke-CatjSmokeTests $bin
+if ($BuildMsi) {
+    Invoke-CatjBazel build '//:package'
+    Test-CatjMsi $bin
+}

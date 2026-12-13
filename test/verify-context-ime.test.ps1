@@ -1,0 +1,140 @@
+#Requires -Version 7.0
+$ErrorActionPreference = 'Stop'
+$repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$verify = Get-Item -LiteralPath (Join-Path $repository 'tools/mozc/verify-context-ime.ps1')
+$temp = (Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName
+$sandbox = New-Item -ItemType Directory -Path (Join-Path $temp ('catj-verify-test-' + [guid]::NewGuid().ToString('N')))
+$originalLocation = (Get-Location).Path
+$originalPath = $env:PATH
+$originalProbe = $env:CATJ_NATIVE_MODEL_TEST
+$originalCheckout = $env:CATJ_MOZC_CHECKOUT
+
+function Assert-VerificationFailure([string] $pattern) {
+    try { & $scriptPath @options -BuildMsi | Out-Null }
+    catch {
+        if ($_.Exception.Message -notmatch $pattern) { throw }
+        return
+    }
+    throw "Expected verification failure matching $pattern"
+}
+
+try {
+    $root = $sandbox.FullName
+    foreach ($dir in 'tools/mozc', 'test/fixtures', '入力 作業/src/catj', 'baseline',
+                     'out/catj', 'out/session', 'out/data_manager/oss', 'out/win32/installer') {
+        [void] [IO.Directory]::CreateDirectory((Join-Path $root $dir))
+    }
+    $scriptPath = Join-Path $root 'tools/mozc/verify-context-ime.ps1'
+    Copy-Item -LiteralPath $verify.FullName -Destination $scriptPath
+    [IO.File]::WriteAllText((Join-Path $root 'tools/mozc/stage-context-ime.ps1'), @'
+param([string] $MozcCheckout, [string] $ModelPath)
+Copy-Item -LiteralPath $ModelPath -Destination (Join-Path $MozcCheckout 'src/catj/catj-model.bin') -Force
+Add-Content -LiteralPath (Join-Path $MozcCheckout 'staged') -Value $ModelPath
+'@)
+    $checkout = Join-Path $root '入力 作業'
+    $dictionary = Join-Path $root 'out/data_manager/oss/mozc.data'
+    [IO.File]::WriteAllText($dictionary, 'test dictionary')
+    $hash = (Get-FileHash -LiteralPath $dictionary).Hash.ToLowerInvariant()
+    $model = Join-Path $root 'model.bin'
+    [IO.File]::WriteAllBytes($model, [Text.Encoding]::ASCII.GetBytes("CATJINT8`u{2}`0`0`0`0`0`u{11}`0$hash".PadRight(1082224, [char]0)))
+    $options = @{ MozcCheckout = $checkout; ModelPath = $model; BaselineCheckout = (Join-Path $root 'baseline') }
+    foreach ($fixture in 'mozc-context-smoke.tsv', 'mozc-retyped-correction.tsv') {
+        [IO.File]::WriteAllText((Join-Path $root "test/fixtures/$fixture"), "EXPECT_CONSUMED`ttrue`n")
+    }
+
+    # Real child processes exercise argument quoting, exit codes and inherited environment.
+    $source = Join-Path $root 'tool.cs'
+    [IO.File]::WriteAllText($source, @'
+using System;
+using System.IO;
+class Tool {
+    static int Main(string[] args) {
+        string exe = Environment.GetCommandLineArgs()[0];
+        string name = Path.GetFileNameWithoutExtension(exe);
+        string root = Path.GetDirectoryName(exe);
+        if (name == "session_handler_main") {
+            root = Path.GetFullPath(Path.Combine(root, "../.."));
+            args = File.ReadAllLines(args[0].Substring("--flagfile=".Length));
+            string input = Array.Find(args, a => a.StartsWith("--input=")).Substring(8);
+            string profile = Array.Find(args, a => a.StartsWith("--profile=")).Substring(10);
+            if (!File.Exists(input) || !File.ReadAllText(input).Contains("EXPECT_CONSUMED\ttrue") ||
+                Directory.Exists(profile) || !Path.IsPathRooted(profile) ||
+                !Array.Exists(args, a => a == "--dictionary=oss") || !Array.Exists(args, a => a == "--test")) return 8;
+            Directory.CreateDirectory(profile);
+            File.AppendAllText(Path.Combine(root, "profiles"), profile + "\n");
+            if (!File.Exists(Path.Combine(root, "unread")) && Array.Exists(File.ReadAllLines(input), line => line == "SHOW"))
+                Console.WriteLine("(0)");
+            Console.WriteLine("[ PASSED ] " + input);
+        }
+        if (name == "bazelisk" && Array.IndexOf(args, "info") >= 0) Console.WriteLine(Path.Combine(root, "out"));
+        if (name == "node" && (Environment.CurrentDirectory != root ||
+            Environment.GetEnvironmentVariable("CATJ_NATIVE_MODEL_TEST") != Path.Combine(root, @"out\catj\context_model_probe.exe") ||
+            Environment.GetEnvironmentVariable("CATJ_MOZC_CHECKOUT") != Path.Combine(root, "baseline"))) return 9;
+        File.AppendAllText(Path.Combine(root, "log"), name + " " + String.Join(" ", args) + "\n");
+        return File.Exists(Path.Combine(root, name + ".fail")) ? 7 : 0;
+    }
+}
+'@)
+    $tool = Join-Path $root 'bazelisk.exe'
+    & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe "/out:$tool" $source
+    if ($LASTEXITCODE -ne 0) { throw 'Fixture tool compilation failed.' }
+    foreach ($name in 'node.exe', 'out/session/session_handler_main.exe', 'out/catj/context_model_probe.exe') {
+        Copy-Item -LiteralPath $tool -Destination (Join-Path $root $name)
+    }
+    $env:PATH = "$root;$originalPath"
+    $env:CATJ_NATIVE_MODEL_TEST = 'original probe'
+    $env:CATJ_MOZC_CHECKOUT = 'original checkout'
+    & $scriptPath @options | Out-Null
+    $log = Get-Content -LiteralPath (Join-Path $root 'log') -Raw
+    foreach ($expected in '//catj:commit_tracker_test', '//catj:correction_history_test', '//win32/catj:input_history_test',
+                          '//session:session_test', '//engine:engine_converter_test', '//catj:context_model_probe',
+                          'node --test', 'mozc-context-smoke.tsv', 'mozc-retyped-correction.tsv') {
+        if (!$log.Contains($expected)) { throw "Missing invocation for $expected" }
+    }
+    if ($log.Contains('//:package')) { throw 'Packaging must be opt-in.' }
+    if (@(Get-Content -LiteralPath (Join-Path $checkout 'staged')).Count -ne 2) { throw 'Expected two staging passes.' }
+    $profiles = @(Get-Content -LiteralPath (Join-Path $root 'profiles') | Sort-Object -Unique)
+    if ($profiles.Count -ne 2 -or (Test-Path -LiteralPath $profiles -PathType Container) -contains $true) {
+        throw 'Smoke profiles must be isolated and cleaned up.'
+    }
+    foreach ($name in 'bazelisk', 'node', 'session_handler_main') {
+        $marker = New-Item -ItemType File -Path (Join-Path $root "$name.fail")
+        Assert-VerificationFailure '7'
+        Remove-Item -LiteralPath $marker.FullName
+        if ((Get-Location).Path -ne $originalLocation -or $env:CATJ_NATIVE_MODEL_TEST -ne 'original probe' -or
+            $env:CATJ_MOZC_CHECKOUT -ne 'original checkout') { throw "Leaked state after $name" }
+    }
+    # Mozc also returns zero and prints "[ PASSED ]" when the input file cannot be opened.
+    $unread = New-Item -ItemType File -Path (Join-Path $root 'unread')
+    Assert-VerificationFailure 'mozc-context-smoke.tsv'
+    Remove-Item -LiteralPath $unread.FullName
+    $msi = Join-Path $root 'out/win32/installer/CatJapaneseInput64.msi'
+    $sample = Get-ChildItem -LiteralPath (Join-Path $repository 'dist') -Recurse -Filter '*-Windows-x64-unsigned.msi' |
+        Sort-Object FullName | Select-Object -Last 1
+    $version = [version] $sample.BaseName.Split('-')[1]
+    $versionFile = Join-Path $checkout 'src/version.bzl'
+    [IO.File]::WriteAllLines($versionFile, @(
+        "MAJOR = $($version.Major)", "MINOR = $($version.Minor)", "BUILD_OSS = $($version.Build)", "REVISION = $($version.Revision)"
+    ))
+    [IO.File]::WriteAllText($msi, 'invalid')
+    Assert-VerificationFailure 'MSI'
+    Copy-Item -LiteralPath $sample.FullName -Destination $msi -Force
+    $result = & $scriptPath @options -BuildMsi | Out-String
+    if (!$result.Contains((Get-FileHash -LiteralPath $msi).Hash) -or
+        !(Select-String -LiteralPath (Join-Path $root 'log') -SimpleMatch '//:package' -Quiet)) {
+        throw 'MSI build or digest missing.'
+    }
+    (Get-Content -LiteralPath $versionFile) -replace '^BUILD_OSS = .*', 'BUILD_OSS = 0' | Set-Content -LiteralPath $versionFile
+    Assert-VerificationFailure 'MSI'
+    [IO.File]::WriteAllText($dictionary, 'different dictionary')
+    Assert-VerificationFailure 'dictionary'
+    Write-Output 'Windows verification script tests passed.'
+} finally {
+    $env:PATH = $originalPath
+    $env:CATJ_NATIVE_MODEL_TEST = $originalProbe
+    $env:CATJ_MOZC_CHECKOUT = $originalCheckout
+    if ($sandbox.Parent.FullName -eq [IO.Path]::TrimEndingDirectorySeparator($temp) -and
+        $sandbox.Name -match '^catj-verify-test-[0-9a-f]{32}$') {
+        Remove-Item -LiteralPath $sandbox.FullName -Recurse -Force
+    }
+}

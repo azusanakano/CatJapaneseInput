@@ -16,6 +16,7 @@ async function main() {
   });
   if (values.help) {
     console.log('Usage: node tools/train.mjs <training.jsonl> <model.json> [--epochs <n>] [--seed <n>]');
+    console.log('Rows with inputHistory use product context selection. Other rows use the supplied caret context.');
     return;
   }
   if (positionals.length !== 2) throw new Error('provide input and new output paths (see --help)');

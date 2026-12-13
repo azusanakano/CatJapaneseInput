@@ -1,0 +1,234 @@
+diff --git a/src/client/client.cc b/src/client/client.cc
+index e794a7e..8e6cd00 100644
+--- a/src/client/client.cc
++++ b/src/client/client.cc
+@@ -248,9 +248,7 @@ void Client::DumpHistorySnapshot(const absl::string_view filename,
+
+   output << "---- Start history snapshot for " << label << std::endl;
+   output << "Version " << Version::GetMozcVersion() << std::endl;
+-  for (size_t i = 0; i < history_inputs_.size(); ++i) {
+-    output << absl::StrCat(history_inputs_[i]);
+-  }
++  output << "History entries: " << history_inputs_.size() << std::endl;
+   output << "---- End history snapshot for " << label << std::endl;
+ }
+
+@@ -265,7 +263,8 @@ void Client::PlaybackHistory() {
+   for (size_t i = 0; i < history_inputs_.size(); ++i) {
+     history_inputs_[i].set_id(id_);
+     if (!Call(history_inputs_[i], &output)) {
+-      LOG(ERROR) << "playback history failed: " << history_inputs_[i];
++      LOG(ERROR) << "Playback failed for command type: "
++                 << history_inputs_[i].type();
+       break;
+     }
+   }
+@@ -390,8 +389,30 @@ bool Client::EnsureCallCommand(commands::Input* input,
+
+   InitInput(input);
+   output->set_id(0);
+-
+-  if (!CallAndCheckVersion(*input, output)) {  // server is not running
++  if (input->has_command() &&
++      input->command().type() ==
++          commands::SessionCommand::CATJ_RECORD_CONFIRMED_TEXT) {
++    // Delivery can fail after the server accepted the append. Do not retry.
++    return CallAndCheckVersion(*input, output) && output->id() == input->id() &&
++           output->consumed();
++  }
++
++  const bool delivered = CallAndCheckVersion(*input, output);
++  // Keep one-shot context data and previews out of history and replay.
++  if (input->has_context()) {
++    commands::Context* context = input->mutable_context();
++    context->clear_catj_preceding_utf16le();
++    context->clear_catj_left_clipped();
++    context->clear_catj_preview_requested();
++    context->clear_catj_caret_context();
++    context->clear_catj_capture_anchor();
++    context->clear_catj_confirmed_text();
++    context->clear_catj_history_starts_new_run();
++    context->clear_catj_correction_commit_id();
++    context->clear_catj_replaced_commit_id();
++    context->clear_catj_replaced_offset_utf16();
++  }
++  if (!delivered) {  // server is not running
+     LOG(ERROR) << "Call command failed";
+   } else if (output->id() != input->id()) {  // invalid ID
+     LOG(ERROR) << "Session id is void. re-issue session id";
+@@ -541,7 +562,12 @@ bool Client::SetConfig(const config::Config& config) {
+ }
+
+ bool Client::ClearUserHistory() {
+-  return CallCommand(commands::Input::CLEAR_USER_HISTORY);
++  commands::Input input;
++  InitInput(&input);
++  input.set_type(commands::Input::CLEAR_USER_HISTORY);
++  commands::Output output;
++  return Call(input, &output) &&
++         output.error_code() == commands::Output::SESSION_SUCCESS;
+ }
+
+ bool Client::ClearUserPrediction() {
+@@ -631,7 +657,7 @@ bool Client::CallAndCheckVersion(const commands::Input& input,
+ }
+
+ bool Client::Call(const commands::Input& input, commands::Output* output) {
+-  MOZC_VLOG(2) << "commands::Input: " << std::endl << input;
++  MOZC_VLOG(2) << "Calling command type: " << input.type();
+
+   // don't repeat Call() if the status is either
+   // SERVER_FATAL, SERVER_TIMEOUT, or SERVER_BROKEN_MESSAGE
+@@ -692,7 +718,7 @@ bool Client::Call(const commands::Input& input, commands::Output* output) {
+   }
+
+   if (!client->Call(request, &response_, timeout_)) {
+-    LOG(ERROR) << "Call failure" << input.DebugString();
++    LOG(ERROR) << "IPC call failed for command type: " << input.type();
+     if (client->GetLastIPCError() == IPC_TIMEOUT_ERROR) {
+       server_status_ = SERVER_TIMEOUT;
+     } else {
+@@ -703,8 +729,7 @@ bool Client::Call(const commands::Input& input, commands::Output* output) {
+   }
+
+   if (!output->ParseFromString(response_)) {
+-    LOG(ERROR) << "Parse failure of the result of the request:"
+-               << input.DebugString();
++    LOG(ERROR) << "IPC response parse failed for command type: " << input.type();
+     server_status_ = SERVER_BROKEN_MESSAGE;
+     return false;
+   }
+@@ -715,7 +740,7 @@ bool Client::Call(const commands::Input& input, commands::Output* output) {
+          server_status_ == SERVER_UNKNOWN /* during StartServer() */)
+       << " " << server_status_;
+
+-  MOZC_VLOG(2) << "commands::Output: " << std::endl << *output;
++  MOZC_VLOG(2) << "Received result for command type: " << input.type();
+
+   return true;
+ }
+diff --git a/src/protocol/commands.proto b/src/protocol/commands.proto
+index 8f1c972..ef98ca6 100644
+--- a/src/protocol/commands.proto
++++ b/src/protocol/commands.proto
+@@ -452,6 +452,9 @@ message SessionCommand {
+     // Note: This command resets the internal states (history segments) of the
+     // converter.
+     REQUEST_NWP = 27;
++
++    // Windows TSF acknowledges a successful write into a verified normal field.
++    CATJ_RECORD_CONFIRMED_TEXT = 28;
+   }
+   required CommandType type = 1;
+
+@@ -491,6 +494,35 @@ message SessionCommand {
+   repeated CompositionEvent composition_events = 11;
+ }
+
++// One attempt at reading app-provided text around a Windows input caret.
++// Raw UTF-16LE is bounded and is never included in history or replay.
++message CatjCaretContext {
++  message VisibleText {
++    optional bytes utf16le = 1;
++    optional bool left_clipped = 2;
++    optional bool right_clipped = 3;
++  }
++  optional uint32 version = 1;
++  optional bytes following_utf16le = 2;
++  optional bool right_clipped = 3;
++  optional VisibleText nearby_first = 4;
++  optional VisibleText nearby_second = 5;
++  // Confirmed Mozc results ending at this preedit. Used only if neither
++  // TSF nor UI Automation acquired the left side, including an empty side.
++  optional bytes committed_utf16le = 6;
++  optional bool committed_left_clipped = 7;
++}
++
++// The TIP sends only identity and geometry to the asynchronous UIA worker.
++message CatjCaptureAnchor {
++  optional uint64 focus_window = 1;
++  optional uint32 process_id = 2;
++  optional uint32 thread_id = 3;
++  optional uint64 document_generation = 4;
++  optional sint32 caret_x = 5;
++  optional sint32 caret_y = 6;
++}
++
+ message Context {
+   // Former part of surrounding text.
+   optional string preceding_text = 1;
+@@ -536,6 +568,28 @@ message Context {
+   // should update the revision whenever the input focus is changed.
+   optional int32 revision = 5 [default = 0];
+
++  // A per-keystroke, bounded left-context snapshot for CatJapaneseInput.
++  // Used only for verified ordinary input fields. Do not persist or replay it.
++  optional bytes catj_preceding_utf16le = 6;
++  optional bool catj_left_clipped = 7;
++
++  // A live TSF conversion key can display a preview, including when the
++  // client could not attach a snapshot. Never replay this request.
++  optional bool catj_preview_requested = 8;
++
++  optional CatjCaretContext catj_caret_context = 9;
++  optional CatjCaptureAnchor catj_capture_anchor = 10;
++
++  // One-shot acknowledgement only. Never use these for replay or Mozc learning.
++  optional string catj_confirmed_text = 11;
++  optional bool catj_history_starts_new_run = 12;
++  // Returned only with the acknowledgement of the corresponding host edit.
++  optional uint64 catj_correction_commit_id = 13;
++  // On a confirmed edit only: the previous confirmed result whose suffix
++  // was deleted at this caret, and the UTF-16 offset where that suffix began.
++  optional uint64 catj_replaced_commit_id = 14;
++  optional uint32 catj_replaced_offset_utf16 = 15 [default = 0];
++
+   // Repeated fields to be used for experimental features.
+   repeated string experimental_features = 100;
+ }
+@@ -1352,7 +1406,7 @@ message DeletionRange {
+   optional int32 length = 2;
+ }
+
+-// Next ID: 27
++// Next ID: 31
+ message Output {
+   optional uint64 id = 1 [jstype = JS_STRING];
+
+@@ -1448,6 +1502,14 @@ message Output {
+     optional string data_version = 2;
+   }
+   optional VersionInfo server_version = 26;
++
++  // One-shot preview for the Windows TSF client. Do not log or persist it.
++  optional string catj_conversion_context = 27;
++  // Allows the TIP to retain this result after a successful public-field edit.
++  optional bool catj_allow_context_commit = 28;
++  // Authorizes reusing confirmed adjacent text on a subsequent Windows key.
++  optional bool catj_allow_prediction_context = 29;
++  optional uint64 catj_correction_commit_id = 30;
+ }
+
+ message Command {
+diff --git a/src/protocol/config.proto b/src/protocol/config.proto
+index 7d73537..d96eef2 100644
+--- a/src/protocol/config.proto
++++ b/src/protocol/config.proto
+@@ -360,6 +360,17 @@ message Config {
+   // Use mode indicator feature.
+   optional bool use_mode_indicator = 120 [default = true];
+
++  // Display the context used by CatJapaneseInput for conversion scoring.
++  optional bool catj_show_conversion_context = 121 [default = false];
++
++  enum CatjContextScope {
++    CATJ_CONTEXT_OFF = 0;
++    CATJ_CONTEXT_FIELD = 1;
++    CATJ_CONTEXT_VISIBLE = 2;
++  }
++  optional CatjContextScope catj_context_scope = 122
++      [default = CATJ_CONTEXT_FIELD];
++
+   //////////////////////////////////////////////////////////////
+   //
+   // Cloud (300-319)

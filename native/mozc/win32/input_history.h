@@ -52,7 +52,6 @@ class CatjInputHistory {
   uint64_t revision_ = 0;
   uint64_t clear_revision_ = 0;
   uint64_t completed_clear_revision_ = 0;
-  uint64_t attempted_revision_ = 0;
   bool clear_succeeded_ = false;
   bool first_append_starts_new_run_ = false;
   bool history_truncated_ = false;

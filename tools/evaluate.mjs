@@ -13,13 +13,15 @@ async function main() {
       help: { type: 'boolean' },
       'operation-limit': { type: 'string' },
       model: { type: 'string' },
+      product: { type: 'boolean' },
       ...Object.fromEntries(marginOptions.map(option => [option, { type: 'string' }])),
     },
     allowPositionals: true,
   });
   if (values.help) {
-    console.log('Usage: node tools/evaluate.mjs <samples.jsonl> [--operation-limit 40] [--model <model.json>]');
-    console.log('Model margins default to 0. Options:');
+    console.log('Usage: node tools/evaluate.mjs <samples.jsonl> [--operation-limit 40] [--model <model.json>] [--product]');
+    console.log('--product adds fixed 0.15 margins and history-only predictions using each row’s inputHistory.');
+    console.log('Diagnostic model margins default to 0. Options:');
     console.log(marginOptions.map(option => `  --${option} <score>`).join('\n'));
     return;
   }
@@ -40,7 +42,7 @@ async function main() {
   try {
     result = evaluateCases(cases(), {
       operationLimit: values['operation-limit'] === undefined ? undefined : Number(values['operation-limit']),
-      model,
+      model, product: values.product,
     });
   } catch (error) {
     const prefix = currentLine === undefined ? '' : `line ${currentLine}: `;
@@ -69,7 +71,7 @@ async function readModel(path, values, firstSample) {
     thresholds[mode] = { minLead, minGain };
   }
   const score = loadModel(data, { dictionarySha256 });
-  return { dictionarySha256, thresholds, contextLineCount: data.version === 1 ? 3 : 7, score };
+  return { dictionarySha256, thresholds, score };
 }
 
 async function readModelBytes(path) {

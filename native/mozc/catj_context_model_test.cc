@@ -88,7 +88,8 @@ int Run(const std::filesystem::path& path) {
         "model fixture size mismatch");
   std::string bytes(size, '\0');
   input.read(bytes.data(), bytes.size());
-  Check(input.gcount() == bytes.size() && input.peek() == EOF,
+  Check(input.gcount() == static_cast<std::streamsize>(bytes.size()) &&
+            input.peek() == EOF,
         "model fixture size mismatch");
   const std::string hash(64, 'a');
   auto model = ContextModel::Load(bytes, hash);
@@ -140,6 +141,19 @@ int Run(const std::filesystem::path& path) {
       features.candidate_index = 0;
       features.candidate_cost = 1200;
       const double baseline = model->Score(mode, features, lines);
+      // Cross-check both model formats against the JS product evaluator,
+      // including a matching surface outside the three most recent lines.
+      const std::string history = std::string(live.caret_lines()[0].text) +
+                                  "\r\n先週\u2028今日\n作業は明日進めます。\n";
+      const auto prepared = model->PrepareInputHistory(history);
+      Check(prepared.has_value(), "valid product history was discarded");
+      const auto history_score = [&]() {
+        const double bonus = history.find(features.candidate_value) !=
+                                     std::string::npos
+                                 ? 0.25 : 0.0;
+        return model->ScoreInputHistory(mode, features, *prepared) + bonus;
+      };
+      const double history_baseline = history_score();
       Check(baseline == model->Score(mode, features, live.caret_lines()),
             "confirmed history changed the score of the same live text");
       features.candidate_reading = "かいとう";
@@ -152,6 +166,7 @@ int Run(const std::filesystem::path& path) {
       Check(std::isfinite(baseline) && std::isfinite(alternate),
             "valid pair yielded a nonfinite score");
       std::cout << baseline << '\n' << alternate << '\n';
+      std::cout << history_baseline << '\n' << history_score() << '\n';
     }
   }
   return EXIT_SUCCESS;

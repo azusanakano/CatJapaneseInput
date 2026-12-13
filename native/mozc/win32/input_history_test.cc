@@ -281,6 +281,70 @@ TEST_F(CatjInputHistoryTest, ClearPreventsRestoreWhenTheFileIsLocked) {
   ExpectRestored(history, "消去後の入力");
 }
 
+// Deny replacement while allowing the initial read. Wait for the worker to
+// create and discard its temporary file before releasing the lock.
+void FailFirstSave(const std::filesystem::path& path,
+                   CatjInputHistory& history) {
+  ASSERT_NO_FATAL_FAILURE(ExpectRestored(history, "以前"));
+  const wil::unique_hfile lock(CreateFileW(path.c_str(), GENERIC_READ,
+                                           FILE_SHARE_READ, nullptr,
+                                           OPEN_EXISTING, 0, nullptr));
+  ASSERT_TRUE(lock);
+  const wil::unique_hfind_change changed(FindFirstChangeNotificationW(
+      path.parent_path().c_str(), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME));
+  ASSERT_TRUE(changed);
+  ASSERT_TRUE(history.Append("新しい入力", true));
+  ASSERT_EQ(WaitForSingleObject(changed.get(), 5000), WAIT_OBJECT_0);
+  auto temporary = path;
+  temporary += L".tmp";
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (std::filesystem::exists(temporary) &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(10ms);
+  }
+  ASSERT_FALSE(std::filesystem::exists(temporary));
+}
+
+TEST_F(CatjInputHistoryTest, RetriesFailedSaveWithoutFurtherInput) {
+  WriteStoredHistory(path_, "以前");
+  // Ensure the next write is observable even on a coarse file system clock.
+  std::filesystem::last_write_time(
+      path_, std::filesystem::file_time_type::clock::now() - 1h);
+  const auto old_time = std::filesystem::last_write_time(path_);
+  {
+    CatjInputHistory history(path_);
+    ASSERT_NO_FATAL_FAILURE(FailFirstSave(path_, history));
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (std::filesystem::last_write_time(path_) == old_time &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(10ms);
+    }
+    ASSERT_NE(std::filesystem::last_write_time(path_), old_time);
+  }
+  CatjInputHistory restored(path_);
+  ExpectRestored(restored, "以前\n新しい入力");
+}
+
+TEST_F(CatjInputHistoryTest, FlushesFailedSaveOnShutdown) {
+  WriteStoredHistory(path_, "以前");
+  {
+    CatjInputHistory history(path_);
+    ASSERT_NO_FATAL_FAILURE(FailFirstSave(path_, history));
+  }
+  CatjInputHistory restored(path_);
+  ExpectRestored(restored, "以前\n新しい入力");
+}
+
+TEST_F(CatjInputHistoryTest, ClearCancelsFailedSave) {
+  WriteStoredHistory(path_, "以前");
+  {
+    CatjInputHistory history(path_);
+    ASSERT_NO_FATAL_FAILURE(FailFirstSave(path_, history));
+    ASSERT_TRUE(history.Clear());
+  }
+  EXPECT_FALSE(std::filesystem::exists(path_));
+}
+
 TEST_F(CatjInputHistoryTest, RemovesTheTemporaryFileLeftByAnInterruptedWrite) {
   std::filesystem::path temporary = path_;
   temporary += L".tmp";

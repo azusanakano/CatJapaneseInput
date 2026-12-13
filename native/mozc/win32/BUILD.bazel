@@ -22,8 +22,8 @@ mozc_cc_library(
 
 mozc_cc_library(
     name = "input_history",
-    srcs = ["input_history.cc"],
-    hdrs = ["input_history.h"],
+    srcs = ["history_storage.cc", "input_history.cc"],
+    hdrs = ["history_storage.h", "input_history.h"],
     linkopts = ["cabinet.lib", "crypt32.lib"],
     target_compatible_with = ["@platforms//os:windows"],
     visibility = ["//session:__pkg__"],

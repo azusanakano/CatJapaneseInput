@@ -52,6 +52,20 @@ mozc_cc_test(
     deps = [":correction_history"],
 )
 
+mozc_cc_library(
+    name = "commit_tracker",
+    srcs = ["catj_commit_tracker.cc"],
+    hdrs = ["catj_commit_tracker.h"],
+    visibility = ["//session:__pkg__"],
+    deps = [":correction_history"],
+)
+
+mozc_cc_test(
+    name = "commit_tracker_test",
+    srcs = ["catj_commit_tracker_test.cc"],
+    deps = [":commit_tracker"],
+)
+
 mozc_cc_binary(
     name = "context_model_probe",
     srcs = ["catj_context_model_test.cc"],

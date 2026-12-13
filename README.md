@@ -4,16 +4,16 @@ CatJapaneseInput は、Windows 11 向けの日本語入力ソフトです。前�
 
 ## ダウンロード
 
-**[Windows 11（x64）版をダウンロードする](https://github.com/azusanakano/CatJapaneseInput/raw/refs/heads/main/dist/CatJapaneseInput-3.35.6381.100/CatJapaneseInput-3.35.6381.100-Windows-x64-unsigned.msi)**
+**[Windows 11（x64）版をダウンロードする](https://github.com/azusanakano/CatJapaneseInput/raw/refs/heads/main/dist/CatJapaneseInput-3.35.6382.100/CatJapaneseInput-3.35.6382.100-Windows-x64-unsigned.msi)**
 
-バージョンは **3.35.6381.100** です。拡張子が `.msi` のインストール用ファイルがダウンロードされます。ダウンロードが始まらない場合は、ファイルページを開き、右上のダウンロードアイコンを押してください。 [GitHub のファイルページ](https://github.com/azusanakano/CatJapaneseInput/blob/main/dist/CatJapaneseInput-3.35.6381.100/CatJapaneseInput-3.35.6381.100-Windows-x64-unsigned.msi)
+バージョンは **3.35.6382.100** です。拡張子が `.msi` のインストール用ファイルがダウンロードされます。ダウンロードが始まらない場合は、ファイルページを開き、右上のダウンロードアイコンを押してください。 [GitHub のファイルページ](https://github.com/azusanakano/CatJapaneseInput/blob/main/dist/CatJapaneseInput-3.35.6382.100/CatJapaneseInput-3.35.6382.100-Windows-x64-unsigned.msi)
 
 お使いの PC が対象か確認するには、スタートメニューから［設定］→［システム］→［バージョン情報］を開きます。［Windows の仕様］に「Windows 11」、［システムの種類］に「x64 ベース プロセッサ」と表示されていれば対象です。 [Microsoft の確認手順](https://support.microsoft.com/ja-jp/windows/experience/find-information-about-your-windows-device)
 
 ## インストールする
 
 1. エクスプローラーを開き、左側の［ダウンロード］をクリックします。
-2. ダウンロードした `CatJapaneseInput-3.35.6381.100-Windows-x64-unsigned.msi` をダブルクリックします。
+2. ダウンロードした `CatJapaneseInput-3.35.6382.100-Windows-x64-unsigned.msi` をダブルクリックします。
 3. インストーラーの画面の案内に沿って進め、完了したら閉じます。
 
 インストールには管理者権限が必要です。このファイルは未署名のため、Windows に「発行元を確認できません」などと表示される場合があります。
@@ -136,6 +136,8 @@ Windows 11 で、未確定の文字を Space または専用の「変換」キ�
 
 入力履歴には、直近の確定入力を UTF-8 で最大 32 KiB（32,768 バイト）保持します。改行もバイト数に含め、上限を超えた分は古い側から文字単位で取り除きます。保持した履歴全体をモデルの採点と候補表記の照合に使います。履歴は XPRESS で圧縮し、Windows ユーザー単位の DPAPI で暗号化して `%USERPROFILE%\AppData\LocalLow\CatJapaneseInput\catj-input-history.bin` に保存します。保護された入力欄、シークレットモード、文脈無効時は履歴の追加と参照を停止します。既存の学習履歴を削除する操作で、この履歴も削除できます。
 
+確定通知が前後した場合は、最大8件の確定結果を照合し、入力順に保存します。次の確定またはセッション終了までに先行通知が届かなかった場合は、未確認の文字列を飛ばし、確認できた文字列から履歴を区切ります。ファイルの保存に失敗すると、追加入力がなくても最長30秒の間隔で再試行します。終了時の最後の保存にも失敗した場合は、未保存分が失われます。
+
 かな漢字変換で先頭から別の候補を選び直して確定すると、訂正の読み、選び直す前後の表記、同じ変換中の前後の読みを最大256件まで端末に記憶します。たとえば「品位を維持でも保つ」の「維持でも」を「意地でも」に選び直すと、次に同じ読みと周囲の条件で両方が候補にある場合に「意地でも」を優先します。訂正の履歴は確定入力の履歴と同じファイルに暗号化して保存します。履歴を使うだけの設定では保存済みの訂正を参照し、学習履歴の削除で訂正も消去します。[nagamochi-v1 の履歴検索と干渉対策](https://zenn.dev/azookey/articles/1f566c7167b6e4)
 
 3.35.6381.100 からは、確定後の打ち直しも訂正として覚えます。たとえば「維持」を確定した後、同じ入力欄でその文字を消し、同じ位置に「いじ」と打って「意地」を確定すると、「維持」から「意地」への訂正を記録します。直前に確定した文の末尾だけを消した場合や、範囲を選択して上書きした場合も照合します。入力欄から編集位置を確認でき、元と打ち直し後の読み・文節の区切りが対応し、1文節だけ表記が変わったときに学習します。[打ち直しによる訂正の再現テスト](test/fixtures/mozc-retyped-correction.tsv)
@@ -161,12 +163,15 @@ node tools/mozc/export-model.mjs smoke-model.json catj-model.bin
 .\tools\mozc\stage-context-ime.ps1 -MozcCheckout $mozcCheckout -ModelPath catj-model.bin
 ```
 
-上記の Windows ビルド手順で依存関係と Qt を準備し、Mozc の `src` でパッケージと試験をビルドします。
+上記の Windows ビルド手順で依存関係と Qt を準備し、このリポジトリのルートで次のコマンドを実行します。PowerShell 7 と Bazelisk を使います。
 
 ```powershell
-bazelisk --nowindows_enable_symlinks build --config=release_build --platforms=//:windows-x86_64 //:package //catj:context_model_probe
-bazelisk --nowindows_enable_symlinks test --config=release_build --platforms=//:windows-x86_64 //catj:context_test //win32/catj:field_context_test //engine:catj_reranker_test //win32/tip:tip_surrounding_text_test
+pwsh -NoProfile -File .\tools\mozc\verify-context-ime.ps1 -MozcCheckout $mozcCheckout -ModelPath .\catj-model.bin -BaselineCheckout $baselineCheckout -BuildMsi
 ```
+
+検証スクリプトはパッケージ用チェックアウトに変更を2回適用し、辞書とモデルの SHA-256 の対応、C++ と Node.js のテスト、`test/fixtures/mozc-*.tsv` の変換結果を確認します。各 TSV には別々の一時プロファイルを使います。`-BaselineCheckout` は未改修の変換器を使う採取テスト用です。`-BuildMsi` を付けると最後に MSI を作成し、製品名、バージョン、x64 の指定を確認して SHA-256 を表示します。インストールは行いません。
+
+Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の C++ ファイルは `native/mozc` に置いています。固定コミットの原本と、従来の 6381 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、6381 からの更新を試します。
 
 メモ帳で「川を渡るため、橋を探した。」または「夕食のため、箸を探した。」を1行目に置き、2行目で `h a s h i` → Space を押して先頭候補を比べます。ブラウザーでは、検証用ページを Edge または Chrome で開き、空の返信欄で同じ操作を試せます。URL の末尾に `?target=bridge` を付けると、欄の直上の発言が橋の話に切り替わります。同梱モデルは合成例で訓練した動作確認用です。[ブラウザーの検証用ページ](test/fixtures/caret-context-browser.html)
 
@@ -182,6 +187,16 @@ bazelisk --nowindows_enable_symlinks test --config=release_build --platforms=//:
 
 ## 候補を評価する
 
+Windows 版と同じ文脈の選び方と昇格条件を使うには、次のように `--product` を指定します。結果は `conversion.product` と `prediction.product` に追加されます。
+
+```powershell
+node tools/evaluate.mjs evaluation-capture.jsonl --product --model model.json
+```
+
+各行の `inputHistory` にその時点で確定済みの文字列を指定します。直近の UTF-8 最大32 KiB を使い、予測では履歴が空または未指定なら元の候補順を保ちます。変換では入力欄や入力中の他文節を優先し、周辺の文脈がないときに履歴を使います。首位と次点の差、元の先頭候補からの改善幅がともに 0.15 を超えた場合に昇格します。履歴を使う場合、履歴中に出現した候補には 0.25 を加点します。モデルを省略した場合と対象モードが未学習の場合には、履歴との一致だけで採点します。
+
+固定済みの候補列で比較するため、端末の訂正履歴による並べ替えや処理時間の制限は再現しません。部分消費候補と複数文節を消費する候補は昇格・学習から除外します。固定版の `converter_main` は消費文節数を出力しないため、判明している場合は候補ごとに `convertedSegmentCount` を指定します。省略または 0 は1文節として扱います。
+
 `baseline` は採取順です。`currentLine` と `threeLines` は、現在行だけ、または最大3行で候補表記が再出現した行数を使います。最大4文節、各文節の元の通常候補上位8枠、昇格は最大1回です。予測で採点するのは全読みを消費し、読みの先頭が一致する候補です。`oracle` は許される昇格を列挙し、指標ごとの最良値を求めます。
 
 全件の正解率は `cases` を分母にします。採取時の通常候補列で許容表記を作れる件数は `displayedTargetReachable`、直接確定できる件数は `allCandidateReachable` です。部分消費や消費不明の予測は元の順位と分母に残ります。採点群の到達率は `reachableScoringGroups / scoringGroupsWithGold` で求めます。
@@ -191,6 +206,8 @@ bazelisk --nowindows_enable_symlinks test --config=release_build --platforms=//:
 訂正操作は、採取した通常候補列を使って、下キー相当の候補移動、右キー相当の文節移動、確定を数える試算です。未達の操作数には `--operation-limit`（既定40）を計上します。実際の TSF では、予測の確定キー、同一表記の扱い、文字種候補の表示に別の規則があるため、実アプリのキー操作数を測るには打鍵試験が必要です。
 
 ## 小型モデルを学習する
+
+学習用の各行に `inputHistory` を明示すると、空文字を含めて `--product` と同じ規則で文脈を選びます。省略した行は既存の訓練データとの互換性を保つため、従来どおり入力欄の文脈を使います。
 
 同じ辞書で採取した学習用と評価用のデータを用意します。変換の学習用レコードには `targets`、予測には `acceptedTexts` または `targets` が必要です。学習から外した候補群も、評価ファイルに含めれば評価の分母に残ります。精度を判断する際は、出典と利用条件を確認し、同じ文書・テンプレートと近似重複が分割をまたがないよう、先に学習・調整・最終評価へ分けてください。
 

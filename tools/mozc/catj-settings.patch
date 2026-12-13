@@ -1,0 +1,164 @@
+diff --git a/src/gui/config_dialog/config_dialog.cc b/src/gui/config_dialog/config_dialog.cc
+index a3caf15..b8beed1 100644
+--- a/src/gui/config_dialog/config_dialog.cc
++++ b/src/gui/config_dialog/config_dialog.cc
+@@ -266,6 +266,7 @@ ConfigDialog::ConfigDialog()
+   checkDefaultCheckBox->setVisible(false);
+   checkDefaultLine->setVisible(false);
+   checkDefaultLabel->setVisible(false);
++  catjShowConversionContextCheckBox->hide();
+ #endif  // !_WIN32
+
+ #ifdef _WIN32
+@@ -569,6 +570,8 @@ void ConfigDialog::ConvertFromProto(const config::Config& config) {
+   // tab5
+   SetSendStatsCheckBox();
+   SET_CHECKBOX(incognitoModeCheckBox, incognito_mode);
++  catjContextScopeComboBox->setCurrentIndex(config.catj_context_scope());
++  SET_CHECKBOX(catjShowConversionContextCheckBox, catj_show_conversion_context);
+   SET_CHECKBOX(presentationModeCheckBox, presentation_mode);
+
+   // tab6
+@@ -662,6 +665,9 @@ void ConfigDialog::ConvertToProto(config::Config* config) const {
+   // tab5
+   GetSendStatsCheckBox();
+   GET_CHECKBOX(incognitoModeCheckBox, incognito_mode);
++  config->set_catj_context_scope(static_cast<config::Config::CatjContextScope>(
++      catjContextScopeComboBox->currentIndex()));
++  GET_CHECKBOX(catjShowConversionContextCheckBox, catj_show_conversion_context);
+   GET_CHECKBOX(presentationModeCheckBox, presentation_mode);
+
+   // tab6
+diff --git a/src/gui/config_dialog/config_dialog.ui b/src/gui/config_dialog/config_dialog.ui
+index 8dbd420..41c060b 100644
+--- a/src/gui/config_dialog/config_dialog.ui
++++ b/src/gui/config_dialog/config_dialog.ui
+@@ -1119,6 +1119,93 @@
+            </layout>
+           </widget>
+          </item>
++         <item>
++          <widget class="QFrame" name="catjContextHeader">
++           <property name="frameShape">
++            <enum>QFrame::Shape::NoFrame</enum>
++           </property>
++           <property name="class" stdset="0">
++            <string>setting-group-header</string>
++           </property>
++           <layout class="QHBoxLayout" name="catjContextHeaderLayout">
++            <item>
++             <widget class="QLabel" name="catjContextTitle">
++              <property name="text">
++               <string notr="true">文脈</string>
++              </property>
++             </widget>
++            </item>
++            <item>
++             <widget class="Line" name="catjContextHeaderLine">
++              <property name="sizePolicy">
++               <sizepolicy hsizetype="MinimumExpanding" vsizetype="Fixed">
++                <horstretch>0</horstretch>
++                <verstretch>0</verstretch>
++               </sizepolicy>
++              </property>
++              <property name="orientation">
++               <enum>Qt::Orientation::Horizontal</enum>
++              </property>
++              <property name="class" stdset="0">
++               <string>setting-group-line</string>
++              </property>
++             </widget>
++            </item>
++           </layout>
++          </widget>
++         </item>
++         <item>
++          <widget class="QFrame" name="catjContextGroup">
++           <property name="frameShape">
++            <enum>QFrame::Shape::NoFrame</enum>
++           </property>
++           <property name="class" stdset="0">
++            <string>setting-group-layout</string>
++           </property>
++           <layout class="QVBoxLayout" name="catjContextGroupLayout">
++            <item>
++             <layout class="QHBoxLayout" name="catjContextScopeLayout">
++              <item>
++               <widget class="QLabel" name="catjContextScopeLabel">
++                <property name="text"><string notr="true">変換に使う文脈</string></property>
++                <property name="buddy"><cstring>catjContextScopeComboBox</cstring></property>
++               </widget>
++              </item>
++              <item>
++               <widget class="QComboBox" name="catjContextScopeComboBox">
++                <item><property name="text"><string notr="true">使わない</string></property></item>
++                <item><property name="text"><string notr="true">入力欄の前後</string></property></item>
++                <item><property name="text"><string notr="true">入力欄の前後と近くの表示文</string></property></item>
++               </widget>
++              </item>
++              <item>
++               <spacer name="catjContextScopeSpacer">
++                <property name="orientation">
++                 <enum>Qt::Orientation::Horizontal</enum>
++                </property>
++                <property name="sizeType">
++                 <enum>QSizePolicy::Policy::Expanding</enum>
++                </property>
++                <property name="sizeHint" stdset="0">
++                 <size>
++                  <width>0</width>
++                  <height>0</height>
++                 </size>
++                </property>
++               </spacer>
++              </item>
++             </layout>
++            </item>
++            <item>
++             <widget class="QCheckBox" name="catjShowConversionContextCheckBox">
++              <property name="text">
++               <string notr="true">変換に使った文脈を表示する</string>
++              </property>
++             </widget>
++            </item>
++           </layout>
++          </widget>
++         </item>
+          <item>
+           <widget class="QFrame" name="presentationModeHeader">
+            <property name="frameShape">
+@@ -1819,6 +1906,8 @@
+   <tabstop>realtimeConversionCheckBox</tabstop>
+   <tabstop>suggestionsSizeSpinBox</tabstop>
+   <tabstop>incognitoModeCheckBox</tabstop>
++  <tabstop>catjContextScopeComboBox</tabstop>
++  <tabstop>catjShowConversionContextCheckBox</tabstop>
+   <tabstop>presentationModeCheckBox</tabstop>
+   <tabstop>usageStatsCheckBox</tabstop>
+   <tabstop>launchAdministrationDialogButtonForUsageStats</tabstop>
+diff --git a/src/win32/installer/installer_oss_64bit.wxs b/src/win32/installer/installer_oss_64bit.wxs
+index 44e4f73..050b6ad 100644
+--- a/src/win32/installer/installer_oss_64bit.wxs
++++ b/src/win32/installer/installer_oss_64bit.wxs
+@@ -151,6 +151,7 @@
+       <ComponentRef Id="MozcCacheService" />
+       <ComponentRef Id="MozcRenderer" />
+       <ComponentRef Id="MozcTool" />
++      <ComponentRef Id="CatjSettingsMenu" />
+       <?if $(var.VSConfigurationName) = "Release" ?>
+         <ComponentRef Id="msvcp140" />
+         <ComponentRef Id="msvcp140_1" />
+@@ -172,6 +173,13 @@
+       <ComponentRef Id="CreditsEn" />
+     </Feature>
+
++    <StandardDirectory Id="ProgramMenuFolder">
++      <Component Id="CatjSettingsMenu">
++        <Shortcut Id="CatjSettingsShortcut" Name="CatJapaneseInput の設定" Target="[#catj_tool.exe]" Arguments="--mode=config_dialog" WorkingDirectory="MozcDir" />
++        <RegistryValue Root="HKMU" Key="Software\CatJapaneseInput\Installer" Name="SettingsShortcut" Type="integer" Value="1" KeyPath="yes" />
++      </Component>
++    </StandardDirectory>
++
+     <Binary Id="mozc_installer_helper.dll" SourceFile="$(var.CustomActions64Path)" />
+
+     <CustomAction Id="RegisterTIP64" DllEntry="RegisterTIP" Execute="deferred" Impersonate="no" BinaryRef="mozc_installer_helper.dll" />

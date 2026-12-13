@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
 $checkout = (Resolve-Path -LiteralPath $MozcCheckout).Path
 $model = $null
 if ($PSBoundParameters.ContainsKey('ModelPath')) {
@@ -63,180 +64,36 @@ if ($null -eq $model) { return }
 
 Apply-CatjPatch 'catj-brand.patch'
 Apply-CatjPatch 'catj-context-licenses.patch'
-$caretPatch = 'catj-caret-context.patch'
-$fieldPatch = 'catj-field-context.patch'
-$editPatch = 'catj-context-preview-edit.patch'
-$appearancePatch = 'catj-context-preview-appearance.patch'
-$transparencyPatch = 'catj-context-preview-transparency.patch'
-$startupFixVersionPatch = 'catj-version-6372.patch'
-$inputHistoryVersionPatch = 'catj-version-6373.patch'
-$previewVersionPatch = 'catj-version-6374.patch'
-$fullHistoryVersionPatch = 'catj-version-6375.patch'
-$previousReleaseVersionPatch = 'catj-version-6376.patch'
-$releaseVersionPatch = 'catj-version-6377.patch'
-$correctionReleaseVersionPatch = 'catj-version-6378.patch'
-$historyCapacityVersionPatch = 'catj-version-6379.patch'
-$historyOnlyVersionPatch = 'catj-version-6380.patch'
-$retypeVersionPatch = 'catj-version-6381.patch'
-# The preview patches share hunks with earlier patches. Check the newest
-# applied patch first so an existing checkout can be staged again.
-$retypeVersionApplied = Test-CatjPatchApplied $retypeVersionPatch
-$historyOnlyVersionApplied = $retypeVersionApplied -or
-    (Test-CatjPatchApplied $historyOnlyVersionPatch)
-$correctionVersionApplied = $historyOnlyVersionApplied -or
-    (Test-CatjPatchApplied $historyCapacityVersionPatch) -or
-    (Test-CatjPatchApplied $correctionReleaseVersionPatch)
-$transparencyPatchApplied = $correctionVersionApplied -or
-    (Test-CatjPatchApplied $releaseVersionPatch) -or
-    (Test-CatjPatchApplied $previousReleaseVersionPatch) -or
-    (Test-CatjPatchApplied $fullHistoryVersionPatch) -or
-    (Test-CatjPatchApplied $previewVersionPatch) -or
-    (Test-CatjPatchApplied $inputHistoryVersionPatch) -or
-    (Test-CatjPatchApplied $startupFixVersionPatch) -or
-    (Test-CatjPatchApplied $transparencyPatch)
-$appearancePatchApplied = $transparencyPatchApplied -or
-    (Test-CatjPatchApplied $appearancePatch)
-$fieldPatchApplied = $appearancePatchApplied -or
-    (Test-CatjPatchApplied $fieldPatch)
-if (-not $fieldPatchApplied -and -not (Test-CatjPatchApplied $caretPatch) -and
-    -not (Test-CatjPatchApplied $editPatch)) {
-    $fieldsPatch = 'catj-context-preview-fields.patch'
-    if (-not (Test-CatjPatchApplied $fieldsPatch)) {
-        $settingsPatch = 'catj-context-settings.patch'
-        if (-not (Test-CatjPatchApplied $settingsPatch)) {
-            Apply-CatjPatch 'catj-context-package.patch'
-            Apply-CatjPatch $settingsPatch
-        }
-        $previewPatch = 'catj-context-preview.patch'
-        if (-not (Test-CatjPatchApplied $previewPatch)) {
-            Apply-CatjPatch 'catj-context-server.patch'
-            Apply-CatjPatch 'catj-context-tsf.patch'
-            Apply-CatjPatch $previewPatch
-        }
-        Apply-CatjPatch $fieldsPatch
-    }
-    Apply-CatjPatch $editPatch
+# Older staged 6381 trees have the original session and TSF code. This
+# delta is independent of the normal patches and applies only to those trees.
+$upgrade = Join-Path $PSScriptRoot 'catj-upgrade-6381.patch'
+git -C $checkout apply --check --whitespace=error $upgrade 2>$null
+if ($LASTEXITCODE -eq 0) {
+    git -C $checkout apply --whitespace=error $upgrade
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot update the staged 6381 sources.' }
 }
-if (-not $fieldPatchApplied) {
-    Apply-CatjPatch $caretPatch
-    Apply-CatjPatch $fieldPatch
-}
-if (-not $transparencyPatchApplied) {
-    $versionPatch = 'catj-version-6370.patch'
-    if (-not (Test-CatjPatchApplied $versionPatch)) {
-        Apply-CatjPatch 'catj-version-6369.patch'
-        Apply-CatjPatch $versionPatch
-    }
-    if (-not $appearancePatchApplied) {
-        Apply-CatjPatch $appearancePatch
-    }
-    Apply-CatjPatch $transparencyPatch
-}
-$historyServerPatch = 'catj-input-history-server.patch'
-$historyEnginePatch = 'catj-input-history-engine.patch'
-$historySemanticPatch = 'catj-input-history-semantic.patch'
-$historyTsfPatch = 'catj-input-history-tsf.patch'
-$historyPreviewEnginePatch = 'catj-history-preview-engine.patch'
-$historyPreviewTsfPatch = 'catj-history-preview-tsf.patch'
-$fullHistoryPatch = 'catj-full-input-history.patch'
-$correctionEnginePatch = 'catj-correction-engine.patch'
-$correctionCommitPatch = 'catj-correction-commit.patch'
-$extendedHistoryPatch = 'catj-extended-input-history.patch'
-$historyOnlyPredictionPatch = 'catj-history-only-prediction.patch'
-$extendedHistoryApplied = (Test-CatjPatchApplied $historyOnlyPredictionPatch) -or
-    (Test-CatjPatchApplied $extendedHistoryPatch)
-$correctionEngineApplied = $extendedHistoryApplied -or
-    (Test-CatjPatchApplied $correctionEnginePatch)
-$correctionCommitApplied = $extendedHistoryApplied -or
-    (Test-CatjPatchApplied $correctionCommitPatch)
-$fullHistoryApplied = $correctionEngineApplied -or
-    (Test-CatjPatchApplied $fullHistoryPatch)
-$historyPreviewTsfApplied = $correctionCommitApplied -or
-    (Test-CatjPatchApplied $historyPreviewTsfPatch)
-$historySemanticApplied = $fullHistoryApplied -or
-    (Test-CatjPatchApplied $historyPreviewEnginePatch) -or
-    (Test-CatjPatchApplied $historySemanticPatch)
-if (-not (Test-CatjPatchApplied $historyServerPatch) -and
-    -not (Test-CatjPatchApplied $historyEnginePatch) -and
-    -not $historySemanticApplied) {
-    Apply-CatjPatch 'catj-input-prediction-server.patch'
-}
-if (-not $historyPreviewTsfApplied -and -not (Test-CatjPatchApplied $historyTsfPatch)) {
-    Apply-CatjPatch 'catj-input-prediction-tsf.patch'
-}
-if (-not $correctionVersionApplied -and
-    -not (Test-CatjPatchApplied $releaseVersionPatch)) {
-    if (-not (Test-CatjPatchApplied $previousReleaseVersionPatch)) {
-        if (-not (Test-CatjPatchApplied $fullHistoryVersionPatch)) {
-            if (-not (Test-CatjPatchApplied $previewVersionPatch)) {
-                if (-not (Test-CatjPatchApplied $inputHistoryVersionPatch)) {
-                    Apply-CatjPatch $startupFixVersionPatch
-                    Apply-CatjPatch $inputHistoryVersionPatch
-                }
-                Apply-CatjPatch $previewVersionPatch
-            }
-            Apply-CatjPatch $fullHistoryVersionPatch
-        }
-        Apply-CatjPatch $previousReleaseVersionPatch
-    }
-    Apply-CatjPatch $releaseVersionPatch
-}
-if (-not $correctionVersionApplied) {
-    Apply-CatjPatch $correctionReleaseVersionPatch
-}
-if (-not $historyOnlyVersionApplied) {
-    Apply-CatjPatch $historyCapacityVersionPatch
-}
-if (-not $retypeVersionApplied) {
-    Apply-CatjPatch $historyOnlyVersionPatch
-}
-Apply-CatjPatch 'catj-context-settings-layout.patch'
-if (-not $correctionCommitApplied) {
-    Apply-CatjPatch $historyServerPatch
-}
-if (-not $historySemanticApplied) {
-    Apply-CatjPatch $historyEnginePatch
-    Apply-CatjPatch $historySemanticPatch
-}
-if (-not $fullHistoryApplied) {
-    Apply-CatjPatch $historyPreviewEnginePatch
-    Apply-CatjPatch $fullHistoryPatch
-}
-if (-not $historyPreviewTsfApplied) {
-    Apply-CatjPatch $historyTsfPatch
-    Apply-CatjPatch $historyPreviewTsfPatch
-}
-if (-not $correctionEngineApplied) {
-    Apply-CatjPatch $correctionEnginePatch
-}
-if (-not $correctionCommitApplied) {
-    Apply-CatjPatch $correctionCommitPatch
-}
-if (-not $extendedHistoryApplied) {
-    Apply-CatjPatch $extendedHistoryPatch
-}
-Apply-CatjPatch $historyOnlyPredictionPatch
-Apply-CatjPatch 'catj-retype-server.patch'
-Apply-CatjPatch 'catj-retype-tsf.patch'
-Apply-CatjPatch $retypeVersionPatch
 
+# Each patch owns one set of Mozc files. No version-based patch ordering.
+foreach ($component in 'protocol', 'engine', 'session', 'tsf', 'settings', 'version') {
+    Apply-CatjPatch "catj-$component.patch"
+}
+
+# Keep CatJapaneseInput-owned files outside the patches so they can be
+# reviewed and tested directly. Copy only native sources and Bazel targets.
+$directories = [ordered]@{
+    '.' = 'catj'
+    'win32' = 'win32/catj'
+    'engine' = 'engine'
+    'win32/tip' = 'win32/tip'
+}
+foreach ($directory in $directories.Keys) {
+    $destination = Join-Path $checkout "src/$($directories[$directory])"
+    New-Item -ItemType Directory -Path $destination -Force | Out-Null
+    Get-ChildItem -LiteralPath (Join-Path $source $directory) -File |
+        Where-Object { $_.Extension -in '.h', '.cc' -or $_.Name -eq 'BUILD.bazel' } |
+        Copy-Item -Destination $destination -Force
+}
 $target = Join-Path $checkout 'src/catj'
-New-Item -ItemType Directory -Path $target -Force | Out-Null
-foreach ($file in @('BUILD.bazel', 'catj_context.h', 'catj_context.cc', 'catj_context_test.cc',
-                    'catj_context_model.h', 'catj_context_model.cc', 'catj_context_model_test.cc',
-                    'catj_correction_history.h', 'catj_correction_history.cc',
-                    'catj_correction_history_test.cc',
-                    'catj_packaged_model.h', 'catj_packaged_model.cc')) {
-    Copy-Item -LiteralPath (Join-Path $source $file) -Destination (Join-Path $target $file) -Force
-}
-$win32Target = Join-Path $checkout 'src/win32/catj'
-New-Item -ItemType Directory -Path $win32Target -Force | Out-Null
-foreach ($file in @('BUILD.bazel', 'caret_context.h', 'caret_context.cc',
-                    'visible_text.h', 'visible_text.cc', 'capture_lease.h',
-                    'field_context.h', 'field_context_test.cc',
-                    'input_history.h', 'input_history.cc', 'input_history_test.cc')) {
-    Copy-Item -LiteralPath (Join-Path $source "win32/$file") -Destination $win32Target -Force
-}
 $utf8proc = 'third_party/utf8proc'
 $vendor = Join-Path $target $utf8proc
 New-Item -ItemType Directory -Path $vendor -Force | Out-Null
