@@ -99,12 +99,12 @@ node tools/benchmarks/history/check-results.mjs C:\bench\run-A C:\bench\run-B
 
 ## ビルド環境の準備
 
-- 対応するソースは 3.35.6380.100（`e5228fb`）と 3.35.6382.100（`00c6792`、`5e01700`）です。比較用に複数の版を準備する場合は、版ごとに専用の Mozc コピーと対応するステージ用スクリプトを使用します。6382 の 2 版は EXE の名前が同じなので、保存場所を分け、`environment.txt` の `CatJapaneseInput source match` で識別します。
+- 対応するソースは 3.35.6380.100（`e5228fb`）と 3.35.6382.100（`00c6792`、`5e01700`、`0b3dcd1` に履歴採点の高速化を適用した版）です。比較する場合は版ごとに専用の Mozc コピーと対応するステージ用スクリプトを使用します。6382 の EXE は同名なので、保存場所を分け、`environment.txt` の `CatJapaneseInput source match` で識別します。高速化した版は `catj_context_model.cc` の SHA-256 もここに記録します。
 - [固定版 Mozc の Windows 手順](https://github.com/google/mozc/blob/a4541df29db443b49f81cf54665873b68fde9efa/docs/build_mozc_in_windows.md) と [CatJapaneseInput のビルド・モデル作成手順](../../README.md#入力カーソル周辺の文脈を使う-int8-試作) に従います。MSVC v143、ATL、Windows 11 SDK、Bazelisk、PowerShell 7 などを含む開発環境を使用します。
 - 新しく準備するときは固定版 Mozc `a4541df29db443b49f81cf54665873b68fde9efa` の専用コピーを使用します。CatJapaneseInput 側の `tools/mozc/stage-context-ime.ps1` に `-MozcCheckout` と `-ModelPath` を渡した状態まで進めます。モデルを省略したステージは辞書だけです。両モードを学習済みで、追加辞書の SHA-256 に対応する INT8 モデルが必要です。
 - このツールはステージ済みソースの主要 6 ファイルを SHA-256 で照合し、専用の `cjb-XXXXXX` ディレクトリに `src` を複製して観測箇所を追加します。照合は対象ファイルに限定されます。履歴・変換のロジックや制限時間を変えません。元のツリーに書き戻さず、MSI も作成しません。
 - 既定の作業場所は Mozc の親ディレクトリです。空き容量とパス長に注意し、必要なら `--work-root=C:\b` のように元ツリーの外にある既存の短いディレクトリを指定します。Bazel 出力と Git 管理領域はコピーしません。ほかのシンボリックリンクやジャンクションに遭遇すると停止します。コピーの作成だけなら `--prepare-only` を使います。
-- リリース設定で `//session:catj_history_bench` と `//data_manager/oss:mozc.data` をビルドし、辞書 SHA-256 の一致を確認して EXE を取り出します。MSVC の最適化時にメモリを大量消費する `utf8proc.c` だけは `/Od` を指定します。`--jobs=1` で並列度を下げられます。EXE を別の場所へ取り出した後は、自分で作成した専用コピーを片付けられます。Bazel のキャッシュは別管理です。
+- リリース設定で `//session:catj_history_bench` と `//data_manager/oss:mozc.data` をビルドし、辞書 SHA-256 の一致を確認して EXE を取り出します。`utf8proc.c` も製品のリリース設定に従います。以前の測定ツールはこのファイルに `/Od` を指定していたため、旧版の測定結果と比較するときはコンパイル条件も記録してください。`--jobs=1` で並列度を下げられます。EXE を別の場所へ取り出した後は、自分で作成した専用コピーを片付けられます。Bazel のキャッシュは別管理です。
 
 対応するモデルを用意済みで、ステージから計測用コピーの検証までを行う例です。最初のコマンドは指定した Mozc に本体のパッチを適用するため、専用の作業ツリーを指定してください。検証後に EXE を作るには、冒頭のビルドコマンドを実行します。
 

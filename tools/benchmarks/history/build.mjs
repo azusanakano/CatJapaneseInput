@@ -10,32 +10,41 @@ const home = path.dirname(fileURLToPath(import.meta.url));
 const sha = data => createHash('sha256').update(data).digest('hex');
 const read = p => fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 const writeNew = (p, data) => fs.writeFileSync(p, data, {flag: 'wx'});
+const originalModelSource = '6c224808b7a8b74cd666f369ab461e23e587e7600635250b2f27584d283a52a9';
+const optimizedModelSource = '8013c8600eb181c0ddfddf66a99038c6df4d8dafea1a4ed99eafe02f727ead8b';
+const engine6382 = {
+  tag:'6382',
+  converter:'104597c5368aede5a807bc44912e277e1cb6d6cc73a056295c4ac4009028765c',
+  session:'4059291a521e17f7ac651f3b55f2f1a76fb70cf640bb1cc812d80825f12a6d9b',
+  history:'bf50379dfb483238f0d3f1e32458559c5911a129ec73e7c197e260e032855757',
+};
 const versions = [
   {tag:'6380', ref:'e5228fbdb87de80b92a301414d6429410a9e342d',
+   modelSource:originalModelSource,
    converter:'2e2244a25353764cd2f7074dafb4688eb4c3e40f1adbec6619e0c2b42310f675',
    session:'1a34884fc27fda49f84a49f7448feff6723647da86cc14a6b70c29b56de889c8',
    history:'273c53687be62c3d97f32c38fbf7cb70b9b31bd61924bffb9de63a3b06831423'},
   {tag:'6382', ref:'00c67920d65aca22704b12bb023362983bd16bca',
+   modelSource:originalModelSource,
    converter:'bdae9813c7bc16e176789fc9262035cb94e4c6c8ae1a9d651e8f09571c67f346',
    session:'4059291a521e17f7ac651f3b55f2f1a76fb70cf640bb1cc812d80825f12a6d9b',
    history:'bf50379dfb483238f0d3f1e32458559c5911a129ec73e7c197e260e032855757'},
-  {tag:'6382', ref:'5e017005fa793404c589ee44e3924f13d0b0540a',
-   converter:'104597c5368aede5a807bc44912e277e1cb6d6cc73a056295c4ac4009028765c',
-   session:'4059291a521e17f7ac651f3b55f2f1a76fb70cf640bb1cc812d80825f12a6d9b',
-   history:'bf50379dfb483238f0d3f1e32458559c5911a129ec73e7c197e260e032855757'},
+  {...engine6382, ref:'5e017005fa793404c589ee44e3924f13d0b0540a', modelSource:originalModelSource},
+  {...engine6382, ref:'0b3dcd102012e96dd3fb0be9467222fb0bca74e7 + catj_context_model.cc@' + optimizedModelSource,
+   modelSource:optimizedModelSource},
 ];
 
 export function inspect(src) {
   const hash = file => sha(read(path.join(src, file)));
   const digest = hash('engine/engine_converter.cc');
-  const version = versions.find(v => v.converter === digest);
-  if (!version) throw Error('Unsupported engine_converter.cc. Use a fully staged 6380 or 6382 tree (see docs/benchmarks/history-evaluation.md).');
+  const modelSource = hash('catj/catj_context_model.cc');
+  const version = versions.find(v => v.converter === digest && v.modelSource === modelSource);
+  if (!version) throw Error('Unsupported engine_converter.cc and catj_context_model.cc combination. See docs/benchmarks/history-evaluation.md.');
   const expected = {
     'session/session.cc':version.session,
     'win32/catj/input_history.cc':version.history,
     'session/session_handler.cc':'7eef655c44a2915b4a90579a03af2073891cff85c1277f5e15bae172b126936c',
     'engine/catj_reranker.cc':'560ce09656e340ddf4552ad1b5de7db2e7b19cc281f661d5d2ddcea7d1dc99d2',
-    'catj/catj_context_model.cc':'6c224808b7a8b74cd666f369ab461e23e587e7600635250b2f27584d283a52a9',
   };
   for (const [file, digest] of Object.entries(expected)) {
     if (hash(file) !== digest) throw Error('Unexpected staged source: ' + file);
@@ -175,9 +184,8 @@ function main(argv) {
     ['/d','/c','bazelisk','--nowindows_enable_symlinks',action,
      '--config=release_build','--platforms=//:windows-x86_64',...args],
     {cwd:src, encoding:'utf8',stdio:capture ? ['ignore','pipe','inherit'] : 'inherit'});
-  // Avoid excessive MSVC optimizer memory use on the generated Unicode tables.
-  bazel('build',['--jobs='+jobs,'--per_file_copt=catj/third_party/utf8proc/utf8proc[.]c@/Od',
-    '//session:catj_history_bench','//data_manager/oss:mozc.data']);
+  // Use the product's release optimization for UTF-8 normalization as well.
+  bazel('build',['--jobs='+jobs,'//session:catj_history_bench','//data_manager/oss:mozc.data']);
   const bin = bazel('info',['bazel-bin'],true).trim().split(/\r?\n/).at(-1);
   if (!path.isAbsolute(bin)) throw Error('Could not resolve bazel-bin.');
   const actual = sha(fs.readFileSync(path.join(bin,'data_manager/oss/mozc.data')));

@@ -41,9 +41,13 @@ std::string Utf16Le(std::u16string_view text) {
 void CheckInputHistory(const ContextModel& model) {
   using mozc::catj::ContextLines;
   using mozc::catj::LineState;
-  Check(!model.PrepareInputHistory("\r\n\u2028\u2029") &&
-            !model.PrepareInputHistory("\xFF"),
-        "empty lines and invalid UTF-8 supplied model text");
+  Check(!model.PrepareInputHistory("\r\n\u2028\u2029"),
+        "empty lines supplied model text");
+  // Check malformed bytes in an evicted line, at line boundaries and at EOF.
+  for (const auto* invalid : {"\xFF", "魚\xC2\r\n一\n二\n三", "魚\xE2\x80\n肉",
+                              "魚\r\n\x85肉", "魚\xC2", "魚\xE2\x80", "魚\xF0\x9F\x98"}) {
+    Check(!model.PrepareInputHistory(invalid), "invalid history UTF-8 accepted");
+  }
   const CandidateFeatures candidate = {
       .segment_reading = "かいとう", .candidate_reading = "かいとう",
       .candidate_value = "解凍"};
@@ -51,10 +55,21 @@ void CheckInputHistory(const ContextModel& model) {
   const ContextLines expected_oldest = {{{LineState::kText, "肉"},
                                          {LineState::kText, "肉"},
                                          {LineState::kEmpty, ""}}};
-  const std::string short_history = "魚\r\n冷凍庫\u2028";
   const ContextLines expected_short = {{{LineState::kText, "魚"},
                                         {LineState::kText, "冷凍庫"},
                                         {LineState::kEmpty, ""}}};
+  // Repeating one complete line preserves the mean of its n-grams. Only the
+  // two completed slots inherit the background and its matching surface.
+  // U+00A2 and U+202F share UTF-8 prefixes with NEL and LS/PS.
+  constexpr std::string_view repeated = "解凍¢\u202F😀";
+  constexpr std::string_view current = "魚を使う!?";
+  std::string full;
+  for (int i = 0; i < 2047; ++i) full.append(repeated).push_back('\n');
+  full.append("\n\n").append(current);
+  Check(full.size() == 32 * 1024, "full history fixture has the wrong byte size");
+  const ContextLines expected_full = {{{LineState::kText, repeated},
+                                       {LineState::kText, repeated},
+                                       {LineState::kText, current}}};
   std::string single_line = "解凍";
   for (int i = 0; i < 8191; ++i) single_line += "😀";
   const std::string other_line =
@@ -71,8 +86,13 @@ void CheckInputHistory(const ContextModel& model) {
     };
     Check(score(oldest) == model.Score(mode, candidate, expected_oldest),
           "a cue followed by 8,192 newlines did not reach the model");
-    Check(score(short_history) == model.Score(mode, candidate, expected_short),
-          "short history changed the trained line positions");
+    const double short_score = model.Score(mode, candidate, expected_short);
+    for (const auto* separator : {"\r", "\n", "\r\n", "\u0085", "\u2028", "\u2029"}) {
+      Check(score(std::string("魚") + separator + "冷凍庫" + separator) == short_score,
+            "a history separator changed the trained line positions");
+    }
+    Check(score(full) == model.Score(mode, candidate, expected_full),
+          "32 KiB of repeated lines changed the pooled score or surface match");
     Check(score(single_line) != score(other_line),
           "the start of an 8,193-scalar line did not affect the model");
     Check(score(middle) != score(other_middle),
