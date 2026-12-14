@@ -1,0 +1,192 @@
+// Build an instrumented *copy* of a fully staged CatJapaneseInput/Mozc tree.
+// Node.js 24, no npm install. Nothing in the supplied checkout is written.
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+
+const home = path.dirname(fileURLToPath(import.meta.url));
+const sha = data => createHash('sha256').update(data).digest('hex');
+const read = p => fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+const writeNew = (p, data) => fs.writeFileSync(p, data, {flag: 'wx'});
+const versions = [
+  {tag:'6380', ref:'e5228fbdb87de80b92a301414d6429410a9e342d',
+   converter:'2e2244a25353764cd2f7074dafb4688eb4c3e40f1adbec6619e0c2b42310f675',
+   session:'1a34884fc27fda49f84a49f7448feff6723647da86cc14a6b70c29b56de889c8',
+   history:'273c53687be62c3d97f32c38fbf7cb70b9b31bd61924bffb9de63a3b06831423'},
+  {tag:'6382', ref:'00c67920d65aca22704b12bb023362983bd16bca',
+   converter:'bdae9813c7bc16e176789fc9262035cb94e4c6c8ae1a9d651e8f09571c67f346',
+   session:'4059291a521e17f7ac651f3b55f2f1a76fb70cf640bb1cc812d80825f12a6d9b',
+   history:'bf50379dfb483238f0d3f1e32458559c5911a129ec73e7c197e260e032855757'},
+  {tag:'6382', ref:'5e017005fa793404c589ee44e3924f13d0b0540a',
+   converter:'104597c5368aede5a807bc44912e277e1cb6d6cc73a056295c4ac4009028765c',
+   session:'4059291a521e17f7ac651f3b55f2f1a76fb70cf640bb1cc812d80825f12a6d9b',
+   history:'bf50379dfb483238f0d3f1e32458559c5911a129ec73e7c197e260e032855757'},
+];
+
+export function inspect(src) {
+  const hash = file => sha(read(path.join(src, file)));
+  const digest = hash('engine/engine_converter.cc');
+  const version = versions.find(v => v.converter === digest);
+  if (!version) throw Error('Unsupported engine_converter.cc. Use a fully staged 6380 or 6382 tree (see docs/benchmarks/history-evaluation.md).');
+  const expected = {
+    'session/session.cc':version.session,
+    'win32/catj/input_history.cc':version.history,
+    'session/session_handler.cc':'7eef655c44a2915b4a90579a03af2073891cff85c1277f5e15bae172b126936c',
+    'engine/catj_reranker.cc':'560ce09656e340ddf4552ad1b5de7db2e7b19cc281f661d5d2ddcea7d1dc99d2',
+    'catj/catj_context_model.cc':'6c224808b7a8b74cd666f369ab461e23e587e7600635250b2f27584d283a52a9',
+  };
+  for (const [file, digest] of Object.entries(expected)) {
+    if (hash(file) !== digest) throw Error('Unexpected staged source: ' + file);
+  }
+  const b = fs.readFileSync(path.join(src, 'catj/catj-model.bin'));
+  const dictionary = b.subarray(16,80).toString('latin1');
+  const layoutOk = (b.length===1072752 && b.readUInt32LE(8)===1) ||
+                   (b.length===1082224 && b.readUInt32LE(8)===2);
+  if (b.subarray(0,8).toString('ascii') !== 'CATJINT8' ||
+      !layoutOk || b.readUInt32LE(12)!==0x00110000 || !/^[0-9a-f]{64}$/.test(dictionary) || b[80] !== 3)
+    throw Error('A CATJINT8 model trained for BOTH prediction and conversion is required.');
+  return {version, model:sha(b), dictionary};
+}
+
+export function once(source, marker, replacement) {
+  const pieces = source.split(marker);
+  if (pieces.length !== 2) throw Error('Expected one exact anchor: ' + marker);
+  return pieces[0] + replacement + pieces[1];
+}
+const hook = '#include "engine/catj_bench_trace.h"\n';
+function observeEngine(s) {
+  const after = (a, b) => { s = once(s, a, a + '\n' + b); };
+  after('const commands::Context* snapshot = preferences.catj_context;',
+    '  auto& observed = ::catj_bench::event;\n' +
+    '  ++observed.entries;\n' +
+    '  observed.prediction = mode == catj::Mode::kPrediction;\n' +
+    '  observed.segments = segments_.conversion_segments_size();\n' +
+    '  if (observed.segments) observed.candidates = segments_.conversion_segment(0).candidates_size();');
+  after('catj_context_model_ && catj_context_model_->Trained(mode);',
+    '    observed.normal = true;\n    observed.model = model_ready;');
+  after('const std::unique_lock lock(scoring_mutex, std::try_to_lock);',
+    '      observed.busy = !lock.owns_lock();');
+  after('is_conversion && segments_.conversion_segments_size() > 1;',
+    '        observed.has_text = has_document_text || use_composition;\n' +
+    '        observed.used_bytes = history_bytes;\n' +
+    '        observed.budget_us = std::chrono::duration_cast<std::chrono::microseconds>(deadline - started).count();\n' +
+    '        observed.prepared = history_context.has_value();');
+  after('deadline, &compared_segment);',
+    '          observed.compared = compared_segment.has_value();\n' +
+    '          observed.promoted = promoted;');
+  return hook + s;
+}
+function observeReranker(s) {
+  // Mark the result of the actual gate. Do not read the clock a second time.
+  const test = 'const auto expired = [deadline] {\n    return std::chrono::steady_clock::now() >= deadline;';
+  s = once(s, test, 'const auto expired = [deadline] {\n' +
+    '    const bool hit = std::chrono::steady_clock::now() >= deadline;\n' +
+    '    if (hit) ::catj_bench::event.expired = true;\n    return hit;');
+  return hook + once(s, 'if (!std::isfinite(value)) {',
+    'if (!std::isfinite(value)) {\n        ::catj_bench::event.nonfinite = true;');
+}
+function observeSession(s) {
+  return hook + once(s, 'return history->Snapshot();',
+    'auto snapshot = history->Snapshot();\n  ++::catj_bench::event.snapshots;\n' +
+    '  ::catj_bench::event.bytes = snapshot.size();\n  return snapshot;');
+}
+
+function dependency(text, name, target) {
+  const a = '    name = "' + name + '",';
+  const i = text.indexOf(a), j = text.indexOf('\n)', i);
+  if (i < 0 || j < 0) throw Error('Missing Bazel target ' + name);
+  const rule = text.slice(i, j);
+  return once(text, rule, once(rule, '    deps = [', '    deps = [\n        "' + target + '",'));
+}
+
+function instrument(src, {version, model, dictionary}) {
+  const edit = (file, func) => {
+    const p = path.join(src, file);
+    fs.writeFileSync(p, func(read(p)));
+  };
+  edit('session/session.cc', observeSession);
+  edit('engine/engine_converter.cc', observeEngine);
+  edit('engine/catj_reranker.cc', observeReranker);
+  edit('engine/BUILD.bazel', text => {
+    for (const name of ['engine_converter','catj_reranker'])
+      text = dependency(text, name, ':catj_bench_trace');
+    return text + '\nmozc_cc_library(\n    name = "catj_bench_trace",\n' +
+      '    hdrs = ["catj_bench_trace.h"],\n    visibility = ["//session:__pkg__"],\n)\n';
+  });
+  edit('session/BUILD.bazel', text => dependency(text, 'session', '//engine:catj_bench_trace') +
+       '\n' + read(path.join(home, 'benchmark.bazel.txt')));
+  for (const file of ['engine/catj_bench_trace.h','session/catj_bench_results.h','session/catj_bench_html.h','session/catj_history_bench.cc']) {
+    writeNew(path.join(src, file), read(path.join(home,'native',file)));
+  }
+  writeNew(path.join(src,'session/catj_bench_build.h'),
+    '#pragma once\nnamespace catj_bench {\n' +
+    'inline constexpr char kRef[] = "' + version.ref + '";\n' +
+    'inline constexpr char kModel[] = "' + model + '";\n' +
+    'inline constexpr char kDictionary[] = "' + dictionary + '";\n}\n');
+}
+
+export function prepare(checkout, parent) {
+  const original = fs.realpathSync(path.join(checkout,'src'));
+  const root = fs.realpathSync(parent);
+  const rel = path.relative(fs.realpathSync(checkout),root);
+  if (!rel || !(rel.startsWith('..' + path.sep) || rel === '..' || path.isAbsolute(rel)))
+    throw Error('Choose a work root outside the source tree.');
+  const match = inspect(original);
+  const work = fs.mkdtempSync(path.join(root, 'cjb-'));
+  console.log('Private build directory:', work);
+  const src = path.join(work, 'src');
+  // Copy regular files, never hard-link writable files back into a user tree.
+  fs.cpSync(original, src, {recursive:true, filter:p => {
+    const name = path.basename(p);
+    if (name === '.git' || (path.dirname(p) === original && name.startsWith('bazel-'))) return false;
+    if (fs.lstatSync(p).isSymbolicLink()) throw Error('Use a plain, non-junction source tree: ' + p);
+    return true;
+  }});
+  for (const file of ['.bazelversion','.bazeliskrc']) {
+    const p = path.join(checkout,file);
+    if (fs.existsSync(p)) fs.copyFileSync(p, path.join(work,file));
+  }
+  const check = inspect(src);
+  if (check.model !== match.model || check.version !== match.version) throw Error('Source changed during copy.');
+  instrument(src, match);
+  return {src, work, ...match};
+}
+
+function main(argv) {
+  const [checkout,...opts] = argv;
+  let parent, jobs = '2', prepareOnly = false;
+  if (!checkout || checkout.startsWith('-')) throw Error('node build.mjs <staged-mozc-root> [--jobs=2] [--work-root=C:\\b] [--prepare-only]');
+  for (const opt of opts) {
+    if (opt === '--prepare-only') prepareOnly = true;
+    else if (/^--jobs=([1-9]|[1-5][0-9]|6[0-4])$/.test(opt)) jobs = opt.slice(7);
+    else if (opt.startsWith('--work-root=') && opt.length > 12) parent = opt.slice(12);
+    else throw Error('Unknown option: ' + opt);
+  }
+  if (!prepareOnly && process.platform !== 'win32') throw Error('Build on Windows x64. For source verification use --prepare-only.');
+  const pkg = prepare(checkout, parent ?? path.dirname(path.resolve(checkout)));
+  const {src,work,version,dictionary} = pkg;
+  console.log('Matched CatJapaneseInput', version.ref);
+  if (prepareOnly) return;
+  // Both bazelisk.exe and the npm bazelisk.cmd shim work. Only fixed strings
+  // and a validated integer go through cmd. All paths are passed as cwd or fs.
+  const bazel = (action, args, capture=false) => execFileSync('cmd.exe',
+    ['/d','/c','bazelisk','--nowindows_enable_symlinks',action,
+     '--config=release_build','--platforms=//:windows-x86_64',...args],
+    {cwd:src, encoding:'utf8',stdio:capture ? ['ignore','pipe','inherit'] : 'inherit'});
+  // Avoid excessive MSVC optimizer memory use on the generated Unicode tables.
+  bazel('build',['--jobs='+jobs,'--per_file_copt=catj/third_party/utf8proc/utf8proc[.]c@/Od',
+    '//session:catj_history_bench','//data_manager/oss:mozc.data']);
+  const bin = bazel('info',['bazel-bin'],true).trim().split(/\r?\n/).at(-1);
+  if (!path.isAbsolute(bin)) throw Error('Could not resolve bazel-bin.');
+  const actual = sha(fs.readFileSync(path.join(bin,'data_manager/oss/mozc.data')));
+  if (actual !== dictionary) throw Error('Wrong dictionary SHA-256: ' + actual + '. Rebuild your model.');
+  const dest = path.join(work, 'CatjHistoryBench-' + version.tag + '.exe');
+  fs.copyFileSync(path.join(bin,'session/catj_history_bench.exe'),dest,fs.constants.COPYFILE_EXCL);
+  console.log('Benchmark ready:', dest);
+}
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { main(process.argv.slice(2)); }
+  catch (e) { console.error(e.message); process.exitCode = 1; }
+}

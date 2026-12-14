@@ -220,6 +220,19 @@ node --test test/corrections.test.mjs
 
 [測定条件と指標](docs/benchmarks/correction-evaluation.md)・[3.35.6382.100 の評価結果](docs/benchmarks/correction-6382.md)
 
+## 履歴容量と応答性能を測定する
+
+確定入力履歴を 0・8・16・32 KiB に変え、予測の最終キーと手動変換の Space キーについて、サーバーの応答時間、AI 採点の適用率、期限切れ率を比較します。専用の一時プロファイルと合成データを使います。
+
+Windows x64 の開発環境で、モデル付きでステージ済みの Mozc ルートを指定します。ビルド用にソースのコピーが作られます。
+
+```powershell
+node tools/benchmarks/history/build.mjs C:\src\mozc-catj --jobs=2
+node --test test/history-bench.test.mjs
+```
+
+[ビルドと測定手順](docs/benchmarks/history-evaluation.md)・[3.35.6382.100 の測定結果](docs/benchmarks/history-6382.md)・[検証記録](docs/benchmarks/history-verification.md)
+
 ## 小型モデルを学習する
 
 学習用の各行に `inputHistory` を明示すると、空文字を含めて `--product` と同じ規則で文脈を選びます。省略した行は既存の訓練データとの互換性を保つため、従来どおり入力欄の文脈を使います。
