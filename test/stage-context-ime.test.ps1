@@ -6,7 +6,6 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $stage = Join-Path $repo 'tools/mozc/stage-context-ime.ps1'
-$upgrade = Join-Path $repo 'tools/mozc/catj-upgrade-6381.patch'
 $temp = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())
 $work = New-Item -ItemType Directory -Path (Join-Path $temp ('catj-stage-' + [guid]::NewGuid().ToString('N')))
 $checkout = Join-Path $work.FullName 'mozc'
@@ -41,11 +40,15 @@ try {
     & $stage -MozcCheckout $checkout -ModelPath $model
     Invoke-TestGit diff --exit-code --stat
 
-    # Roll back only the changes since the last staged release, then upgrade.
-    Invoke-TestGit apply --reverse $upgrade
-    & $stage -MozcCheckout $checkout -ModelPath $model
-    Invoke-TestGit diff --exit-code --stat
-    Write-Output 'Dictionary, full, repeated and 6381 upgrade stages passed.'
+    # Recreate each supported staged tree and compare its upgrade to a fresh stage.
+    foreach ($version in 6382, 6381) {
+        foreach ($delta in 6382..$version) {
+            Invoke-TestGit apply --reverse (Join-Path $repo "tools/mozc/catj-upgrade-$delta.patch")
+        }
+        & $stage -MozcCheckout $checkout -ModelPath $model
+        Invoke-TestGit diff --exit-code --stat
+    }
+    Write-Output 'Dictionary, full, repeated and 6381/6382 upgrade stages passed.'
 } finally {
     if ($work.Parent.FullName -eq $temp -and $work.Name -match '^catj-stage-[0-9a-f]{32}$') {
         Remove-Item -LiteralPath $work.FullName -Recurse -Force

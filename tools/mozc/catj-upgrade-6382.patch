@@ -1,0 +1,135 @@
+diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
+index cd50ea3..21ebcb8 100644
+--- a/src/engine/engine_converter.cc
++++ b/src/engine/engine_converter.cc
+@@ -360,8 +360,10 @@ void EngineConverter::RerankCatjCandidates(
+         // Scale the extra budget by the retained UTF-8 size before NFC.
+         const size_t history_bytes =
+             history.empty() ? 0 : preferences.catj_input_history.size();
+-        const auto deadline = started + std::chrono::milliseconds(2) +
++        const auto budget = std::chrono::milliseconds(2) +
+             std::chrono::microseconds(6000 * history_bytes / kMaxInputHistoryBytes);
++        const auto deadline =
++            catj_scoring_deadline_for_testing_.value_or(started + budget);
+         const auto history_context = model_ready && !history.empty()
+             ? catj_context_model_->PrepareInputHistory(history)
+             : std::nullopt;
+diff --git a/src/engine/engine_converter.h b/src/engine/engine_converter.h
+index f3db008..f0a630e 100644
+--- a/src/engine/engine_converter.h
++++ b/src/engine/engine_converter.h
+@@ -32,6 +32,7 @@
+ #ifndef MOZC_ENGINE_ENGINE_CONVERTER_H_
+ #define MOZC_ENGINE_ENGINE_CONVERTER_H_
+
++#include <chrono>
+ #include <cstddef>
+ #include <cstdint>
+ #include <limits>
+@@ -292,6 +293,9 @@ class EngineConverter : public EngineConverterInterface {
+   void NoteCatjExplicitChoice(size_t index);
+   void CaptureCatjCommit(size_t count);
+
++  // Unset outside tests. Each converter uses its own scoring budget.
++  std::optional<std::chrono::steady_clock::time_point>
++      catj_scoring_deadline_for_testing_;
+   std::vector<catj::Correction> catj_initial_choices_;
+   std::vector<catj::Correction> catj_committed_corrections_;
+ #endif
+diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
+index 09b4a88..f9515fc 100644
+--- a/src/engine/engine_converter_test.cc
++++ b/src/engine/engine_converter_test.cc
+@@ -36,6 +36,7 @@
+ #include "engine/engine_converter.h"
+
+ #include <array>
++#include <chrono>
+ #include <cstddef>
+ #include <cstdint>
+ #include <iterator>
+@@ -109,6 +110,16 @@ void AddSegmentWithSingleCandidate(Segments* segments, absl::string_view key,
+
+ class EngineConverterTest : public testing::TestWithTempUserProfile {
+  protected:
++#ifdef _WIN32
++  using ScoringTime = std::chrono::steady_clock::time_point;
++
++  // Separate ranking and timeout assertions from wall-clock scheduling.
++  static void SetCatjScoringDeadline(EngineConverter& converter,
++                                     ScoringTime deadline) {
++    converter.catj_scoring_deadline_for_testing_ = deadline;
++  }
++#endif
++
+   void SetUp() override {
+     config_ = std::make_shared<Config>();
+     config_->set_use_cascading_window(true);
+@@ -464,6 +475,7 @@ TEST_F(EngineConverterTest, CatjInputHistoryUsesOldestRetainedEvidence) {
+       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+
+   EngineConverter converter(mock_converter, request_, config_);
++  SetCatjScoringDeadline(converter, ScoringTime::max());
+   Context context;
+   context.set_input_field_type(Context::NORMAL);
+   context.set_catj_preceding_utf16le("");
+@@ -533,6 +545,7 @@ TEST_F(EngineConverterTest, CatjInputHistoryDefersToCurrentText) {
+       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+
+   EngineConverter converter(mock_converter, request_, config_);
++  SetCatjScoringDeadline(converter, ScoringTime::max());
+   Context context;
+   context.set_input_field_type(Context::NORMAL);
+   context.set_catj_preceding_utf16le("x\0", 2);
+@@ -581,6 +594,7 @@ TEST_F(EngineConverterTest, CatjPredictionUsesOnlyInputHistory) {
+       SCOPED_TRACE(explicit_prediction);
+       SCOPED_TRACE(has_history);
+       EngineConverter converter(mock_converter, request_, config_);
++      SetCatjScoringDeadline(converter, ScoringTime::max());
+       std::string preview;
+       ConversionPreferences preferences = converter.conversion_preferences();
+       preferences.catj_context = &field;
+@@ -599,6 +613,35 @@ TEST_F(EngineConverterTest, CatjPredictionUsesOnlyInputHistory) {
+   }
+ }
+
++TEST_F(EngineConverterTest, CatjPredictionKeepsOrderWhenScoringExpires) {
++  const auto mock_converter = std::make_shared<MockConverter>();
++  composer_->InsertCharacterPreedit(kChars_Aiueo);
++  Segments segments;
++  SetAiueo(&segments);
++  FillT13Ns(&segments, composer_.get());
++  EXPECT_CALL(*mock_converter, StartPrediction(_, _))
++      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
++
++  EngineConverter converter(mock_converter, request_, config_);
++  SetCatjScoringDeadline(converter, ScoringTime::min());
++  Context field;
++  field.set_input_field_type(Context::NORMAL);
++  std::string preview;
++  ConversionPreferences preferences = converter.conversion_preferences();
++  preferences.catj_context = &field;
++  preferences.catj_input_history = "アイウエオ";
++  preferences.catj_context_preview = &preview;
++
++  ASSERT_TRUE(converter.Suggest(*composer_, Context::default_instance(),
++                                preferences));
++  const Segment& result = GetSegments(converter).conversion_segment(0);
++  ASSERT_EQ(result.candidates_size(), 2);
++  EXPECT_EQ(result.candidate(0).value, kChars_Aiueo);
++  EXPECT_EQ(result.candidate(1).value, "アイウエオ");
++  EXPECT_EQ(preview, "変換に使った文脈\r\n［文脈の使用なし］"
++                     "処理時間内に採点できませんでした");
++}
++
+ TEST_F(EngineConverterTest, CatjInputHistoryIsUnavailableForProtectedPrediction) {
+   const auto mock_converter = std::make_shared<MockConverter>();
+   composer_->InsertCharacterPreedit(kChars_Aiueo);
+@@ -621,6 +664,7 @@ TEST_F(EngineConverterTest, CatjInputHistoryIsUnavailableForProtectedPrediction)
+     config_->set_history_learning_level(i == 4 ? Config::NO_HISTORY
+                                                : Config::DEFAULT_HISTORY);
+     EngineConverter converter(mock_converter, request_, config_);
++    SetCatjScoringDeadline(converter, ScoringTime::max());
+     ConversionPreferences preferences = converter.conversion_preferences();
+     preferences.catj_context = &context;
+     preferences.catj_input_history = history;

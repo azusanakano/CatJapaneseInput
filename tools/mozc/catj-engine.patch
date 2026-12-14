@@ -178,7 +178,7 @@ index c81b037..cb915a8 100644
    std::optional<EngineReloadRequest> pending_supplemental_model_request_;
    bool always_wait_for_testing_ = false;
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
-index 0c322b8..cd50ea3 100644
+index 0c322b8..21ebcb8 100644
 --- a/src/engine/engine_converter.cc
 +++ b/src/engine/engine_converter.cc
 @@ -32,13 +32,18 @@
@@ -329,7 +329,7 @@ index 0c322b8..cd50ea3 100644
    segment_index_ = 0;
    state_ = CONVERSION;
    // If TalkBack is enabled, the candidate list should be always visible to
-@@ -181,6 +286,175 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+@@ -181,6 +286,177 @@ bool EngineConverter::Convert(const composer::Composer& composer,
    return true;
  }
 
@@ -407,8 +407,10 @@ index 0c322b8..cd50ea3 100644
 +        // Scale the extra budget by the retained UTF-8 size before NFC.
 +        const size_t history_bytes =
 +            history.empty() ? 0 : preferences.catj_input_history.size();
-+        const auto deadline = started + std::chrono::milliseconds(2) +
++        const auto budget = std::chrono::milliseconds(2) +
 +            std::chrono::microseconds(6000 * history_bytes / kMaxInputHistoryBytes);
++        const auto deadline =
++            catj_scoring_deadline_for_testing_.value_or(started + budget);
 +        const auto history_context = model_ready && !history.empty()
 +            ? catj_context_model_->PrepareInputHistory(history)
 +            : std::nullopt;
@@ -505,7 +507,7 @@ index 0c322b8..cd50ea3 100644
  bool EngineConverter::GetReadingText(absl::string_view source_text,
                                       std::string* reading) {
    DCHECK(reading);
-@@ -587,6 +861,13 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+@@ -587,6 +863,13 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
    }
    DCHECK_EQ(segments_.conversion_segments_size(), 1);
 
@@ -519,7 +521,7 @@ index 0c322b8..cd50ea3 100644
    // Copy current suggestions so that we can merge
    // prediction/suggestions later
    previous_suggestions_ = segments_.conversion_segment(0);
-@@ -658,6 +939,14 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -658,6 +941,14 @@ bool EngineConverter::Predict(const composer::Composer& composer,
                                    &segments_);
    }
 
@@ -534,7 +536,7 @@ index 0c322b8..cd50ea3 100644
    segment_index_ = 0;
    state_ = PREDICTION;
    UpdateCandidateList();
-@@ -726,6 +1015,9 @@ void EngineConverter::Commit(const composer::Composer& composer,
+@@ -726,6 +1017,9 @@ void EngineConverter::Commit(const composer::Composer& composer,
      return;
    }
 
@@ -544,7 +546,7 @@ index 0c322b8..cd50ea3 100644
    for (size_t i = 0; i < segments_.conversion_segments_size();
         i += GetSegmentSpan(i)) {
      const int cand_idx = GetCandidateIndexForConverter(i);
-@@ -891,6 +1183,13 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -891,6 +1185,13 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
      return;
    }
 
@@ -558,7 +560,7 @@ index 0c322b8..cd50ea3 100644
    for (size_t i = 0; i < segments_to_commit; ++i) {
      // Accumulate the size of i-th segment's key.
      // The caller will remove corresponding characters from the composer.
-@@ -1095,6 +1394,9 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
+@@ -1095,6 +1396,9 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
                                   offset_length)) {
      return;
    }
@@ -568,7 +570,7 @@ index 0c322b8..cd50ea3 100644
 
    UpdateCandidateList();
    // Clears selected index of a focused segment and trailing segments.
-@@ -1336,9 +1638,17 @@ EngineConverter* EngineConverter::Clone() const {
+@@ -1336,9 +1640,17 @@ EngineConverter* EngineConverter::Clone() const {
    return engine_converter;
  }
 
@@ -587,7 +589,7 @@ index 0c322b8..cd50ea3 100644
    state_ = COMPOSITION;
    segment_index_ = 0;
    previous_suggestions_.clear();
-@@ -1359,6 +1669,9 @@ void EngineConverter::SegmentFocus() {
+@@ -1359,6 +1671,9 @@ void EngineConverter::SegmentFocus() {
 
  void EngineConverter::SegmentFix() {
    DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
@@ -598,10 +600,18 @@ index 0c322b8..cd50ea3 100644
            &segments_, segment_index_,
            GetCandidateIndexForConverter(segment_index_))) {
 diff --git a/src/engine/engine_converter.h b/src/engine/engine_converter.h
-index 6d061cf..f3db008 100644
+index 6d061cf..f0a630e 100644
 --- a/src/engine/engine_converter.h
 +++ b/src/engine/engine_converter.h
-@@ -52,6 +52,11 @@
+@@ -32,6 +32,7 @@
+ #ifndef MOZC_ENGINE_ENGINE_CONVERTER_H_
+ #define MOZC_ENGINE_ENGINE_CONVERTER_H_
+
++#include <chrono>
+ #include <cstddef>
+ #include <cstdint>
+ #include <limits>
+@@ -52,6 +53,11 @@
  #include "transliteration/transliteration.h"
 
  namespace mozc {
@@ -613,7 +623,7 @@ index 6d061cf..f3db008 100644
  namespace engine {
 
  // Class handling ConverterInterface with a session state.  This class
-@@ -61,7 +66,9 @@ class EngineConverter : public EngineConverterInterface {
+@@ -61,7 +67,9 @@ class EngineConverter : public EngineConverterInterface {
    EngineConverter(std::shared_ptr<const ConverterInterface> converter,
                    std::shared_ptr<const commands::Request> request,
                    std::shared_ptr<const config::Config> config);
@@ -624,7 +634,7 @@ index 6d061cf..f3db008 100644
    EngineConverter(const EngineConverter&) = delete;
 
    // Checks if the current state is in the state bitmap.
-@@ -76,6 +83,10 @@ class EngineConverter : public EngineConverterInterface {
+@@ -76,6 +84,10 @@ class EngineConverter : public EngineConverterInterface {
    // conversion.
    const ConversionPreferences& conversion_preferences() const override;
 
@@ -635,7 +645,7 @@ index 6d061cf..f3db008 100644
    // Sends a conversion request to the converter.
    // Brings base class overloads into scope to avoid name hiding.
    using EngineConverterInterface::Convert;
-@@ -274,6 +285,17 @@ class EngineConverter : public EngineConverterInterface {
+@@ -274,6 +286,20 @@ class EngineConverter : public EngineConverterInterface {
 
    friend class EngineConverterTest;
 
@@ -646,6 +656,9 @@ index 6d061cf..f3db008 100644
 +  void NoteCatjExplicitChoice(size_t index);
 +  void CaptureCatjCommit(size_t count);
 +
++  // Unset outside tests. Each converter uses its own scoring budget.
++  std::optional<std::chrono::steady_clock::time_point>
++      catj_scoring_deadline_for_testing_;
 +  std::vector<catj::Correction> catj_initial_choices_;
 +  std::vector<catj::Correction> catj_committed_corrections_;
 +#endif
@@ -653,7 +666,7 @@ index 6d061cf..f3db008 100644
    // Resets the result value stored at the previous command.
    void ResetResult();
 
-@@ -399,6 +421,7 @@ class EngineConverter : public EngineConverterInterface {
+@@ -399,6 +425,7 @@ class EngineConverter : public EngineConverterInterface {
 
    std::shared_ptr<const commands::Request> request_;
    std::shared_ptr<const config::Config> config_;
@@ -719,10 +732,35 @@ index f8e3b43..963ed50 100644
    virtual bool Convert(const composer::Composer& composer,
                         const commands::Context& context,
 diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
-index 007fa62..09b4a88 100644
+index 007fa62..f9515fc 100644
 --- a/src/engine/engine_converter_test.cc
 +++ b/src/engine/engine_converter_test.cc
-@@ -429,6 +429,209 @@ class EngineConverterTest : public testing::TestWithTempUserProfile {
+@@ -36,6 +36,7 @@
+ #include "engine/engine_converter.h"
+
+ #include <array>
++#include <chrono>
+ #include <cstddef>
+ #include <cstdint>
+ #include <iterator>
+@@ -109,6 +110,16 @@ void AddSegmentWithSingleCandidate(Segments* segments, absl::string_view key,
+
+ class EngineConverterTest : public testing::TestWithTempUserProfile {
+  protected:
++#ifdef _WIN32
++  using ScoringTime = std::chrono::steady_clock::time_point;
++
++  // Separate ranking and timeout assertions from wall-clock scheduling.
++  static void SetCatjScoringDeadline(EngineConverter& converter,
++                                     ScoringTime deadline) {
++    converter.catj_scoring_deadline_for_testing_ = deadline;
++  }
++#endif
++
+   void SetUp() override {
+     config_ = std::make_shared<Config>();
+     config_->set_use_cascading_window(true);
+@@ -429,6 +440,242 @@ class EngineConverterTest : public testing::TestWithTempUserProfile {
  #define EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, indices) \
    EXPECT_PRED_FORMAT2(ExpectSelectedCandidateIndices, converter, indices);
 
@@ -761,6 +799,7 @@ index 007fa62..09b4a88 100644
 +      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 +
 +  EngineConverter converter(mock_converter, request_, config_);
++  SetCatjScoringDeadline(converter, ScoringTime::max());
 +  Context context;
 +  context.set_input_field_type(Context::NORMAL);
 +  context.set_catj_preceding_utf16le("");
@@ -830,6 +869,7 @@ index 007fa62..09b4a88 100644
 +      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 +
 +  EngineConverter converter(mock_converter, request_, config_);
++  SetCatjScoringDeadline(converter, ScoringTime::max());
 +  Context context;
 +  context.set_input_field_type(Context::NORMAL);
 +  context.set_catj_preceding_utf16le("x\0", 2);
@@ -878,6 +918,7 @@ index 007fa62..09b4a88 100644
 +      SCOPED_TRACE(explicit_prediction);
 +      SCOPED_TRACE(has_history);
 +      EngineConverter converter(mock_converter, request_, config_);
++      SetCatjScoringDeadline(converter, ScoringTime::max());
 +      std::string preview;
 +      ConversionPreferences preferences = converter.conversion_preferences();
 +      preferences.catj_context = &field;
@@ -894,6 +935,35 @@ index 007fa62..09b4a88 100644
 +      EXPECT_EQ(preview.find("入力履歴を使用") != std::string::npos, has_history);
 +    }
 +  }
++}
++
++TEST_F(EngineConverterTest, CatjPredictionKeepsOrderWhenScoringExpires) {
++  const auto mock_converter = std::make_shared<MockConverter>();
++  composer_->InsertCharacterPreedit(kChars_Aiueo);
++  Segments segments;
++  SetAiueo(&segments);
++  FillT13Ns(&segments, composer_.get());
++  EXPECT_CALL(*mock_converter, StartPrediction(_, _))
++      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
++
++  EngineConverter converter(mock_converter, request_, config_);
++  SetCatjScoringDeadline(converter, ScoringTime::min());
++  Context field;
++  field.set_input_field_type(Context::NORMAL);
++  std::string preview;
++  ConversionPreferences preferences = converter.conversion_preferences();
++  preferences.catj_context = &field;
++  preferences.catj_input_history = "アイウエオ";
++  preferences.catj_context_preview = &preview;
++
++  ASSERT_TRUE(converter.Suggest(*composer_, Context::default_instance(),
++                                preferences));
++  const Segment& result = GetSegments(converter).conversion_segment(0);
++  ASSERT_EQ(result.candidates_size(), 2);
++  EXPECT_EQ(result.candidate(0).value, kChars_Aiueo);
++  EXPECT_EQ(result.candidate(1).value, "アイウエオ");
++  EXPECT_EQ(preview, "変換に使った文脈\r\n［文脈の使用なし］"
++                     "処理時間内に採点できませんでした");
 +}
 +
 +TEST_F(EngineConverterTest, CatjInputHistoryIsUnavailableForProtectedPrediction) {
@@ -918,6 +988,7 @@ index 007fa62..09b4a88 100644
 +    config_->set_history_learning_level(i == 4 ? Config::NO_HISTORY
 +                                               : Config::DEFAULT_HISTORY);
 +    EngineConverter converter(mock_converter, request_, config_);
++    SetCatjScoringDeadline(converter, ScoringTime::max());
 +    ConversionPreferences preferences = converter.conversion_preferences();
 +    preferences.catj_context = &context;
 +    preferences.catj_input_history = history;

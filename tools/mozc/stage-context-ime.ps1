@@ -64,13 +64,14 @@ if ($null -eq $model) { return }
 
 Apply-CatjPatch 'catj-brand.patch'
 Apply-CatjPatch 'catj-context-licenses.patch'
-# Older staged 6381 trees have the original session and TSF code. This
-# delta is independent of the normal patches and applies only to those trees.
-$upgrade = Join-Path $PSScriptRoot 'catj-upgrade-6381.patch'
-git -C $checkout apply --check --whitespace=error $upgrade 2>$null
-if ($LASTEXITCODE -eq 0) {
+# Update older staged sources before checking the full component patches.
+# The 6381 session/TSF update and the 6382 engine update touch separate files.
+foreach ($version in 6381, 6382) {
+    $upgrade = Join-Path $PSScriptRoot "catj-upgrade-$version.patch"
+    git -C $checkout apply --check --whitespace=error $upgrade 2>$null
+    if ($LASTEXITCODE -ne 0) { continue }
     git -C $checkout apply --whitespace=error $upgrade
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot update the staged 6381 sources.' }
+    if ($LASTEXITCODE -ne 0) { throw "Cannot update the staged $version sources." }
 }
 
 # Each patch owns one set of Mozc files. No version-based patch ordering.

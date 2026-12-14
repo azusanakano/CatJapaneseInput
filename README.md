@@ -171,7 +171,7 @@ pwsh -NoProfile -File .\tools\mozc\verify-context-ime.ps1 -MozcCheckout $mozcChe
 
 検証スクリプトはパッケージ用チェックアウトに変更を2回適用し、辞書とモデルの SHA-256 の対応、C++ と Node.js のテスト、`test/fixtures/mozc-*.tsv` の変換結果を確認します。各 TSV には別々の一時プロファイルを使います。`-BaselineCheckout` は未改修の変換器を使う採取テスト用です。`-BuildMsi` を付けると最後に MSI を作成し、製品名、バージョン、x64 の指定を確認して SHA-256 を表示します。インストールは行いません。
 
-Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の C++ ファイルは `native/mozc` に置いています。固定コミットの原本と、従来の 6381 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、6381 からの更新を試します。
+Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の C++ ファイルは `native/mozc` に置いています。固定コミットの原本と、従来の 6381 または 6382 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、6381・6382 からの更新を試します。
 
 メモ帳で「川を渡るため、橋を探した。」または「夕食のため、箸を探した。」を1行目に置き、2行目で `h a s h i` → Space を押して先頭候補を比べます。ブラウザーでは、検証用ページを Edge または Chrome で開き、空の返信欄で同じ操作を試せます。URL の末尾に `?target=bridge` を付けると、欄の直上の発言が橋の話に切り替わります。同梱モデルは合成例で訓練した動作確認用です。[ブラウザーの検証用ページ](test/fixtures/caret-context-browser.html)
 
