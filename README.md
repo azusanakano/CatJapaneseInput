@@ -171,6 +171,8 @@ pwsh -NoProfile -File .\tools\mozc\verify-context-ime.ps1 -MozcCheckout $mozcChe
 
 検証スクリプトはパッケージ用チェックアウトに変更を2回適用し、辞書とモデルの SHA-256 の対応、C++ と Node.js のテスト、`test/fixtures/mozc-*.tsv` の変換結果を確認します。各 TSV には別々の一時プロファイルを使います。`-BaselineCheckout` は未改修の変換器を使う採取テスト用です。`-BuildMsi` を付けると最後に MSI を作成し、製品名、バージョン、x64 の指定を確認して SHA-256 を表示します。インストールは行いません。
 
+Windows の `session_handler_main --test` では、ビルド中の CPU 負荷に左右されず候補順位を検証できるよう、文脈・入力履歴・訂正履歴による採点の時間制限を外します。期限切れ時に元の候補順を保つ動作は C++ のテストで検証します。通常の実行と製品版では従来の時間制限が有効です。
+
 Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の C++ ファイルは `native/mozc` に置いています。固定コミットの原本と、従来の 6381 または 6382 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、6381・6382 からの更新を試します。
 
 メモ帳で「川を渡るため、橋を探した。」または「夕食のため、箸を探した。」を1行目に置き、2行目で `h a s h i` → Space を押して先頭候補を比べます。ブラウザーでは、検証用ページを Edge または Chrome で開き、空の返信欄で同じ操作を試せます。URL の末尾に `?target=bridge` を付けると、欄の直上の発言が橋の話に切り替わります。同梱モデルは合成例で訓練した動作確認用です。[ブラウザーの検証用ページ](test/fixtures/caret-context-browser.html)
@@ -204,6 +206,19 @@ node tools/evaluate.mjs evaluation-capture.jsonl --product --model model.json
 採取前は全文の `acceptedTexts` を付けておけば、分割が予想と異なる結果も評価できます。採取後、対応が確認できた変換例にだけ `"targets":[["箸","を","取る"]]` のように文節順のラベルを付けます。許容する文節列が複数あれば、それぞれを配列として並べます。
 
 訂正操作は、採取した通常候補列を使って、下キー相当の候補移動、右キー相当の文節移動、確定を数える試算です。未達の操作数には `--operation-limit`（既定40）を計上します。実際の TSF では、予測の確定キー、同一表記の扱い、文字種候補の表示に別の規則があるため、実アプリのキー操作数を測るには打鍵試験が必要です。
+
+## 訂正学習を評価する
+
+合成データを使い、候補の選び直しや打ち直しの前後で、正解候補の順位と確定までの操作数を比較します。別の文脈で誤った候補を先頭に上げた例も集計します。個人の入力履歴は使用しません。
+
+Windows では Visual Studio 2022 の x64 Native Tools Command Prompt で、リポジトリのルートから実行します。Node.js 24 と C++ ビルドツールが必要です。
+
+```powershell
+node tools/evaluate-corrections.mjs --output corrections.json
+node --test test/corrections.test.mjs
+```
+
+[測定条件と指標](docs/benchmarks/correction-evaluation.md)・[3.35.6382.100 の評価結果](docs/benchmarks/correction-6382.md)
 
 ## 小型モデルを学習する
 

@@ -40,9 +40,10 @@ try {
     & $stage -MozcCheckout $checkout -ModelPath $model
     Invoke-TestGit diff --exit-code --stat
 
-    # Recreate each supported staged tree and compare its upgrade to a fresh stage.
-    foreach ($version in 6382, 6381) {
-        foreach ($delta in 6382..$version) {
+    # Recreate both 6382 revisions and the 6381 tree, newest first.
+    $rollbacks = '6382-context', '6382', '6381'
+    for ($i = 0; $i -lt $rollbacks.Count; $i++) {
+        foreach ($delta in $rollbacks[0..$i]) {
             Invoke-TestGit apply --reverse (Join-Path $repo "tools/mozc/catj-upgrade-$delta.patch")
         }
         & $stage -MozcCheckout $checkout -ModelPath $model

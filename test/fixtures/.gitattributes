@@ -1,0 +1,2 @@
+# The correction report records the SHA-256 of the input bytes.
+corrections.jsonl text eol=lf

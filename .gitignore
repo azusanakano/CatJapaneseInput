@@ -1,0 +1,8 @@
+# ローカルのベンチマーク結果と一時ビルド
+CatjResults-*/
+cjb-*/
+CatjHistoryBench-*.exe
+/corrections.json
+
+# 取り込み済みの評価ツールの元アーカイブ
+/CatJapaneseInput-6382-eval.zip

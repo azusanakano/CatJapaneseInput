@@ -747,6 +747,24 @@ index 79c9d2f..d999e93 100644
    std::unique_ptr<SessionMap> session_map_;
  #ifndef MOZC_DISABLE_SESSION_WATCHDOG
    std::optional<SessionWatchDog> session_watch_dog_;
+diff --git a/src/session/session_handler_main.cc b/src/session/session_handler_main.cc
+index 4718077..75cdd0e 100644
+--- a/src/session/session_handler_main.cc
++++ b/src/session/session_handler_main.cc
+@@ -236,6 +236,13 @@ int main(int argc, char** argv) {
+     std::cout << "engine init error" << std::endl;
+     return 1;
+   }
++#ifdef _WIN32
++  // TSV assertions check ranking independently of build load. The interpreter
++  // creates its first session in the constructor, so configure the engine first.
++  if (is_test) {
++    (*engine)->DisableCatjScoringTimeoutForTesting();
++  }
++#endif
+   mozc::session::SessionHandlerInterpreter handler(*std::move(engine));
+
+   std::string line;
 diff --git a/src/session/session_server.cc b/src/session/session_server.cc
 index 0f989ee..7963326 100644
 --- a/src/session/session_server.cc
