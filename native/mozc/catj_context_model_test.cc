@@ -39,6 +39,17 @@ std::string Utf16Le(std::u16string_view text) {
 }
 
 void CheckInputHistory(const ContextModel& model) {
+  using mozc::catj::NormalizeInputHistory;
+  Check(NormalizeInputHistory("か\u3099") == "が", "ordinary dakuten failed");
+  Check(!NormalizeInputHistory("\xFF"), "invalid history accepted");
+  std::string run;
+  for (int i = 0; i < 32; ++i) run.append("\u0315\u0300");
+  Check(NormalizeInputHistory(run + "字" + run) == NormalizeNfc(run + "字" + run),
+        "normal marks must still be ordered by NFC");
+  Check(!NormalizeInputHistory(run + "\u0300"), "excess marks accepted");
+  std::string stress;
+  for (int i = 0; i < 256; ++i) stress += run;
+  Check(!NormalizeInputHistory(stress), "32 KiB of marks accepted");
   using mozc::catj::ContextLines;
   using mozc::catj::LineState;
   Check(!model.PrepareInputHistory("\r\n\u2028\u2029"),

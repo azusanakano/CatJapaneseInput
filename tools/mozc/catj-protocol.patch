@@ -1,5 +1,5 @@
 diff --git a/src/client/client.cc b/src/client/client.cc
-index e794a7e..8e6cd00 100644
+index e794a7e..bf4d223 100644
 --- a/src/client/client.cc
 +++ b/src/client/client.cc
 @@ -248,9 +248,7 @@ void Client::DumpHistorySnapshot(const absl::string_view filename,
@@ -23,7 +23,20 @@ index e794a7e..8e6cd00 100644
        break;
      }
    }
-@@ -390,8 +389,30 @@ bool Client::EnsureCallCommand(commands::Input* input,
+@@ -383,6 +382,12 @@ bool Client::CheckVersionOrRestartServer() {
+
+ bool Client::EnsureCallCommand(commands::Input* input,
+                                commands::Output* output) {
++  if (input->context().has_catj_private_input()) {
++    catj_private_input_ = input->context().catj_private_input();
++    if (catj_private_input_) history_inputs_.clear();
++  } else if (catj_private_input_) {
++    input->mutable_context()->set_catj_private_input(true);
++  }
+   if (!EnsureSession()) {
+     LOG(ERROR) << "EnsureSession failed";
+     return false;
+@@ -390,8 +395,31 @@ bool Client::EnsureCallCommand(commands::Input* input,
 
    InitInput(input);
    output->set_id(0);
@@ -32,6 +45,7 @@ index e794a7e..8e6cd00 100644
 +  if (input->has_command() &&
 +      input->command().type() ==
 +          commands::SessionCommand::CATJ_RECORD_CONFIRMED_TEXT) {
++    if (catj_private_input_) return false;
 +    // Delivery can fail after the server accepted the append. Do not retry.
 +    return CallAndCheckVersion(*input, output) && output->id() == input->id() &&
 +           output->consumed();
@@ -56,7 +70,18 @@ index e794a7e..8e6cd00 100644
      LOG(ERROR) << "Call command failed";
    } else if (output->id() != input->id()) {  // invalid ID
      LOG(ERROR) << "Session id is void. re-issue session id";
-@@ -541,7 +562,12 @@ bool Client::SetConfig(const config::Config& config) {
+@@ -403,6 +431,10 @@ bool Client::EnsureCallCommand(commands::Input* input,
+     return false;
+   }
+
++  // Never replay, retain, or dump private keys, including on IPC failure.
++  if (catj_private_input_) {
++    return delivered && output->id() == input->id();
++  }
+   if (server_status_ == SERVER_SHUTDOWN ||
+       server_status_ == SERVER_INVALID_SESSION) {
+     if (EnsureSession()) {
+@@ -541,11 +573,21 @@ bool Client::SetConfig(const config::Config& config) {
  }
 
  bool Client::ClearUserHistory() {
@@ -70,7 +95,17 @@ index e794a7e..8e6cd00 100644
  }
 
  bool Client::ClearUserPrediction() {
-@@ -631,7 +657,7 @@ bool Client::CallAndCheckVersion(const commands::Input& input,
+-  return CallCommand(commands::Input::CLEAR_USER_PREDICTION);
++  commands::Input input;
++  InitInput(&input);
++  input.set_type(commands::Input::CLEAR_USER_PREDICTION);
++  commands::Output output;
++  return Call(input, &output) &&
++         output.error_code() == commands::Output::SESSION_SUCCESS;
+ }
+
+ bool Client::Shutdown() {
+@@ -631,7 +673,7 @@ bool Client::CallAndCheckVersion(const commands::Input& input,
  }
 
  bool Client::Call(const commands::Input& input, commands::Output* output) {
@@ -79,7 +114,7 @@ index e794a7e..8e6cd00 100644
 
    // don't repeat Call() if the status is either
    // SERVER_FATAL, SERVER_TIMEOUT, or SERVER_BROKEN_MESSAGE
-@@ -692,7 +718,7 @@ bool Client::Call(const commands::Input& input, commands::Output* output) {
+@@ -692,7 +734,7 @@ bool Client::Call(const commands::Input& input, commands::Output* output) {
    }
 
    if (!client->Call(request, &response_, timeout_)) {
@@ -88,7 +123,7 @@ index e794a7e..8e6cd00 100644
      if (client->GetLastIPCError() == IPC_TIMEOUT_ERROR) {
        server_status_ = SERVER_TIMEOUT;
      } else {
-@@ -703,8 +729,7 @@ bool Client::Call(const commands::Input& input, commands::Output* output) {
+@@ -703,8 +745,7 @@ bool Client::Call(const commands::Input& input, commands::Output* output) {
    }
 
    if (!output->ParseFromString(response_)) {
@@ -98,7 +133,7 @@ index e794a7e..8e6cd00 100644
      server_status_ = SERVER_BROKEN_MESSAGE;
      return false;
    }
-@@ -715,7 +740,7 @@ bool Client::Call(const commands::Input& input, commands::Output* output) {
+@@ -715,7 +756,7 @@ bool Client::Call(const commands::Input& input, commands::Output* output) {
           server_status_ == SERVER_UNKNOWN /* during StartServer() */)
        << " " << server_status_;
 
@@ -108,7 +143,7 @@ index e794a7e..8e6cd00 100644
    return true;
  }
 diff --git a/src/protocol/commands.proto b/src/protocol/commands.proto
-index 8f1c972..ef98ca6 100644
+index 8f1c972..be4e46c 100644
 --- a/src/protocol/commands.proto
 +++ b/src/protocol/commands.proto
 @@ -452,6 +452,9 @@ message SessionCommand {
@@ -157,7 +192,7 @@ index 8f1c972..ef98ca6 100644
  message Context {
    // Former part of surrounding text.
    optional string preceding_text = 1;
-@@ -536,6 +568,28 @@ message Context {
+@@ -536,6 +568,32 @@ message Context {
    // should update the revision whenever the input focus is changed.
    optional int32 revision = 5 [default = 0];
 
@@ -182,11 +217,15 @@ index 8f1c972..ef98ca6 100644
 +  // was deleted at this caret, and the UTF-16 offset where that suffix began.
 +  optional uint64 catj_replaced_commit_id = 14;
 +  optional uint32 catj_replaced_offset_utf16 = 15 [default = 0];
++  // TSF sets this explicitly on both key paths, including false on return.
++  optional bool catj_private_input = 16;
++  // External edits invalidate history segments independently of commit ACKs.
++  optional uint32 catj_document_revision = 17;
 +
    // Repeated fields to be used for experimental features.
    repeated string experimental_features = 100;
  }
-@@ -1352,7 +1406,7 @@ message DeletionRange {
+@@ -1352,7 +1410,7 @@ message DeletionRange {
    optional int32 length = 2;
  }
 
@@ -195,7 +234,7 @@ index 8f1c972..ef98ca6 100644
  message Output {
    optional uint64 id = 1 [jstype = JS_STRING];
 
-@@ -1448,6 +1502,14 @@ message Output {
+@@ -1448,6 +1506,14 @@ message Output {
      optional string data_version = 2;
    }
    optional VersionInfo server_version = 26;
@@ -232,3 +271,75 @@ index 7d73537..d96eef2 100644
    //////////////////////////////////////////////////////////////
    //
    // Cloud (300-319)
+diff --git a/src/client/client.h b/src/client/client.h
+index 99e212f..205146c 100644
+--- a/src/client/client.h
++++ b/src/client/client.h
+@@ -253,6 +253,7 @@ class Client : public ClientInterface {
+   uint32_t server_process_id_;
+   std::string server_product_version_;
+   std::vector<commands::Input> history_inputs_;
++  bool catj_private_input_ = false;
+   // List of key combinations used in the direct input mode.
+   std::vector<KeyInformation> direct_mode_keys_;
+   // Remember the composition mode of input session for playback.
+diff --git a/src/client/client_test.cc b/src/client/client_test.cc
+index 08a0e13..db9de8e 100644
+--- a/src/client/client_test.cc
++++ b/src/client/client_test.cc
+@@ -1012,6 +1012,55 @@ class SessionPlaybackTest : public ::testing::Test {
+   SessionPlaybackTestServerLauncher* server_launcher_;
+ };
+
++TEST_F(SessionPlaybackTest, PrivateKeysAndCommandsStayOutOfReplay) {
++  ASSERT_TRUE(SetupConnection(123));
++  commands::Output reply;
++  reply.set_id(123);
++  reply.set_consumed(true);
++  SetMockOutput(reply);
++  commands::Output output;
++  commands::KeyEvent key;
++  key.set_key_code('a');
++  commands::Context field;
++  field.set_catj_private_input(false);
++  ASSERT_TRUE(client_->SendKeyWithContext(key, field, &output));
++  std::vector<commands::Input> history;
++  client_peer().GetHistoryInputs(&history);
++  ASSERT_EQ(history.size(), 1);
++  field.set_catj_private_input(true);
++  ASSERT_TRUE(client_->TestSendKeyWithContext(key, field, &output));
++  ASSERT_TRUE(client_->SendKeyWithContext(key, field, &output));
++  commands::SessionCommand command;
++  command.set_type(commands::SessionCommand::RESET_CONTEXT);
++  ASSERT_TRUE(client_->SendCommand(command, &output));
++  history.clear();
++  client_peer().GetHistoryInputs(&history);
++  EXPECT_TRUE(history.empty());
++  field.set_catj_private_input(false);
++  ASSERT_TRUE(client_->SendKeyWithContext(key, field, &output));
++  client_peer().GetHistoryInputs(&history);
++  ASSERT_EQ(history.size(), 1);
++  EXPECT_FALSE(history.front().context().catj_private_input());
++}
++
++TEST_F(SessionPlaybackTest, ClearingDataRequiresServerSuccess) {
++  ASSERT_TRUE(SetupConnection(123));
++  commands::Output reply;
++  reply.set_id(123);
++  for (const bool history : {false, true}) {
++    for (const bool prediction : {false, true}) {
++      reply.set_error_code(history ? commands::Output::SESSION_SUCCESS
++                                   : commands::Output::SESSION_FAILURE);
++      SetMockOutput(reply);
++      EXPECT_EQ(client_->ClearUserHistory(), history);
++      reply.set_error_code(prediction ? commands::Output::SESSION_SUCCESS
++                                      : commands::Output::SESSION_FAILURE);
++      SetMockOutput(reply);
++      EXPECT_EQ(client_->ClearUserPrediction(), prediction);
++    }
++  }
++}
++
+ // b/2797557
+ TEST_F(SessionPlaybackTest, PushAndResetHistoryWithNoModeTest) {
+   const int mock_id = 123;

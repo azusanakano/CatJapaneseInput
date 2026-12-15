@@ -8,9 +8,11 @@ namespace {
 
 using mozc::catj::Correction;
 using mozc::catj::CorrectionHistory;
-using mozc::catj::MatchesCorrection;
+using mozc::catj::CorrectionContext;
+using mozc::catj::CorrectionMatch;
 using mozc::catj::CommittedSegment;
 using mozc::catj::FindRetypedCorrection;
+using mozc::catj::MatchesCorrection;
 
 void Require(bool ok, const char* description) {
   if (!ok) {
@@ -32,12 +34,20 @@ void TestMatching() {
   Require(entries.size() == 1 && entries[0].reading == "いじでも",
           "store the normalized reading of an explicit correction");
   const auto& correction = entries[0];
-  Require(MatchesCorrection(correction, "いじでも", "ひんいを", "たもつ"),
-          "recall a repeated correction");
-  Require(MatchesCorrection(correction, "イジデモ", "そのひんいを", "まもる"),
+  const auto exact = CorrectionContext::Create("ｲｼﾞﾃﾞﾓ", "ひんいを", "タモツ");
+  Require(exact && exact->Match(correction) == CorrectionMatch::kExact,
+          "recall a repeated correction after reading normalization");
+  Require(MatchesCorrection(correction, "イジデモ", "そのひんいを", ""),
           "recall a correction with a shared preceding suffix");
-  Require(MatchesCorrection(correction, "いじでも", "りそうを", "たもつため"),
+  Require(MatchesCorrection(correction, "いじでも", "", "たもつため"),
           "recall a correction with a shared following prefix");
+  Require(MatchesCorrection(correction, "いじでも", "そのひんいを", "たもつため"),
+          "reuse matching edges when both neighbors are extended");
+  Require(MatchesCorrection(correction, "いじでも", "そのひんいを", "まもる") &&
+              !MatchesCorrection(correction, "いじでも", "ふんいを", "まもる") &&
+              MatchesCorrection(correction, "いじでも", "ふんいを", "") &&
+              !MatchesCorrection(correction, "いじでも", "りそうを", "たもつため"),
+          "distinguish absent and conflicting neighbors at the kana threshold");
   Require(!MatchesCorrection(correction, "いじでも", "ひんい", "まもる") &&
               !MatchesCorrection(correction, "いじでも", "かいしゃを", "ふやす"),
           "do not reuse an interior match or a particle by itself");
@@ -131,6 +141,28 @@ void TestReplacementAndBounds() {
   Require(history.empty(), "clear all of the correction history");
 }
 
+void TestChainedCorrections() {
+  CorrectionHistory history;
+  history.Record({"はし", "橋", "箸", "", ""});
+  history.Record({"ハシ", "箸", "端", "", "", "橋"});
+  Require(history.entries().size() == 1 &&
+              history.entries().front().rejected == "橋" &&
+              history.entries().front().accepted == "端" &&
+              history.entries().front().original_head.empty(),
+          "retain only the original head and the latest choice");
+  CorrectionHistory expected;
+  expected.Record({"はし", "橋", "端", "", ""});
+  Require(history.Serialize() == expected.Serialize(),
+          "chaining requires no change to the CATJC1 format");
+  history.Record({"はし", "端", "端", "", "", "橋"});
+  Require(history.Serialize() == expected.Serialize(),
+          "confirming the displayed head is not another correction");
+  history.Record({"はし", "端", "橋", "", "", "橋"});
+  Require(history.entries().front().rejected == "端" &&
+              history.entries().front().accepted == "橋",
+          "reverting records the reverse preference");
+}
+
 void TestSerialization() {
   CorrectionHistory history;
   auto restored = CorrectionHistory::Deserialize(history.Serialize());
@@ -187,6 +219,7 @@ int main() {
   TestMatching();
   TestRetypedCorrection();
   TestReplacementAndBounds();
+  TestChainedCorrections();
   TestSerialization();
   TestInvalidRecords();
 }

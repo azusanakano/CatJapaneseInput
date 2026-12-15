@@ -150,15 +150,18 @@ test('partial and multi-segment candidates stay in their original slots in both 
   }
 });
 
-test('partial and spanning positives neither train nor improve the conversion oracle', () => {
-  for (const fields of [{ attributes: ['PARTIALLY_KEY_CONSUMED'] }, { convertedSegmentCount: 2 }]) {
+test('partial and out-of-range positives neither train nor improve the conversion oracle', () => {
+  for (const [fields, displayed] of [
+    [{ attributes: ['PARTIALLY_KEY_CONSUMED'] }, 1],
+    [{ convertedSegmentCount: 2 }, 0],
+  ]) {
     const sample = {
       ...conversion(segment([candidate(0, '回答'), candidate(1, '解凍', fields), candidate(2, '解答')])),
       targets: [['解凍']], context: '解凍',
     };
     const { conversion: result } = evaluateCases([sample]);
     assert.equal(result.allCandidateReachable, 0);
-    assert.equal(result.displayedTargetReachable, 1);
+    assert.equal(result.displayedTargetReachable, displayed);
     assert.equal(result.oracle.firstCorrect, 0);
     assert.equal(result.reachableScoringGroups, 0);
     assert.equal(result.threeLines.promoted, 0);

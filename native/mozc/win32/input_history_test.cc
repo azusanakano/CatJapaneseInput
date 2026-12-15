@@ -47,9 +47,11 @@ void ExpectRestored(CatjInputHistory& history, std::string_view expected) {
 
 void WriteStoredHistory(const std::filesystem::path& path,
                         std::string_view text,
-                        const catj::CorrectionHistory* corrections = nullptr) {
-  const std::string_view format =
-      corrections ? "CatjInputHistory2" : "CatjInputHistory1";
+                        const catj::CorrectionHistory* corrections = nullptr,
+                        std::string_view format = {}) {
+  if (format.empty()) {
+    format = corrections ? "CatjInputHistory2" : "CatjInputHistory1";
+  }
   std::string contents;
   if (corrections) {
     for (size_t i = 0; i < 4; ++i) {
@@ -279,6 +281,124 @@ TEST_F(CatjInputHistoryTest, ClearPreventsRestoreWhenTheFileIsLocked) {
   }
   CatjInputHistory history(path_);
   ExpectRestored(history, "消去後の入力");
+}
+
+// Observing two cleanups proves the first read failed before unlocking.
+// No write has been requested yet, so only Restore can remove this file.
+void WaitForRestoreRetry(const std::filesystem::path& path) {
+  auto temporary = path;
+  temporary += L".tmp";
+  for (int i = 0; i < 2; ++i) {
+    ASSERT_TRUE(std::ofstream(temporary, std::ios::binary).put('x').good());
+    const wil::unique_hfind_change changed(FindFirstChangeNotificationW(
+        path.parent_path().c_str(), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME));
+    ASSERT_TRUE(changed);
+    if (std::filesystem::exists(temporary)) {
+      ASSERT_EQ(WaitForSingleObject(changed.get(), 5000), WAIT_OBJECT_0);
+    }
+    ASSERT_FALSE(std::filesystem::exists(temporary));
+  }
+}
+
+TEST_F(CatjInputHistoryTest, RetriesStartupReadAndMergesBothHistoriesOnce) {
+  catj::CorrectionHistory corrections;
+  corrections.Record({"いじ", "維持", "意地", "を", "でも"});
+  WriteStoredHistory(path_, "以前", &corrections);
+  {
+    wil::unique_hfile lock(CreateFileW(path_.c_str(), GENERIC_READ, 0, nullptr,
+                                      OPEN_EXISTING, 0, nullptr));
+    ASSERT_TRUE(lock);
+    CatjInputHistory history(path_);
+    ASSERT_NO_FATAL_FAILURE(WaitForRestoreRetry(path_));
+    ASSERT_TRUE(history.Append("新しい", true));
+    ASSERT_TRUE(history.Append("入力", false));
+    history.RecordCorrection({"はし", "橋", "箸", "", "をとる"},
+                             history.CorrectionGeneration());
+    lock.reset();
+    ExpectRestored(history, "以前\n新しい入力");
+  }
+  CatjInputHistory restored(path_);
+  ExpectRestored(restored, "以前\n新しい入力");
+  const auto snapshot = restored.CorrectionSnapshot();
+  ASSERT_TRUE(snapshot);
+  ASSERT_EQ(snapshot->entries().size(), 2);
+  EXPECT_EQ(snapshot->entries()[0].accepted, "意地");
+  EXPECT_EQ(snapshot->entries()[1].accepted, "箸");
+}
+
+TEST_F(CatjInputHistoryTest, ShutdownNeverReplacesUnreadableHistory) {
+  WriteStoredHistory(path_, "以前");
+  {
+    // Deny reads while still sharing delete access.
+    const wil::unique_hfile lock(CreateFileW(path_.c_str(), GENERIC_READ,
+                                             FILE_SHARE_DELETE, nullptr,
+                                             OPEN_EXISTING, 0, nullptr));
+    ASSERT_TRUE(lock);
+    CatjInputHistory history(path_);
+    ASSERT_TRUE(history.Append("新しい入力", true));
+  }
+  CatjInputHistory restored(path_);
+  ExpectRestored(restored, "以前");
+}
+
+TEST_F(CatjInputHistoryTest, ShutdownRetriesStartupReadBeforeSaving) {
+  WriteStoredHistory(path_, "以前");
+  {
+    wil::unique_hfile lock(CreateFileW(path_.c_str(), GENERIC_READ, 0, nullptr,
+                                      OPEN_EXISTING, 0, nullptr));
+    ASSERT_TRUE(lock);
+    CatjInputHistory history(path_);
+    ASSERT_NO_FATAL_FAILURE(WaitForRestoreRetry(path_));
+    ASSERT_TRUE(history.Append("新しい入力", true));
+    lock.reset();
+  }
+  CatjInputHistory restored(path_);
+  ExpectRestored(restored, "以前\n新しい入力");
+}
+
+TEST_F(CatjInputHistoryTest, ClearSupersedesUnreadableStartupHistory) {
+  catj::CorrectionHistory corrections;
+  corrections.Record({"いじ", "維持", "意地", "を", "でも"});
+  WriteStoredHistory(path_, "以前", &corrections);
+  {
+    wil::unique_hfile lock(CreateFileW(path_.c_str(), GENERIC_READ,
+                                      FILE_SHARE_DELETE, nullptr,
+                                      OPEN_EXISTING, 0, nullptr));
+    ASSERT_TRUE(lock);
+    CatjInputHistory history(path_);
+    ASSERT_NO_FATAL_FAILURE(WaitForRestoreRetry(path_));
+    ASSERT_TRUE(history.Append("消す入力", true));
+    history.RecordCorrection({"はし", "橋", "箸", "", "をとる"},
+                             history.CorrectionGeneration());
+    ASSERT_TRUE(history.Clear());
+    lock.reset();
+    ASSERT_TRUE(history.Append("残す入力", true));
+  }
+  CatjInputHistory restored(path_);
+  ExpectRestored(restored, "残す入力");
+  EXPECT_FALSE(restored.CorrectionSnapshot());
+}
+
+TEST_F(CatjInputHistoryTest, PreservesAnUnknownFormatUntilExplicitClear) {
+  WriteStoredHistory(path_, "以前", nullptr, "CatjInputHistory3");
+  const auto bytes = [this] {
+    std::ifstream file(path_, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(file), {});
+  };
+  const std::string original = bytes();
+  ASSERT_FALSE(original.empty());
+  {
+    CatjInputHistory history(path_);
+    ASSERT_TRUE(history.Append("新しい入力", true));
+  }
+  EXPECT_EQ(bytes(), original);
+  {
+    CatjInputHistory history(path_);
+    ASSERT_TRUE(history.Clear());
+    ASSERT_TRUE(history.Append("残す入力", true));
+  }
+  CatjInputHistory restored(path_);
+  ExpectRestored(restored, "残す入力");
 }
 
 // Deny replacement while allowing the initial read. Wait for the worker to

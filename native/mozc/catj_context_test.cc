@@ -186,6 +186,24 @@ int main() {
             "the preview includes every scored line and both ends of a long line");
   }
   {
+    const std::string tail = std::string(366, 'x') + "［順位変更なし］";
+    auto preview = mozc::catj::FormatInputHistoryPreview(
+        std::string(32000, 'a') + "👩‍👩‍👧‍👦👩‍👩‍👧‍👦" + tail, {}, false);
+    mozc::catj::MarkCorrectionInPreview(preview);
+    Require(preview == "変換に使った文脈［訂正履歴を使用］\r\n［入力履歴を使用］"
+                       "\r\n入力履歴　…👩‍👩‍👧‍👦" + tail,
+            "a correction replaces only the heading and retains recent whole clusters");
+    preview = "変換に使った文脈\r\n［文脈の使用なし］文章を取得できませんでした";
+    mozc::catj::MarkCorrectionInPreview(preview);
+    Require(preview == "変換に使った文脈［訂正履歴を使用］",
+            "a correction alone must not claim no context was used");
+    preview = mozc::catj::FormatInputHistoryPreview("最新", {}, true);
+    mozc::catj::MarkCorrectionInPreview(preview);
+    Require(preview.ends_with("入力履歴　最新") &&
+                preview.starts_with("変換に使った文脈［訂正履歴を使用］"),
+            "a correction after model promotion retains context details");
+  }
+  {
     const std::string long_match = std::string(31, 'x') + "👨‍👩‍👧";
     const std::array<std::string_view, 2> matches = {long_match, "改\n行"};
     const auto preview = mozc::catj::FormatInputHistoryPreview({}, matches, true);

@@ -16,6 +16,9 @@ struct Correction {
   std::string accepted;
   std::string preceding_reading;
   std::string following_reading;
+  // Set only while confirming a choice after an exact correction. Record()
+  // folds this into the rejected/accepted pair before storing it.
+  std::string original_head = {};
 };
 
 struct CommittedSegment {
@@ -51,8 +54,20 @@ class CorrectionHistory {
   std::vector<Correction> entries_;
 };
 
-// Matches a stored correction by reading and adjacent kana. The caller checks
-// that its rejected and accepted forms are valid choices for this segment.
+enum class CorrectionMatch { kNone, kSimilar, kExact };
+
+// Normalize the readings once per segment, independent of history size.
+struct CorrectionContext {
+  std::string reading;
+  std::string preceding;
+  std::string following;
+
+  static std::optional<CorrectionContext> Create(
+      std::string_view reading, std::string_view preceding,
+      std::string_view following);
+  CorrectionMatch Match(const Correction& correction) const;
+};
+
 bool MatchesCorrection(const Correction& correction, std::string_view reading,
                        std::string_view preceding_reading,
                        std::string_view following_reading);

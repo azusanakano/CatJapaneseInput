@@ -97,6 +97,79 @@ test('full-text evaluation can find a path without inventing aligned gold labels
   assert.equal(result.conversion.scoringGroupsWithGold, 0);
 });
 
+test('a two-segment head is displayed and committed once, even if the covered list is empty', () => {
+  const first = segment('とうきょう', '東京大学');
+  Object.assign(first.candidates[0], { reading: 'とうきょうだいがく', convertedSegmentCount: 2 });
+  for (const second of [segment('だいがく', '大学'), segment('だいがく')]) {
+    const sample = { mode: 'conversion', segments: [first, second] };
+    const { conversion } = evaluateCases([{ ...sample, acceptedTexts: ['東京大学'] }]);
+    assert.equal(conversion.baseline.firstCorrect, 1);
+    assert.equal(conversion.baseline.totalOperations, 1);
+    assert.equal(conversion.allCandidateReachable, 1);
+    assert.equal(conversion.displayedTargetReachable, 1);
+    const doubled = evaluateCases([{ ...sample, acceptedTexts: ['東京大学大学'] }]);
+    assert.equal(doubled.conversion.displayedTargetReachable, 0);
+  }
+});
+
+test('Right moves one logical segment after selecting a spanning candidate', () => {
+  const first = segment('とうきょう', '東京', '東京大学');
+  first.candidates[1].convertedSegmentCount = 2;
+  const sample = {
+    mode: 'conversion', segments: [first, segment('だいがく'), segment('こう', '公', '校')],
+    acceptedTexts: ['東京大学校'],
+  };
+  const { conversion } = evaluateCases([sample]);
+  assert.equal(conversion.baseline.firstCorrect, 0);
+  assert.equal(conversion.baseline.totalOperations, 4); // Down, Right, Down, Enter
+  assert.equal(conversion.oracle.totalOperations, 2);
+  for (const fields of [{ consumption: 'partial' }, { attributes: ['COMMAND_CANDIDATE'] }]) {
+    const blocked = structuredClone(sample);
+    Object.assign(blocked.segments[0].candidates[1], fields);
+    const result = evaluateCases([blocked]).conversion;
+    assert.equal(result.displayedTargetReachable, 1);
+    assert.equal(result.allCandidateReachable, 0);
+  }
+});
+
+test('minimum operation counts agree with enumerating split and spanning choices', () => {
+  const segments = [segment('あ', 'AB', 'A', 'ABC'), segment('い', 'Y', 'BX'), segment('う', 'C', 'X')];
+  segments[0].candidates[0].convertedSegmentCount = 2;
+  segments[0].candidates[1].convertedSegmentCount = 0;
+  segments[0].candidates[2].convertedSegmentCount = 3;
+  segments[1].candidates[1].convertedSegmentCount = 2;
+
+  // Walk forward and count Right keys up to the last non-head choice.
+  const costs = new Map();
+  function enumerate(index, text, depth, downs, rights) {
+    if (index === segments.length) {
+      costs.set(text, Math.min(costs.get(text) ?? Infinity, downs + rights + 1));
+      return;
+    }
+    for (const [rank, candidate] of segments[index].candidates.entries()) {
+      enumerate(index + (candidate.convertedSegmentCount || 1), text + candidate.value,
+        depth + 1, downs + rank, rank ? depth : rights);
+    }
+  }
+  enumerate(0, '', 0, 0, 0);
+  for (const [text, cost] of costs) {
+    const { conversion } = evaluateCases([{ mode: 'conversion', segments, acceptedTexts: [text] }]);
+    assert.equal(conversion.baseline.totalOperations, cost, text);
+    assert.equal(conversion.baseline.firstCorrect, Number(cost === 1), text);
+  }
+});
+
+test('a spanning choice cannot silently replace a fixed segment', () => {
+  const first = segment('あ', 'AB', 'A');
+  first.candidates[0].convertedSegmentCount = 2;
+  const segments = [first, { ...segment('い', 'Y'), fixed: true }];
+  const { conversion } = evaluateCases([{ mode: 'conversion', segments, acceptedTexts: ['AB'] }]);
+  assert.equal(conversion.displayedTargetReachable, 1);
+  assert.equal(conversion.allCandidateReachable, 0);
+  const split = evaluateCases([{ mode: 'conversion', segments, acceptedTexts: ['AY'] }]);
+  assert.equal(split.conversion.baseline.totalOperations, 2);
+});
+
 test('evaluates the same model with older slots masked and rejects dictionary drift', () => {
   const sample = {
     mode: 'conversion',

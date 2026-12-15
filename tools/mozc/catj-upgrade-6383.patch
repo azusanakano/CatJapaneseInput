@@ -1,0 +1,25 @@
+diff --git a/src/version.bzl b/src/version.bzl
+index 92ae8e3..7a9b7f9 100644
+--- a/src/version.bzl
++++ b/src/version.bzl
+@@ -32,7 +32,7 @@ MAJOR = 3
+ MINOR = 35
+
+ # BUILD number used for the OSS version.
+-BUILD_OSS = 6382
++BUILD_OSS = 6383
+
+ # Number to be increased. This value may be replaced by other tools.
+ BUILD = BUILD_OSS
+diff --git a/src/win32/tip/BUILD.bazel b/src/win32/tip/BUILD.bazel
+index 726d0df..4681845 100644
+--- a/src/win32/tip/BUILD.bazel
++++ b/src/win32/tip/BUILD.bazel
+@@ -830,6 +830,7 @@ mozc_cc_test(
+     tags = MOZC_TAGS.WIN_ONLY,
+     target_compatible_with = ["@platforms//os:windows"],
+     deps = [
++        ":tip_private_context",
+         ":tip_range_util",
+         ":tip_surrounding_text",
+         ":tip_thread_context",

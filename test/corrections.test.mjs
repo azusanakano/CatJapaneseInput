@@ -132,11 +132,11 @@ describe('native correction replay (fixed candidates)', {
     assert.equal(report.learnedProfiles, 10);
     assert.equal(report.all.cases, 40);
     assert.equal(report.all.before.firstCorrect, 20);
-    assert.equal(report.all.after.firstCorrect, 31);
+    assert.equal(report.all.after.firstCorrect, 34);
     assert.equal(report.all.before.meanRank, 69 / 39);
-    assert.equal(report.all.after.meanRank, 51 / 39);
+    assert.equal(report.all.after.meanRank, 47 / 39);
     assert.equal(report.all.before.operations, 127);
-    assert.equal(report.all.after.operations, 99);
+    assert.equal(report.all.after.operations, 92);
     assert.equal(report.repeat.after.firstCorrect, 10);
     assert.equal(report.transfer.after.missing, 1);
     assert.equal(report.cases.find(r => r.id === 'seat/2').after.operations, 40);
@@ -149,17 +149,22 @@ describe('native correction replay (fixed candidates)', {
     assert.equal(limited.all.after.unfinished, 0);
   });
 
-  test('characterizes the 6382 one-sided collision and short-anchor boundary', () => {
+  test('blocks the five one-sided collisions while retaining supported transfers', () => {
     assert.equal(report.controls.cases, 20);
     assert.equal(report.controls.unlearned, 0);
     assert.equal(report.controls.eligible, 19);
-    assert.equal(report.controls.mislearningRate, 5 / 19);
-    assert.equal(report.controls.after.wrongChoiceRate, 5 / 20);
+    assert.equal(report.controls.mislearningRate, 0);
+    assert.equal(report.controls.after.wrongChoiceRate, 0);
     assert.equal(report.distinct.harmed, 0);
-    assert.equal(report.overlap.harmed, 5);
+    assert.equal(report.overlap.cases, 5);
+    assert.equal(report.overlap.harmed, 0);
+    assert.equal(report.transfer.after.firstCorrect, 5);
+    assert.deepEqual(report.cases
+      .filter(r => r.group === 'transfer' && !r.before.correct && r.after.correct)
+      .map(r => r.id), ['poem/2', 'thaw/2', 'return/2', 'cut/2']);
     assert.equal(report.cases.find(r => r.id === 'short/2').after.rank, 2);
-    assert.equal(report.cases.find(r => r.id === 'nose/3').after.first, '鼻');
-    assert.equal(report.cases.find(r => r.id === 'chopsticks/3').after.rank, 3); // swap, not rotation
+    assert.equal(report.cases.find(r => r.id === 'nose/3').after.first, '花');
+    assert.equal(report.cases.find(r => r.id === 'chopsticks/3').after.rank, 1);
   });
 
   test('NFC-equivalent promotion counts for rank, accuracy, operation cost and interference', () => {

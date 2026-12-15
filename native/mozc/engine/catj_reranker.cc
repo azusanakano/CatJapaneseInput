@@ -102,21 +102,30 @@ bool IsCatjCorrectionCandidate(const Segment& segment,
          candidate.value.size() <= catj::CorrectionHistory::kMaxFieldBytes;
 }
 
-catj::Correction CatjInitialChoice(const Segments& segments, size_t index) {
+catj::Correction CatjInitialChoice(const Segments& segments, size_t index,
+                                   CatjAppliedCorrection applied) {
   const Segment& segment = segments.conversion_segment(index);
   if (IsFixed(segment) || segment.candidates_size() == 0 ||
       !IsCatjCorrectionCandidate(segment, segment.candidate(0))) {
     return {};
   }
   const auto [previous, next] = NeighborReadings(segments, index);
-  return {std::string(segment.key()), segment.candidate(0).value, {},
-          std::string(previous), std::string(next)};
+  catj::Correction choice{std::string(segment.key()), segment.candidate(0).value,
+                          {}, std::string(previous), std::string(next)};
+  if (applied.segment_index == index && applied.original_slot > 0 &&
+      applied.original_slot < segment.candidates_size()) {
+    choice.original_head = segment.candidate(applied.original_slot).value;
+  }
+  return choice;
 }
 
 bool TryRerankCatjCorrection(Segments& segments,
                              const catj::CorrectionHistory& history,
-                             std::chrono::steady_clock::time_point deadline) {
+                             std::chrono::steady_clock::time_point deadline,
+                             CatjAppliedCorrection* applied) {
+  if (applied) *applied = {};
   const auto entries = history.entries();
+  if (entries.empty()) return false;
   const auto timed_out = [deadline] {
     return std::chrono::steady_clock::now() >= deadline;
   };
@@ -130,20 +139,23 @@ bool TryRerankCatjCorrection(Segments& segments,
       continue;
     }
     const auto [previous, next] = NeighborReadings(segments, index);
+    const auto context = catj::CorrectionContext::Create(segment.key(), previous, next);
+    if (!context) continue;
     const auto normalized_head = catj::NormalizeNfc(segment.candidate(0).value);
     if (!normalized_head) continue;
     const std::string_view head = *normalized_head;
+    auto best = catj::CorrectionMatch::kNone;
+    int promote = 0;
     for (auto item = entries.rbegin(); item != entries.rend(); ++item) {
       if (timed_out()) return false;
       const bool affirms_head = item->accepted == head;
-      if ((!affirms_head && item->rejected != head) ||
-          !catj::MatchesCorrection(*item, segment.key(), previous, next)) {
-        continue;
-      }
+      if (!affirms_head && item->rejected != head) continue;
+      const auto match = context->Match(*item);
+      // Newest wins at equal specificity, even if it affirms the head.
+      if (match <= best) continue;
 
       const std::string_view other =
           affirms_head ? item->rejected : item->accepted;
-      bool found_other = false;
       for (int candidate_index = 1; candidate_index < segment.candidates_size();
            ++candidate_index) {
         if (timed_out()) return false;
@@ -153,15 +165,19 @@ bool TryRerankCatjCorrection(Segments& segments,
           const auto normalized = catj::NormalizeNfc(candidate.value);
           if (!normalized || *normalized != other) continue;
         }
-        found_other = true;
-        if (affirms_head) break;
-        segments.mutable_conversion_segment(index)->swap_candidates(
-            0, candidate_index);
-        return true;
+        best = match;
+        promote = affirms_head ? 0 : candidate_index;
+        break;
       }
-      // A correction affirming the head also supersedes conflicting older ones.
-      if (found_other) break;
+      if (best == catj::CorrectionMatch::kExact) break;
     }
+    if (promote == 0) continue;
+    if (timed_out()) return false;
+    segments.mutable_conversion_segment(index)->swap_candidates(0, promote);
+    if (applied && best == catj::CorrectionMatch::kExact) {
+      *applied = {index, promote};
+    }
+    return true;
   }
   return false;
 }

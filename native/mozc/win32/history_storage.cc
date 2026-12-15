@@ -84,68 +84,83 @@ CatjHistoryStorage::Snapshot CatjHistoryStorage::Restore() const {
   DeleteIfPresent(temporary_);
   if (GetFileAttributesW(marker_.c_str()) != INVALID_FILE_ATTRIBUTES) {
     Clear();
-    return {};
+    return {RestoreStatus::kCleared, {}, {}};
   }
   if (!IsMissing(GetLastError())) {
-    return {};
+    return {RestoreStatus::kRetry, {}, {}};
   }
 
   const wil::unique_hfile file(CreateFileW(
       path_.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
   if (!file) {
-    return {};
+    const auto status = IsMissing(GetLastError()) ? RestoreStatus::kMissing
+                                                  : RestoreStatus::kRetry;
+    return {status, {}, {}};
   }
   LARGE_INTEGER file_size;
-  if (!GetFileSizeEx(file.get(), &file_size) || file_size.QuadPart <= 0 ||
-      file_size.QuadPart > kMaxFileBytes) {
-    return {};
+  if (!GetFileSizeEx(file.get(), &file_size)) {
+    return {RestoreStatus::kRetry, {}, {}};
+  }
+  if (file_size.QuadPart <= 0) {
+    return {RestoreStatus::kCorrupt, {}, {}};
+  }
+  if (file_size.QuadPart > kMaxFileBytes) {
+    return {RestoreStatus::kUnsupported, {}, {}};
   }
   std::vector<BYTE> ciphertext(static_cast<size_t>(file_size.QuadPart));
   DWORD bytes_read = 0;
   if (!ReadFile(file.get(), ciphertext.data(),
                 static_cast<DWORD>(ciphertext.size()), &bytes_read, nullptr) ||
       bytes_read != ciphertext.size()) {
-    return {};
+    return {RestoreStatus::kRetry, {}, {}};
   }
 
   DATA_BLOB encrypted = {bytes_read, ciphertext.data()};
   DATA_BLOB decrypted = {};
   if (!CryptUnprotectData(&encrypted, nullptr, nullptr, nullptr, nullptr,
                           CRYPTPROTECT_UI_FORBIDDEN, &decrypted)) {
-    return {};
+    const auto status = GetLastError() == ERROR_INVALID_DATA
+                            ? RestoreStatus::kCorrupt
+                            : RestoreStatus::kRetry;
+    return {status, {}, {}};
   }
   const wil::unique_hlocal_ptr<BYTE> data(decrypted.pbData);
   if (!data || decrypted.cbData <= kCurrentFormat.size() ||
       decrypted.cbData > kMaxFileBytes) {
-    return {};
+    return {RestoreStatus::kCorrupt, {}, {}};
   }
   const std::string_view format(reinterpret_cast<const char*>(data.get()),
                                 kCurrentFormat.size());
   if (format != kLegacyFormat && format != kCurrentFormat) {
-    return {};
+    return {RestoreStatus::kUnsupported, {}, {}};
   }
 
   Decompressor decompressor;
   if (!CreateDecompressor(COMPRESS_ALGORITHM_XPRESS, nullptr,
                           decompressor.put())) {
-    return {};
+    return {RestoreStatus::kRetry, {}, {}};
   }
   std::vector<char> payload(format == kLegacyFormat ? kMaxReadableTextBytes
                                                     : kMaxPayloadBytes);
   SIZE_T payload_size = 0;
   if (!Decompress(decompressor.get(), data.get() + format.size(),
                   decrypted.cbData - format.size(), payload.data(),
-                  payload.size(), &payload_size) ||
-      payload_size > payload.size()) {
-    return {};
+                  payload.size(), &payload_size)) {
+    const auto status = GetLastError() == ERROR_BAD_COMPRESSION_BUFFER
+                            ? RestoreStatus::kCorrupt
+                            : RestoreStatus::kRetry;
+    return {status, {}, {}};
+  }
+  if (payload_size > payload.size()) {
+    return {RestoreStatus::kUnsupported, {}, {}};
   }
 
   std::string_view text(payload.data(), payload_size);
   std::optional<catj::CorrectionHistory> corrections;
   if (format == kCurrentFormat) {
     if (text.size() < kTextSizeBytes) {
-      return {};
+      return {RestoreStatus::kCorrupt, {}, {}};
     }
     uint32_t text_size = 0;
     for (size_t i = 0; i < kTextSizeBytes; ++i) {
@@ -154,15 +169,18 @@ CatjHistoryStorage::Snapshot CatjHistoryStorage::Restore() const {
     }
     text.remove_prefix(kTextSizeBytes);
     if (text_size > kMaxReadableTextBytes || text_size > text.size()) {
-      return {};
+      return {RestoreStatus::kCorrupt, {}, {}};
     }
     corrections = catj::CorrectionHistory::Deserialize(text.substr(text_size));
+    if (!corrections) {
+      return {RestoreStatus::kUnsupported, {}, {}};
+    }
     text = text.substr(0, text_size);
   }
   if (!strings::IsValidUtf8(text)) {
-    return {};
+    return {RestoreStatus::kCorrupt, {}, {}};
   }
-  return {std::string(text), std::move(corrections)};
+  return {RestoreStatus::kLoaded, std::string(text), std::move(corrections)};
 }
 
 bool CatjHistoryStorage::Save(

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { extractCaretContext } from '../lib/context.mjs';
+import { evaluateCases } from '../lib/evaluate.mjs';
 import { loadModel, trainModel } from '../lib/model.mjs';
 
 const dictionarySha256 = 'a'.repeat(64);
@@ -49,6 +50,22 @@ test('separate output heads can learn different positives with the same input', 
   const [predictedAnswer, predictedThaw] = scores(score, prediction);
   assert(convertedAnswer > convertedThaw);
   assert(predictedThaw > predictedAnswer);
+});
+
+test('training and evaluation require the same well-formed, nonempty set of labels', () => {
+  const sample = { ...example('', '回答', 'prediction'), acceptedTexts: ['回答'] };
+  const options = { dictionarySha256, epochs: 1 };
+  for (const labels of [
+    { targets: null }, { acceptedTexts: null }, { targets: [['回答', '余分']] },
+    { acceptedTexts: [''] }, { targets: [new Array(1)] }, { targets: [], acceptedTexts: [] },
+  ]) {
+    const rows = [{ ...sample, ...labels }];
+    assert.throws(() => trainModel(rows, options), TypeError);
+    assert.throws(() => evaluateCases(rows), TypeError);
+  }
+  const rows = [{ ...sample, targets: [] }, { ...sample, acceptedTexts: undefined }];
+  assert.equal(evaluateCases(rows).prediction.baseline.firstCorrect, 2);
+  assert.deepEqual(trainModel(rows, options).trainedModes, ['prediction']);
 });
 
 test('excludes unaligned and out-of-group positives from training', () => {

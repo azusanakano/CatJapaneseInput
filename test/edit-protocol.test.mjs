@@ -115,6 +115,37 @@ test('cancel of a not-yet-received request blocks late Prepare with the same seq
   assert.equal(server.receive('prepare', { ...request, sequence: 2 }).status, 'prepared');
 });
 
+test('incomplete or malformed bindings on both ends cannot start or reserve an edit', () => {
+  const { client, server, getBinding, setBinding, log } = setup();
+  const valid = getBinding();
+  const invalid = [
+    ...Object.keys(valid).map(key => ({ [key]: undefined })),
+    { fieldId: '' }, { fieldId: 1 }, { focus: -1 }, { document: 0.5 },
+    { reading: Number.MAX_SAFE_INTEGER + 1 }, { composition: '1' },
+    { privacy: 'PASSWORD' }, { privacy: 'other' },
+  ];
+  for (const change of invalid) {
+    setBinding({ ...valid, ...change });
+    const message = { sequence: 1, binding: getBinding(), input: '古い', prepareBy: 120 };
+    assert.throws(() => client.begin('古い'), /cannot accept/);
+    assert.equal(server.receive('prepare', message).status, 'rejected');
+    assert.equal(server.receive('cancel', message).status, 'rejected');
+  }
+  assert.deepEqual(log, []);
+  setBinding(valid);
+  assert.equal(client.begin('次'), 1);
+  assert.equal(finish(client), 'committed');
+});
+
+test('private and unknown fields allow basic edits with zero generation counters', () => {
+  for (const privacy of ['PRIVATE', 'UNKNOWN']) {
+    const { client, setBinding } = setup();
+    setBinding({ focus: 0, document: 0, reading: 0, composition: 0, privacy });
+    client.begin('入力');
+    assert.equal(finish(client), 'committed');
+  }
+});
+
 test('scope or startup changes after Prepare prevent Apply and Ack', () => {
   for (const change of [{ focus: 2 }, { document: 2 }, { privacy: 'PASSWORD' }, { serverId: 'new-server' }]) {
     const { client, server, log, getBinding, setBinding } = setup();

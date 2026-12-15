@@ -34,7 +34,7 @@
 - [入力データ](../../test/fixtures/corrections.jsonl) の SHA-256 は `7292f9a7afb9a93dd17d1fa70360b69790d2250e6efcb83b11316aceb6b65ef6`。
 - モデルを使わず、合成した候補列を固定した。訂正履歴による並べ替えの時間制限は外した。実機での応答時間や履歴容量の測定は対象外。
 
-リポジトリのルートから次のコマンドで再評価できる。必要なツールと各指標の定義は[測定条件と指標](correction-evaluation.md)を参照。
+この版の評価を再現するには、評価コードと本体の両方を含むコミット `5e01700` のルートで次のコマンドを実行する。現在の実装との比較、必要なツールと各指標の定義は[測定条件と指標](correction-evaluation.md)を参照。
 
 ```powershell
 node tools/evaluate-corrections.mjs --operation-limit 40 --output corrections.json

@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $MozcCheckout,
@@ -7,98 +8,189 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $checkout = (Resolve-Path -LiteralPath $MozcCheckout).Path
-$model = $null
-if ($PSBoundParameters.ContainsKey('ModelPath')) {
-    $model = Get-Item -LiteralPath $ModelPath
+$repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+$source = Join-Path $repository 'native/mozc'
+
+# Match ContextModel::Load. The actual dictionary digest is checked after Bazel builds mozc.data.
+function Read-CatjModel([string] $Path) {
+    $model = Get-Item -LiteralPath $Path
     if ($model.PSIsContainer -or $model.Length -notin 1072752, 1082224) {
         throw 'Pass a binary model produced by tools/mozc/export-model.mjs.'
     }
+    $bytes = [IO.File]::ReadAllBytes($model.FullName)
+    $version = [BitConverter]::ToUInt32($bytes, 8)
+    if ([Text.Encoding]::ASCII.GetString($bytes, 0, 8) -cne 'CATJINT8' -or
+        !(($version -eq 1 -and $bytes.Length -eq 1072752) -or ($version -eq 2 -and $bytes.Length -eq 1082224)) -or
+        [BitConverter]::ToUInt32($bytes, 12) -ne 0x00110000 -or
+        [Text.Encoding]::ASCII.GetString($bytes, 16, 64) -cnotmatch '^[0-9a-f]{64}$' -or
+        [BitConverter]::ToUInt64($bytes, 80) -gt 3) { # Mode byte and seven reserved bytes.
+        throw 'Invalid model header, version, dictionary digest or mode flags.'
+    }
+    $overflow = [Math]::Pow(2, 128) - [Math]::Pow(2, 103)
+    for ($offset = 88; $offset -lt 144; $offset += 8) {
+        $scale = [BitConverter]::ToDouble($bytes, $offset)
+        if (![double]::IsFinite($scale) -or $scale -le 0 -or $scale * 127 -ge $overflow) {
+            throw "Invalid model scale at offset $offset."
+        }
+    }
+    if ([Array]::IndexOf($bytes, [byte] 0x80, 144) -ge 0) { throw 'Invalid INT8 model weight.' }
+    return ,$bytes
 }
+
+$model = $null
+if ($PSBoundParameters.ContainsKey('ModelPath')) { $model = Read-CatjModel $ModelPath }
 $head = git -C $checkout rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $head -ne 'a4541df29db443b49f81cf54665873b68fde9efa') {
     throw 'The checkout must be at the pinned Mozc commit.'
 }
 
-function Test-CatjPatchApplied([string] $Name) {
-    $patch = Join-Path $PSScriptRoot $Name
-    git -C $checkout apply --check --reverse $patch 2>$null
-    return $LASTEXITCODE -eq 0
-}
-
 function Apply-CatjPatch([string] $Name) {
-    if (Test-CatjPatchApplied $Name) { return }
     $patch = Join-Path $PSScriptRoot $Name
-    git -C $checkout apply --check --whitespace=error $patch
-    if ($LASTEXITCODE -ne 0) { throw "Patch preflight failed: $Name" }
-    git -C $checkout apply --whitespace=error $patch
-    if ($LASTEXITCODE -ne 0) { throw "Patch did not apply: $Name" }
+    git -C $scratch apply --check --reverse $patch 2>$null
+    if ($LASTEXITCODE -eq 0) { return }
+    $output = git -C $scratch apply --whitespace=error $patch 2>&1
+    if ($LASTEXITCODE) { throw "Patch preflight failed: $Name. $output" }
 }
 
-$source = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../native/mozc')).Path
-Apply-CatjPatch 'catj-english-dictionary.patch'
-$entries = @(
-    foreach ($dictionary in @(
-        'english-dictionary.tsv'
-        'katakana-english-terms-dictionary.tsv'
-        'listed-companies-dictionary.tsv'
-        'manga-dictionary.tsv'
-        'incident-dictionary.tsv'
-        'statistics-dictionary.tsv'
-    )) {
-        [IO.File]::ReadAllLines((Join-Path $source $dictionary))
+function Initialize-CatjPatchTree {
+    $components = @('english-dictionary')
+    $updates = @()
+    if ($null -ne $model) {
+        $components += 'brand', 'context-licenses', 'protocol', 'engine', 'session', 'tsf', 'settings', 'version'
+        $updates = 'upgrade-6381', 'upgrade-6382', 'upgrade-6382-context', 'upgrade-6382-review', 'upgrade-6383'
     }
-)
-# The composer sends the reading in the current kana mode.
-$katakanaEntries = foreach ($entry in $entries) {
-    $tab = $entry.IndexOf("`t")
-    $reading = $entry.Substring(0, $tab)
-    $definition = $entry.Substring($tab)
-    $katakana = [Microsoft.VisualBasic.Strings]::StrConv($reading, 'Katakana', 0x0411)
-    $halfwidth = [Microsoft.VisualBasic.Strings]::StrConv($katakana, 'Narrow', 0x0411)
-    $katakana + $definition
-    $halfwidth + $definition + "`tCATJ_LITERAL_READING"
-}
-[IO.File]::WriteAllLines((Join-Path $checkout 'src/data_manager/oss/catj_english_dictionary.tsv'),
-    [string[]] ($entries + $katakanaEntries))
-if ($null -eq $model) { return }
-
-Apply-CatjPatch 'catj-brand.patch'
-Apply-CatjPatch 'catj-context-licenses.patch'
-# Update older staged sources before checking the full component patches.
-# The context test update builds on the first 6382 prediction test fix.
-foreach ($delta in '6381', '6382', '6382-context') {
-    $upgrade = Join-Path $PSScriptRoot "catj-upgrade-$delta.patch"
-    git -C $checkout apply --check --whitespace=error $upgrade 2>$null
-    if ($LASTEXITCODE -ne 0) { continue }
-    git -C $checkout apply --whitespace=error $upgrade
-    if ($LASTEXITCODE -ne 0) { throw "Cannot apply the $delta update." }
-}
-
-# Each patch owns one set of Mozc files. No version-based patch ordering.
-foreach ($component in 'protocol', 'engine', 'session', 'tsf', 'settings', 'version') {
-    Apply-CatjPatch "catj-$component.patch"
+    [string[]] $patches = foreach ($name in $components + $updates) { Join-Path $PSScriptRoot "catj-$name.patch" }
+    git -C $scratch init --quiet
+    if ($LASTEXITCODE) { throw 'Cannot initialize patch preflight.' }
+    Copy-Item -LiteralPath (Join-Path $checkout '.gitattributes') -Destination $scratch
+    $stats = git -C $scratch apply --numstat @patches
+    if ($LASTEXITCODE) { throw 'Cannot list patch targets.' }
+    # These patches edit existing Mozc files only. Start with the caller's versions
+    # so unrelated local edits survive and every upgrade is checked in order.
+    foreach ($row in $stats) {
+        $path = ($row -split "`t")[-1]
+        if ($path -notmatch '^src/[\w./-]+$' -or $path.Contains('..')) { throw "Unexpected patch target: $path" }
+        if ($original.ContainsKey($path)) { continue }
+        $copy = Join-Path $scratch $path
+        [void] [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($copy))
+        Copy-Item -LiteralPath (Join-Path $checkout $path) -Destination $copy
+        $original[$path] = (Get-FileHash -LiteralPath $copy).Hash
+    }
+    foreach ($update in $updates) {
+        $patch = Join-Path $PSScriptRoot "catj-$update.patch"
+        git -C $scratch apply --check --whitespace=error $patch 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            git -C $scratch apply --whitespace=error $patch
+            if ($LASTEXITCODE) { throw "Cannot apply the $update patch." }
+        }
+    }
+    foreach ($component in $components) { Apply-CatjPatch "catj-$component.patch" }
 }
 
-# Keep CatJapaneseInput-owned files outside the patches so they can be
-# reviewed and tested directly. Copy only native sources and Bazel targets.
-$directories = [ordered]@{
-    '.' = 'catj'
-    'win32' = 'win32/catj'
-    'engine' = 'engine'
-    'win32/tip' = 'win32/tip'
+function Write-CatjDictionary {
+    $entries = @(
+        foreach ($dictionary in @(
+            'english-dictionary.tsv'
+            'katakana-english-terms-dictionary.tsv'
+            'listed-companies-dictionary.tsv'
+            'manga-dictionary.tsv'
+            'incident-dictionary.tsv'
+            'statistics-dictionary.tsv'
+        )) {
+            [IO.File]::ReadAllLines((Join-Path $source $dictionary))
+        }
+    )
+    # The composer sends the reading in the current kana mode.
+    $katakanaEntries = foreach ($entry in $entries) {
+        $tab = $entry.IndexOf("`t")
+        $reading = $entry.Substring(0, $tab)
+        $definition = $entry.Substring($tab)
+        $katakana = [Microsoft.VisualBasic.Strings]::StrConv($reading, 'Katakana', 0x0411)
+        $halfwidth = [Microsoft.VisualBasic.Strings]::StrConv($katakana, 'Narrow', 0x0411)
+        $katakana + $definition
+        $halfwidth + $definition + "`tCATJ_LITERAL_READING"
+    }
+    [IO.File]::WriteAllLines((Join-Path $scratch 'src/data_manager/oss/catj_english_dictionary.tsv'),
+        [string[]] ($entries + $katakanaEntries))
 }
-foreach ($directory in $directories.Keys) {
-    $destination = Join-Path $checkout "src/$($directories[$directory])"
-    New-Item -ItemType Directory -Path $destination -Force | Out-Null
-    Get-ChildItem -LiteralPath (Join-Path $source $directory) -File |
-        Where-Object { $_.Extension -in '.h', '.cc' -or $_.Name -eq 'BUILD.bazel' } |
-        Copy-Item -Destination $destination -Force
+
+function Copy-CatjSources {
+    $directories = @{
+        '.' = 'catj'
+        'win32' = 'win32/catj'
+        'engine' = 'engine'
+        'win32/tip' = 'win32/tip'
+    }
+    foreach ($directory in $directories.Keys) {
+        $destination = Join-Path $scratch "src/$($directories[$directory])"
+        [void] [IO.Directory]::CreateDirectory($destination)
+        Get-ChildItem -LiteralPath (Join-Path $source $directory) -File |
+            Where-Object { $_.Extension -in '.h', '.cc' -or $_.Name -eq 'BUILD.bazel' } |
+            Copy-Item -Destination $destination
+    }
+    $target = Join-Path $scratch 'src/catj'
+    $utf8proc = 'third_party/utf8proc'
+    $vendor = Join-Path $target $utf8proc
+    [void] [IO.Directory]::CreateDirectory($vendor)
+    foreach ($file in @('utf8proc.c', 'utf8proc.h', 'utf8proc_data.c', 'LICENSE.md')) {
+        Copy-Item -LiteralPath (Join-Path $source "$utf8proc/$file") -Destination (Join-Path $vendor $file)
+    }
+    [IO.File]::WriteAllBytes((Join-Path $target 'catj-model.bin'), $model)
 }
-$target = Join-Path $checkout 'src/catj'
-$utf8proc = 'third_party/utf8proc'
-$vendor = Join-Path $target $utf8proc
-New-Item -ItemType Directory -Path $vendor -Force | Out-Null
-foreach ($file in @('utf8proc.c', 'utf8proc.h', 'utf8proc_data.c', 'LICENSE.md')) {
-    Copy-Item -LiteralPath (Join-Path $source "$utf8proc/$file") -Destination (Join-Path $vendor $file) -Force
+
+function Test-CatjLegacyCopy([string] $Path) {
+    # Before the manifest was introduced, native files were copied directly.
+    if (!(Test-Path -LiteralPath (Join-Path $repository '.git'))) { return $false }
+    $relative = $Path -replace '^src/catj/', '' -replace '^src/win32/catj/', 'win32/' -replace '^src/', ''
+    $tracked = "native/mozc/$relative"
+    $blob = git -C $repository hash-object "--path=$tracked" -- (Join-Path $checkout $Path)
+    if ($LASTEXITCODE) { return $false }
+    $history = git -C $repository rev-list --objects HEAD -- $tracked
+    return $LASTEXITCODE -eq 0 -and $history -ccontains "$blob $tracked"
 }
-Copy-Item -LiteralPath $model.FullName -Destination (Join-Path $target 'catj-model.bin') -Force
+
+function Publish-CatjStage {
+    $manifest = git -C $checkout rev-parse --path-format=absolute --git-path catj-staged-files.json
+    if ($LASTEXITCODE) { throw 'Cannot locate the staging manifest.' }
+    $known = @{}
+    if (Test-Path -LiteralPath $manifest) {
+        $known = Get-Content -LiteralPath $manifest -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+    }
+    $changes = foreach ($file in Get-ChildItem -LiteralPath (Join-Path $scratch 'src') -File -Recurse) {
+        $path = [IO.Path]::GetRelativePath($scratch, $file.FullName).Replace('\', '/')
+        $destination = Join-Path $checkout $path
+        $before = if (Test-Path -LiteralPath $destination) { (Get-FileHash -LiteralPath $destination).Hash }
+        $after = (Get-FileHash -LiteralPath $file.FullName).Hash
+        if ($original.ContainsKey($path)) {
+            if ($before -ne $original[$path]) { throw "File changed during staging: $path" }
+        } else {
+            if ($before -and $before -ne $after -and $before -ne $known[$path] -and
+                ($known.ContainsKey($path) -or !(Test-CatjLegacyCopy $path))) {
+                throw "Refusing to overwrite $path. Preserve your local copy outside the checkout or use a fresh checkout."
+            }
+            $known[$path] = $after
+        }
+        if ($before -ne $after) { $path }
+    }
+    foreach ($path in $changes) {
+        $destination = Join-Path $checkout $path
+        [void] [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+        Copy-Item -LiteralPath (Join-Path $scratch $path) -Destination $destination
+    }
+    [IO.File]::WriteAllText($manifest, ($known | ConvertTo-Json))
+}
+
+$temp = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())
+$work = New-Item -ItemType Directory -Path (Join-Path $temp ('catj-preflight-' + [guid]::NewGuid().ToString('N')))
+$scratch = $work.FullName
+$original = @{}
+try {
+    Initialize-CatjPatchTree
+    Write-CatjDictionary
+    if ($null -ne $model) { Copy-CatjSources }
+    Publish-CatjStage
+} finally {
+    if ($work.Parent.FullName -eq $temp -and $work.Name -match '^catj-preflight-[0-9a-f]{32}$') {
+        Remove-Item -LiteralPath $work.FullName -Recurse -Force
+    }
+}

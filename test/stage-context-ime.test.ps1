@@ -15,6 +15,27 @@ function Invoke-TestGit {
     if ($LASTEXITCODE) { throw "git failed: $args" }
 }
 
+function New-TestModel([int] $Version) {
+    $length = if ($Version -eq 1) { 1072752 } else { 1082224 }
+    $bytes = [byte[]]::new($length)
+    [Text.Encoding]::ASCII.GetBytes('CATJINT8').CopyTo($bytes, 0)
+    [BitConverter]::GetBytes($Version).CopyTo($bytes, 8)
+    [BitConverter]::GetBytes(0x00110000).CopyTo($bytes, 12)
+    [Text.Encoding]::ASCII.GetBytes(('a' * 64)).CopyTo($bytes, 16)
+    $bytes[80] = 3
+    foreach ($i in 0..6) { [BitConverter]::GetBytes(0.5).CopyTo($bytes, 88 + 8 * $i) }
+    return ,$bytes
+}
+
+function Assert-StageFailure([string] $Pattern) {
+    try { & $stage -MozcCheckout $checkout -ModelPath $model | Out-Null }
+    catch {
+        if ($_.Exception.Message -notmatch $Pattern) { throw }
+        return
+    }
+    throw "Expected staging failure matching $Pattern"
+}
+
 try {
     # Exercise real patches without writing to the caller's checkout or index.
     $objects = git -C $MozcCheckout rev-parse --path-format=absolute --git-path objects
@@ -26,22 +47,66 @@ try {
     Invoke-TestGit checkout --quiet --detach a4541df29db443b49f81cf54665873b68fde9efa
     $model = Join-Path $work.FullName 'model.bin'
     [IO.File]::WriteAllBytes($model, [byte[]]::new(1082224))
+    Assert-StageFailure 'model'
+    foreach ($change in @(
+        { $bytes[8] = 1 }, { $bytes[14] = 16 }, { $bytes[79] = 65 },
+        { $bytes[80] = 4 }, { $bytes[87] = 1 }, { $bytes[144] = 128 }, { $bytes[-1] = 128 },
+        { [BitConverter]::GetBytes(0.0).CopyTo($bytes, 88) },
+        { [BitConverter]::GetBytes([double]::NaN).CopyTo($bytes, 96) },
+        { [BitConverter]::GetBytes([double]::PositiveInfinity).CopyTo($bytes, 104) },
+        { [BitConverter]::GetBytes(3e36).CopyTo($bytes, 136) }
+    )) {
+        $bytes = New-TestModel 2
+        & $change
+        [IO.File]::WriteAllBytes($model, $bytes)
+        Assert-StageFailure 'model'
+    }
+    if (Invoke-TestGit status --porcelain) { throw 'Invalid model modified the checkout.' }
+
+    # Failure of the last patch must not leave earlier patches or copied files behind.
+    [IO.File]::WriteAllBytes($model, (New-TestModel 1))
+    $version = Join-Path $checkout 'src/version.bzl'
+    $original = [IO.File]::ReadAllBytes($version)
+    [IO.File]::WriteAllText($version, '# local work')
+    Assert-StageFailure 'catj-version'
+    if ((Invoke-TestGit status --porcelain) -cne ' M src/version.bzl' -or
+        [IO.File]::ReadAllText($version) -cne '# local work') {
+        throw 'Failed patch preflight modified the checkout.'
+    }
+    [IO.File]::WriteAllBytes($version, $original)
 
     & $stage -MozcCheckout $checkout
     if (!(Test-Path "$checkout/src/data_manager/oss/catj_english_dictionary.tsv") -or
         (Test-Path "$checkout/src/catj")) { throw 'Unexpected dictionary-only stage.' }
+    $copy = Join-Path $checkout 'src/catj/catj_commit_tracker.cc'
+    [void] [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($copy))
+    [IO.File]::WriteAllText($copy, '// unrecognized file')
+    Assert-StageFailure 'catj_commit_tracker.cc'
+    if ([IO.File]::ReadAllText($copy) -cne '// unrecognized file') { throw 'Unrecognized file overwritten.' }
+    Copy-Item -LiteralPath (Join-Path $repo 'native/mozc/catj_commit_tracker.cc') -Destination $copy
     & $stage -MozcCheckout $checkout -ModelPath $model
+    if ([IO.File]::ReadAllText($version).Contains("`r")) { throw 'Mozc line endings changed.' }
     foreach ($file in 'catj/catj_commit_tracker.cc', 'win32/catj/history_storage.cc',
              'engine/catj_reranker.cc', 'win32/tip/catj_context_preview_window.cc') {
         if (!(Test-Path -LiteralPath "$checkout/src/$file")) { throw "Missing $file" }
     }
+    $source = [IO.File]::ReadAllBytes($copy)
+    [IO.File]::WriteAllText($copy, '// local work')
+    [IO.File]::WriteAllBytes($model, (New-TestModel 2))
+    Assert-StageFailure 'catj_commit_tracker.cc'
+    if ([IO.File]::ReadAllText($copy) -cne '// local work' -or
+        (Get-Item -LiteralPath "$checkout/src/catj/catj-model.bin").Length -ne 1072752) {
+        throw 'Local work was overwritten or the model was partially updated.'
+    }
+    [IO.File]::WriteAllBytes($copy, $source)
+    & $stage -MozcCheckout $checkout -ModelPath $model
     Invoke-TestGit diff --check
     Invoke-TestGit add -f -- src
     & $stage -MozcCheckout $checkout -ModelPath $model
     Invoke-TestGit diff --exit-code --stat
 
-    # Recreate both 6382 revisions and the 6381 tree, newest first.
-    $rollbacks = '6382-context', '6382', '6381'
+    # Recreate the 6382 revisions and the 6381 tree, newest first.
+    $rollbacks = '6383', '6382-review', '6382-context', '6382', '6381'
     for ($i = 0; $i -lt $rollbacks.Count; $i++) {
         foreach ($delta in $rollbacks[0..$i]) {
             Invoke-TestGit apply --reverse (Join-Path $repo "tools/mozc/catj-upgrade-$delta.patch")

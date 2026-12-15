@@ -165,11 +165,12 @@ void AppendPreviewLine(std::string& preview, const ContextLine& line) {
 }
 
 void AppendHistoryText(std::string& preview, std::string_view text,
-                       std::optional<std::size_t> limit = std::nullopt) {
+                       std::size_t limit, bool suffix = false) {
   const auto points = DecodeUtf8(text);
   if (!points) return;
-  const auto retained = limit ? RetainPrefix(*points, *limit)
-                              : std::span<const utf8proc_int32_t>(*points);
+  const auto retained = suffix ? RetainSuffix(*points, limit)
+                               : RetainPrefix(*points, limit);
+  if (suffix && retained.size() < points->size()) preview.append("…");
   bool previous_cr = false;
   for (const auto point : retained) {
     if (point == '\n' && previous_cr) {
@@ -188,7 +189,7 @@ void AppendHistoryText(std::string& preview, std::string_view text,
       preview.append(reinterpret_cast<const char*>(buffer), width);
     }
   }
-  if (retained.size() < points->size()) preview.append("…");
+  if (!suffix && retained.size() < points->size()) preview.append("…");
 }
 
 }  // namespace
@@ -371,6 +372,18 @@ std::string FormatCaretContextPreview(std::span<const ContextLine> lines,
   return preview;
 }
 
+void MarkCorrectionInPreview(std::string& preview) {
+  // Only replace the generated first line, never matching text in the field.
+  constexpr std::string_view heading = "変換に使った文脈";
+  constexpr std::string_view corrected = "変換に使った文脈［訂正履歴を使用］";
+  if (!preview.starts_with(heading) ||
+      preview.starts_with("変換に使った文脈\r\n［文脈の使用なし］")) {
+    preview.assign(corrected);
+    return;
+  }
+  preview.replace(0, preview.find("\r\n"), corrected);
+}
+
 std::string FormatInputHistoryPreview(
     std::string_view scored_history,
     std::span<const std::string_view> matched_surfaces, bool promoted) {
@@ -378,7 +391,7 @@ std::string FormatInputHistoryPreview(
   preview.append("\r\n［入力履歴を使用］");
   if (!scored_history.empty()) {
     preview.append("\r\n入力履歴　");
-    AppendHistoryText(preview, scored_history);
+    AppendHistoryText(preview, scored_history, 384, /*suffix=*/true);
     return preview;
   }
 

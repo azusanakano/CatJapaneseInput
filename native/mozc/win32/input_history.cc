@@ -135,9 +135,41 @@ bool CatjInputHistory::Clear() {
 
 void CatjInputHistory::Run() {
   const CatjHistoryStorage storage(path_);
-  auto restored = storage.Restore();
+  using RestoreStatus = CatjHistoryStorage::RestoreStatus;
   std::unique_lock lock(mutex_);
-  if (clear_revision_ == 0) {
+  auto restore_delay = kWriteDelay;
+  const auto interrupted = [this] { return stopping_ || clear_revision_ != 0; };
+  while (clear_revision_ == 0) {
+    const bool final_attempt = stopping_;
+    lock.unlock();
+    auto restored = storage.Restore();
+    lock.lock();
+    if (clear_revision_ != 0) {
+      break;
+    }
+    if (restored.status == RestoreStatus::kRetry) {
+      // A failed read cannot authorize replacing the original. Keep appends
+      // in memory and make one last attempt on shutdown without waiting.
+      if (final_attempt) {
+        LOG(WARNING) << "Could not restore the CatJapaneseInput history";
+        return;
+      }
+      wake_.wait_for(lock, restore_delay, interrupted);
+      restore_delay = std::min(2 * restore_delay, kMaxRetryDelay);
+      continue;
+    }
+    if (restored.status == RestoreStatus::kUnsupported) {
+      // Only a deliberate clear may discard an unknown format.
+      LOG(WARNING) << "Unsupported CatJapaneseInput history format";
+      wake_.wait(lock, interrupted);
+      if (clear_revision_ == 0) {
+        return;
+      }
+      break;
+    }
+    if (restored.status != RestoreStatus::kLoaded) {
+      break;
+    }
     // Appends may already have discarded text while the worker was reading.
     // In that case the restored text precedes the entire retained suffix.
     if (!history_truncated_) {
@@ -153,6 +185,7 @@ void CatjInputHistory::Run() {
       corrections_ = std::make_shared<catj::CorrectionHistory>(
           std::move(*restored.corrections));
     }
+    break;
   }
 
   // A failed write is still dirty. Clear and shutdown interrupt backoff, and

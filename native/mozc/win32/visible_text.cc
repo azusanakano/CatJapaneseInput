@@ -511,7 +511,7 @@ void ReadVisible(IUIAutomation* uia, IUIAutomationTreeWalker* walker, HWND root,
   });
   int count = 0;
   for (const auto& line : lines) {
-    if (count == 2 || !current()) break;
+    if (count == 2 || Clock::now() >= deadline || !current()) break;
     if (!IsClearBodyLine(uia, walker, root, content, pattern, line) || !may_read()) continue;
     wil::unique_bstr text;
     if (FAILED(line.range->GetText(kVisibleTextLimit, &text)) || !text) continue;
@@ -580,20 +580,22 @@ std::optional<CatjCaptureResult> CatjVisibleText::Capture(
     edit_ = content->edit;
     document_ = content->document;
     const auto sink = Microsoft::WRL::Make<DocumentEvents>(events_);
-    if (sink) {
-      automation_->AddFocusChangedEventHandler(nullptr, sink.Get());
-      if (document_) {
-        automation_->AddAutomationEventHandler(UIA_Text_TextChangedEventId,
-            document_.get(), TreeScope_Subtree, nullptr, sink.Get());
-        automation_->AddStructureChangedEventHandler(
-            document_.get(), TreeScope_Subtree, nullptr, sink.Get());
-        PROPERTYID properties[] = {UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId,
-                                  UIA_IsPasswordPropertyId, UIA_ScrollVerticalScrollPercentPropertyId,
-                                  UIA_ScrollHorizontalScrollPercentPropertyId};
-        automation_->AddPropertyChangedEventHandlerNativeArray(
-            document_.get(), TreeScope_Subtree, nullptr, sink.Get(), properties,
-            static_cast<int>(std::size(properties)));
-      }
+    IUIAutomationElement* watched = document_ ? document_.get() : edit_.get();
+    PROPERTYID properties[] = {UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId,
+                               UIA_IsPasswordPropertyId, UIA_ScrollVerticalScrollPercentPropertyId,
+                               UIA_ScrollHorizontalScrollPercentPropertyId};
+    // A partially registered reader cannot prove that a cached range is fresh.
+    // Drop every subscription and retry even if the next target is identical.
+    if (!sink || FAILED(automation_->AddFocusChangedEventHandler(nullptr, sink.Get())) ||
+        FAILED(automation_->AddAutomationEventHandler(UIA_Text_TextChangedEventId,
+            watched, TreeScope_Subtree, nullptr, sink.Get())) ||
+        FAILED(automation_->AddStructureChangedEventHandler(
+            watched, TreeScope_Subtree, nullptr, sink.Get())) ||
+        FAILED(automation_->AddPropertyChangedEventHandlerNativeArray(
+            watched, TreeScope_Subtree, nullptr, sink.Get(), properties,
+            static_cast<int>(std::size(properties))))) {
+      Reset();
+      return std::nullopt;
     }
   }
 

@@ -29,6 +29,12 @@ try {
     [IO.File]::WriteAllText((Join-Path $root 'tools/mozc/stage-context-ime.ps1'), @'
 param([string] $MozcCheckout, [string] $ModelPath)
 Copy-Item -LiteralPath $ModelPath -Destination (Join-Path $MozcCheckout 'src/catj/catj-model.bin') -Force
+if (Test-Path -LiteralPath (Join-Path $MozcCheckout 'tamper')) {
+    $path = Join-Path $MozcCheckout 'src/catj/catj-model.bin'
+    $bytes = [IO.File]::ReadAllBytes($path)
+    $bytes[-1] = 128
+    [IO.File]::WriteAllBytes($path, $bytes)
+}
 Add-Content -LiteralPath (Join-Path $MozcCheckout 'staged') -Value $ModelPath
 '@)
     $checkout = Join-Path $root '入力 作業'
@@ -36,7 +42,9 @@ Add-Content -LiteralPath (Join-Path $MozcCheckout 'staged') -Value $ModelPath
     [IO.File]::WriteAllText($dictionary, 'test dictionary')
     $hash = (Get-FileHash -LiteralPath $dictionary).Hash.ToLowerInvariant()
     $model = Join-Path $root 'model.bin'
-    [IO.File]::WriteAllBytes($model, [Text.Encoding]::ASCII.GetBytes("CATJINT8`u{2}`0`0`0`0`0`u{11}`0$hash".PadRight(1082224, [char]0)))
+    $bytes = [Text.Encoding]::ASCII.GetBytes("CATJINT8`u{2}`0`0`0`0`0`u{11}`0$hash".PadRight(1082224, [char]0))
+    foreach ($i in 0..6) { [BitConverter]::GetBytes(0.5).CopyTo($bytes, 88 + $i * 8) }
+    [IO.File]::WriteAllBytes($model, $bytes)
     $options = @{ MozcCheckout = $checkout; ModelPath = $model; BaselineCheckout = (Join-Path $root 'baseline') }
     foreach ($fixture in 'mozc-context-smoke.tsv', 'mozc-retyped-correction.tsv') {
         [IO.File]::WriteAllText((Join-Path $root "test/fixtures/$fixture"), "EXPECT_CONSUMED`ttrue`n")
@@ -87,12 +95,17 @@ class Tool {
     & $scriptPath @options | Out-Null
     $log = Get-Content -LiteralPath (Join-Path $root 'log') -Raw
     foreach ($expected in '//catj:commit_tracker_test', '//catj:correction_history_test', '//win32/catj:input_history_test',
+                          '//win32/tip:tip_input_mode_manager_test', '//rewriter:version_rewriter_test',
+                          '//client:client_test', '//session:session_handler_test',
                           '//session:session_test', '//engine:engine_converter_test', '//catj:context_model_probe',
                           'node --test', 'mozc-context-smoke.tsv', 'mozc-retyped-correction.tsv') {
         if (!$log.Contains($expected)) { throw "Missing invocation for $expected" }
     }
     if ($log.Contains('//:package')) { throw 'Packaging must be opt-in.' }
     if (@(Get-Content -LiteralPath (Join-Path $checkout 'staged')).Count -ne 2) { throw 'Expected two staging passes.' }
+    $tamper = New-Item -ItemType File -Path (Join-Path $checkout 'tamper')
+    Assert-VerificationFailure 'model changed'
+    Remove-Item -LiteralPath $tamper.FullName
     $profiles = @(Get-Content -LiteralPath (Join-Path $root 'profiles') | Sort-Object -Unique)
     if ($profiles.Count -ne 2 -or (Test-Path -LiteralPath $profiles -PathType Container) -contains $true) {
         throw 'Smoke profiles must be isolated and cleaned up.'

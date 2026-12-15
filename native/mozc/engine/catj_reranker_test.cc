@@ -100,6 +100,102 @@ TEST(CatjRerankerTest, MatchesCanonicallyEquivalentCandidateValues) {
   EXPECT_EQ(segment.candidate(0).value, "\u306f\u3099");
 }
 
+TEST(CatjRerankerTest, PrefersExactContextOverNewerPartialMatch) {
+  Segments segments;
+  AddSegment(segments).set_key("ウタヲ");
+  Segment& segment = AddSegment(segments);
+  AddCandidate(segment, "読む");
+  AddCandidate(segment, "詠む");
+  AddCandidate(segment, "よむ");
+  catj::CorrectionHistory history;
+  history.Record({"reading", "読む", "詠む", "うたを", ""});
+  history.Record({"reading", "読む", "よむ", "このうたを", ""});
+  ASSERT_TRUE(TryRerankCatjCorrection(segments, history, TimePoint::max()));
+  EXPECT_EQ(segment.candidate(0).value, "詠む");
+
+  // The exact choice also takes precedence when it confirms the head.
+  history.Record({"reading", "詠む", "よむ", "そのうたを", ""});
+  EXPECT_FALSE(TryRerankCatjCorrection(segments, history, TimePoint::max()));
+  EXPECT_EQ(segment.candidate(0).value, "詠む");
+}
+
+TEST(CatjRerankerTest, RemembersOriginalHeadAcrossConfirmedSelections) {
+  Segments segments;
+  Segment& segment = AddSegment(segments);
+  AddCandidate(segment, "橋");
+  AddCandidate(segment, "箸");
+  AddCandidate(segment, "端");
+  catj::CorrectionHistory history;
+  auto first = CatjInitialChoice(segments, 0);
+  first.accepted = "箸";
+  history.Record(first);
+  CatjAppliedCorrection applied;
+  ASSERT_TRUE(TryRerankCatjCorrection(segments, history, TimePoint::max(), &applied));
+  auto second = CatjInitialChoice(segments, 0, applied);
+  EXPECT_EQ(second.rejected, "箸");
+  second.accepted = "端";
+  history.Record(second);
+  auto restored = catj::CorrectionHistory::Deserialize(history.Serialize());
+  ASSERT_TRUE(restored.has_value());
+  ASSERT_EQ(restored->entries().size(), 1);
+  EXPECT_EQ(restored->entries().front().rejected, "橋");
+
+  segment.swap_candidates(0, 1);
+  ASSERT_TRUE(TryRerankCatjCorrection(segments, *restored, TimePoint::max(), &applied));
+  EXPECT_EQ(segment.candidate(0).value, "端");
+  auto revert = CatjInitialChoice(segments, 0, applied);
+  revert.accepted = "橋";
+  restored->Record(revert);
+  ASSERT_EQ(restored->entries().size(), 1);
+  EXPECT_EQ(restored->entries().front().rejected, "端");
+  EXPECT_EQ(restored->entries().front().accepted, "橋");
+  segment.swap_candidates(0, 2);
+  EXPECT_FALSE(TryRerankCatjCorrection(segments, *restored, TimePoint::max()));
+  EXPECT_EQ(segment.candidate(0).value, "橋");
+}
+
+TEST(CatjRerankerTest, KeepsNewBaselineWhenPreviousHeadWasAbsent) {
+  Segments segments;
+  Segment& segment = AddSegment(segments);
+  AddCandidate(segment, "箸");
+  AddCandidate(segment, "端");
+  catj::CorrectionHistory history;
+  history.Record({"reading", "橋", "箸", "", ""});
+  CatjAppliedCorrection applied;
+  EXPECT_FALSE(TryRerankCatjCorrection(segments, history, TimePoint::max(), &applied));
+  auto choice = CatjInitialChoice(segments, 0, applied);
+  choice.accepted = "端";
+  history.Record(choice);
+  ASSERT_EQ(history.entries().size(), 1);
+  EXPECT_EQ(history.entries().front().rejected, "箸");
+  EXPECT_TRUE(TryRerankCatjCorrection(segments, history, TimePoint::max()));
+  EXPECT_EQ(segment.candidate(0).value, "端");
+}
+
+TEST(CatjRerankerTest, DoesNotChainAChoiceAcrossDifferentContexts) {
+  Segments segments;
+  Segment& previous = AddSegment(segments);
+  previous.set_key("うたを");
+  Segment& segment = AddSegment(segments);
+  AddCandidate(segment, "読む");
+  AddCandidate(segment, "詠む");
+  AddCandidate(segment, "よむ");
+  catj::CorrectionHistory history;
+  history.Record({"reading", "読む", "詠む", "うたを", ""});
+  CatjAppliedCorrection applied;
+  ASSERT_TRUE(TryRerankCatjCorrection(segments, history, TimePoint::max(), &applied));
+  segment.swap_candidates(0, 1);
+  previous.set_key("そのうたを");
+  ASSERT_TRUE(TryRerankCatjCorrection(segments, history, TimePoint::max(), &applied));
+  auto choice = CatjInitialChoice(segments, 1, applied);
+  choice.accepted = "よむ";
+  history.Record(choice);
+  ASSERT_EQ(history.entries().size(), 2);
+  EXPECT_EQ(history.entries().front().accepted, "詠む");
+  EXPECT_EQ(history.entries().back().rejected, "詠む");
+  EXPECT_EQ(history.entries().back().accepted, "よむ");
+}
+
 TEST(CatjRerankerTest, DoesNotOverrideALaterCorrectionAffirmingTheHead) {
   Segments segments;
   AddSegment(segments).set_key("ひんいを");

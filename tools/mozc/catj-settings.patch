@@ -1,5 +1,5 @@
 diff --git a/src/gui/config_dialog/config_dialog.cc b/src/gui/config_dialog/config_dialog.cc
-index a3caf15..b8beed1 100644
+index a3caf15..61bf5c7 100644
 --- a/src/gui/config_dialog/config_dialog.cc
 +++ b/src/gui/config_dialog/config_dialog.cc
 @@ -266,6 +266,7 @@ ConfigDialog::ConfigDialog()
@@ -29,6 +29,36 @@ index a3caf15..b8beed1 100644
    GET_CHECKBOX(presentationModeCheckBox, presentation_mode);
 
    // tab6
+@@ -703,13 +709,22 @@ void ConfigDialog::ClearUserHistory() {
+     return;
+   }
+
+-  client_->CheckVersionOrRestartServer();
+-
+-  if (!client_->ClearUserHistory() || !client_->ClearUserPrediction()) {
+-    QMessageBox::critical(this, windowTitle(),
+-                          tr("%1 Converter is not running. "
+-                             "Settings were not saved.")
+-                              .arg(GuiUtil::ProductName()));
++  bool history = false;
++  bool prediction = false;
++  for (;;) {
++    const bool connected = client_->CheckVersionOrRestartServer();
++    if (!history) history = client_->ClearUserHistory();
++    if (!prediction) prediction = client_->ClearUserPrediction();
++    if (history && prediction) return;
++
++    QString message;
++    if (!connected) message += QStringLiteral("変換サーバーへの接続を確認できませんでした。\n");
++    if (!history) message += QStringLiteral("入力・変換履歴の削除を確認できませんでした。\n");
++    if (!prediction) message += QStringLiteral("予測履歴の削除を確認できませんでした。\n");
++    message += QStringLiteral("未確認の項目を再試行しますか？");
++    if (QMessageBox::Retry != QMessageBox::critical(
++            this, windowTitle(), message, QMessageBox::Retry | QMessageBox::Cancel,
++            QMessageBox::Cancel)) return;
+   }
+ }
+
 diff --git a/src/gui/config_dialog/config_dialog.ui b/src/gui/config_dialog/config_dialog.ui
 index 8dbd420..41c060b 100644
 --- a/src/gui/config_dialog/config_dialog.ui

@@ -16,13 +16,21 @@ namespace mozc::engine {
 
 inline constexpr size_t kMaxCatjCorrectionSegments = 32;
 
+// Identifies the displaced head immediately after an exact correction.
+struct CatjAppliedCorrection {
+  size_t segment_index = kMaxCatjCorrectionSegments;
+  int original_slot = 0;
+};
+
 // These helpers operate on same-reading, regular conversion candidates.
 bool IsCatjCorrectionCandidate(const Segment& segment,
                                const converter::Candidate& candidate);
-catj::Correction CatjInitialChoice(const Segments& segments, size_t index);
+catj::Correction CatjInitialChoice(const Segments& segments, size_t index,
+                                   CatjAppliedCorrection applied = {});
 bool TryRerankCatjCorrection(Segments& segments,
                              const catj::CorrectionHistory& history,
-                             std::chrono::steady_clock::time_point deadline);
+                             std::chrono::steady_clock::time_point deadline,
+                             CatjAppliedCorrection* applied = nullptr);
 
 struct CatjCompositionContext {
   std::string before;

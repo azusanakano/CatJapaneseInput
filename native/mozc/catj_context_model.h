@@ -61,6 +61,8 @@ struct CandidateFeatures {
 // Malformed UTF-8 yields nullopt. BoundedFeature also rejects empty text and
 // text exceeding 128 code points before or after reading normalization.
 std::optional<std::string> NormalizeNfc(std::string_view text);
+// Bound canonical ordering work for history scored synchronously on a key.
+std::optional<std::string> NormalizeInputHistory(std::string_view text);
 std::optional<std::string> NormalizeReading(std::string_view text);
 std::optional<std::string> BoundedFeature(std::string_view text);
 

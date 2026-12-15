@@ -186,6 +186,27 @@ std::optional<std::string> NormalizeNfc(std::string_view text) {
   return ApplyMap(text, UTF8PROC_COMPOSE);
 }
 
+std::optional<std::string> NormalizeInputHistory(std::string_view text) {
+  // utf8proc uses adjacent swaps for canonical ordering. Decline pathological
+  // runs before NFC, including marks that decompose to multiple non-starters.
+  constexpr int kMaxConsecutiveMarks = 64;
+  int marks = 0;
+  for (auto rest = text; !rest.empty();) {
+    utf8proc_int32_t point;
+    const auto width = NextPoint(rest, &point);
+    if (width <= 0) return std::nullopt;
+    rest.remove_prefix(width);
+    const auto category = utf8proc_category(point);
+    if (category == UTF8PROC_CATEGORY_MN || category == UTF8PROC_CATEGORY_MC ||
+        category == UTF8PROC_CATEGORY_ME) {
+      if (++marks > kMaxConsecutiveMarks) return std::nullopt;
+    } else {
+      marks = 0;
+    }
+  }
+  return NormalizeNfc(text);
+}
+
 std::optional<std::string> NormalizeReading(std::string_view text) {
   if (IsAscii(text)) return std::string(text);
   std::string wide;

@@ -16,11 +16,11 @@ Windows 11 x64 のビルド環境と Node.js 24 を用意し、CatJapaneseInput 
 node tools/benchmarks/history/build.mjs C:\src\mozc-catj --jobs=2
 ```
 
-成功すると末尾に `Benchmark ready` と EXE の絶対パスが表示されます。ビルドは開発用 PC で済ませ、測定対象には生成した `CatjHistoryBench-6382.exe` または `CatjHistoryBench-6380.exe` を持ち込みます。辞書とモデルはビルド時に埋め込まれます。サーバーの起動や IME のインストール、登録、切り替えは不要です。測定対象に Node.js や Bazel は不要です。コンパイラのランタイム DLL が要求された場合は、開発機と同じ x64 ランタイムを確認してください。
+成功すると末尾に `Benchmark ready` と EXE の絶対パスが表示されます。ビルドは開発用 PC で済ませ、測定対象には生成した `CatjHistoryBench-6382-review.exe`、`CatjHistoryBench-6382.exe` または `CatjHistoryBench-6380.exe` を持ち込みます。辞書とモデルはビルド時に埋め込まれます。サーバーの起動や IME のインストール、登録、切り替えは不要です。測定対象に Node.js や Bazel は不要です。コンパイラのランタイム DLL が要求された場合は、開発機と同じ x64 ランタイムを確認してください。
 
 ### 2　測定対象の PC で実行
 
-書き込み可能なローカルフォルダーに EXE を置き、そこで PowerShell を開きます。6380 版を使う場合はファイル名を読み替えます。
+書き込み可能なローカルフォルダーに EXE を置き、そこで PowerShell を開きます。開発版または 6380 版を使う場合は、生成した EXE の名前に読み替えます。
 
 ```powershell
 .\CatjHistoryBench-6382.exe --quick
@@ -99,7 +99,8 @@ node tools/benchmarks/history/check-results.mjs C:\bench\run-A C:\bench\run-B
 
 ## ビルド環境の準備
 
-- 対応するソースは 3.35.6380.100（`e5228fb`）と 3.35.6382.100（`00c6792`、`5e01700`、`0b3dcd1` に履歴採点の高速化を適用した版）です。比較する場合は版ごとに専用の Mozc コピーと対応するステージ用スクリプトを使用します。6382 の EXE は同名なので、保存場所を分け、`environment.txt` の `CatJapaneseInput source match` で識別します。高速化した版は `catj_context_model.cc` の SHA-256 もここに記録します。
+- 2026年12月15日のレビュー対応版は `6382-review` として識別します。履歴の再読込と結合記号の判定を含み、配布済みの 6382 版とは測定結果を分けて扱います。
+- 対応する旧ソースは 3.35.6380.100（`e5228fb`）と 3.35.6382.100（`00c6792`、`5e01700`、`0b3dcd1` に履歴採点の高速化を適用した版）です。比較する場合は版ごとに専用の Mozc コピーと対応するステージ用スクリプトを使用します。6382 の EXE は同名なので、保存場所を分け、`environment.txt` の `CatJapaneseInput source match` で識別します。高速化した版は `catj_context_model.cc` の SHA-256 もここに記録します。
 - [固定版 Mozc の Windows 手順](https://github.com/google/mozc/blob/a4541df29db443b49f81cf54665873b68fde9efa/docs/build_mozc_in_windows.md) と [CatJapaneseInput のビルド・モデル作成手順](../../README.md#入力カーソル周辺の文脈を使う-int8-試作) に従います。MSVC v143、ATL、Windows 11 SDK、Bazelisk、PowerShell 7 などを含む開発環境を使用します。
 - 新しく準備するときは固定版 Mozc `a4541df29db443b49f81cf54665873b68fde9efa` の専用コピーを使用します。CatJapaneseInput 側の `tools/mozc/stage-context-ime.ps1` に `-MozcCheckout` と `-ModelPath` を渡した状態まで進めます。モデルを省略したステージは辞書だけです。両モードを学習済みで、追加辞書の SHA-256 に対応する INT8 モデルが必要です。
 - このツールはステージ済みソースの主要 6 ファイルを SHA-256 で照合し、専用の `cjb-XXXXXX` ディレクトリに `src` を複製して観測箇所を追加します。照合は対象ファイルに限定されます。履歴・変換のロジックや制限時間を変えません。元のツリーに書き戻さず、MSI も作成しません。

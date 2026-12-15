@@ -19,6 +19,13 @@ const engine6382 = {
   history:'bf50379dfb483238f0d3f1e32458559c5911a129ec73e7c197e260e032855757',
 };
 const versions = [
+  {tag:'6382-review', ref:'fda3613 + review-2026-12-15',
+   modelSource:'a9a31812b254439a90e70bf3a90c42752ed66e793f1cadce848d7e34f8768fcd',
+   converter:'6c7762f7026b02ffce93ce8880acfaa3ee6a4d2f2ac906ad70fad0de6620b88d',
+   session:'a9722aa75b79a2c7790db762beaa4ee987d7bdb85ed513120ece4ecaf8f34b42',
+   history:'d4a6087413ace05cb8b9bc12a92f52f96a530ab1d6736187ffc344b1c588db95',
+   handler:'ac710b1e5fd1b93a64f0de8d7f9f133d4ded43b40d703919efeb4a72d0c6f111',
+   reranker:'be625527de93b9d10de4511769b0ae2bfc01a24f15f306d7ff63c93f87fee4fb'},
   {tag:'6380', ref:'e5228fbdb87de80b92a301414d6429410a9e342d',
    modelSource:originalModelSource,
    converter:'2e2244a25353764cd2f7074dafb4688eb4c3e40f1adbec6619e0c2b42310f675',
@@ -43,8 +50,8 @@ export function inspect(src) {
   const expected = {
     'session/session.cc':version.session,
     'win32/catj/input_history.cc':version.history,
-    'session/session_handler.cc':'7eef655c44a2915b4a90579a03af2073891cff85c1277f5e15bae172b126936c',
-    'engine/catj_reranker.cc':'560ce09656e340ddf4552ad1b5de7db2e7b19cc281f661d5d2ddcea7d1dc99d2',
+    'session/session_handler.cc':version.handler ?? '7eef655c44a2915b4a90579a03af2073891cff85c1277f5e15bae172b126936c',
+    'engine/catj_reranker.cc':version.reranker ?? '560ce09656e340ddf4552ad1b5de7db2e7b19cc281f661d5d2ddcea7d1dc99d2',
   };
   for (const [file, digest] of Object.entries(expected)) {
     if (hash(file) !== digest) throw Error('Unexpected staged source: ' + file);

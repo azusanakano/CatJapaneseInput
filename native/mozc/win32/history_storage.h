@@ -17,7 +17,17 @@ class CatjHistoryStorage {
  public:
   static constexpr std::size_t kMaxTextBytes = 32 * 1024;
 
+  enum class RestoreStatus {
+    kLoaded,
+    kMissing,
+    kCleared,
+    kCorrupt,      // Discard invalid data when the next write is requested.
+    kRetry,        // Preserve the file and try reading it again.
+    kUnsupported,  // Preserve the file until an explicit clear.
+  };
+
   struct Snapshot {
+    RestoreStatus status;
     std::string text;
     std::optional<catj::CorrectionHistory> corrections;
   };

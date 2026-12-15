@@ -58,17 +58,22 @@ std::optional<std::string> NormalizeAnchor(std::string_view text, bool preceding
 }
 
 bool NormalizeCorrection(Correction& correction) {
-  auto reading = NormalizeField(correction.reading, true);
+  auto context = CorrectionContext::Create(correction.reading,
+                                           correction.preceding_reading,
+                                           correction.following_reading);
   auto rejected = NormalizeField(correction.rejected, false);
   auto accepted = NormalizeField(correction.accepted, false);
-  auto preceding = NormalizeAnchor(correction.preceding_reading, true);
-  auto following = NormalizeAnchor(correction.following_reading, false);
-  if (!reading || !rejected || !accepted || *rejected == *accepted ||
-      !preceding || !following) {
-    return false;
+  if (!context || !rejected || !accepted || *rejected == *accepted) return false;
+  if (!correction.original_head.empty()) {
+    auto original = NormalizeField(correction.original_head, false);
+    if (!original) return false;
+    // A -> B followed by B -> C should apply to A next time. Reverting to A
+    // instead records B -> A, removing the previous preference for B.
+    if (*original != *accepted) rejected = std::move(original);
   }
-  correction = {std::move(*reading), std::move(*rejected), std::move(*accepted),
-                std::move(*preceding), std::move(*following)};
+  correction = {std::move(context->reading), std::move(*rejected),
+                std::move(*accepted), std::move(context->preceding),
+                std::move(context->following)};
   return true;
 }
 
@@ -89,8 +94,9 @@ std::string_view SharedAnchor(std::string_view saved, std::string_view current,
   return saved;
 }
 
-bool HasSharedKana(std::string_view saved, std::string_view current, bool preceding) {
-  if (saved.empty() || current.empty()) return false;
+std::size_t SharedKanaCount(std::string_view saved, std::string_view current,
+                            bool preceding) {
+  if (saved.empty() || current.empty()) return 0;
   auto shared = SharedAnchor(saved, current, preceding);
   std::size_t consecutive = 0;
   while (!shared.empty()) {
@@ -99,18 +105,23 @@ bool HasSharedKana(std::string_view saved, std::string_view current, bool preced
         reinterpret_cast<const utf8proc_uint8_t*>(shared.data()),
         static_cast<utf8proc_ssize_t>(shared.size()), &point);
     // A matching prefix may end partway through a UTF-8 code point.
-    if (width <= 0) return false;
+    if (width <= 0) break;
     if (point >= 0x3041 && point <= 0x3096) {
       ++consecutive;
-      if (!preceding && consecutive >= kMinSharedKana) return true;
     } else if (preceding) {
       consecutive = 0;
     } else {
-      return false;
+      break;
     }
     shared.remove_prefix(static_cast<std::size_t>(width));
   }
-  return consecutive >= kMinSharedKana;
+  return consecutive;
+}
+
+bool Conflicts(std::string_view saved, std::string_view current,
+               std::size_t shared_kana) {
+  return !saved.empty() && !current.empty() && saved != current &&
+         shared_kana < kMinSharedKana;
 }
 
 void AppendUint16(std::string& bytes, std::size_t value) {
@@ -240,27 +251,41 @@ std::optional<Correction> FindRetypedCorrection(
   return change;
 }
 
+std::optional<CorrectionContext> CorrectionContext::Create(
+    std::string_view reading, std::string_view preceding,
+    std::string_view following) {
+  auto key = NormalizeField(reading, true);
+  auto left = NormalizeAnchor(preceding, true);
+  auto right = NormalizeAnchor(following, false);
+  if (!key || !left || !right) return std::nullopt;
+  return CorrectionContext{std::move(*key), std::move(*left), std::move(*right)};
+}
+
+CorrectionMatch CorrectionContext::Match(const Correction& correction) const {
+  if (reading != correction.reading) return CorrectionMatch::kNone;
+  const auto& left = correction.preceding_reading;
+  const auto& right = correction.following_reading;
+  if (preceding == left && following == right) return CorrectionMatch::kExact;
+
+  // A different preceding phrase vetoes a common ending (e.g. をつかう).
+  // A different ending requires an extra kana in the preceding phrase.
+  const auto suffix = SharedKanaCount(left, preceding, true);
+  if (suffix > kMinSharedKana) return CorrectionMatch::kSimilar;
+  if (Conflicts(left, preceding, suffix)) return CorrectionMatch::kNone;
+  const auto prefix = SharedKanaCount(right, following, false);
+  if (Conflicts(right, following, prefix) ||
+      std::max(suffix, prefix) < kMinSharedKana) {
+    return CorrectionMatch::kNone;
+  }
+  return CorrectionMatch::kSimilar;
+}
+
 bool MatchesCorrection(const Correction& correction, std::string_view reading,
                        std::string_view preceding_reading,
                        std::string_view following_reading) {
-  if (correction.reading != reading) {
-    const auto normalized = NormalizeField(reading, true);
-    if (!normalized || correction.reading != *normalized) return false;
-  }
-  if (correction.preceding_reading.empty() && correction.following_reading.empty()) {
-    return preceding_reading.empty() && following_reading.empty();
-  }
-  if (correction.preceding_reading == preceding_reading &&
-      correction.following_reading == following_reading) {
-    return true;
-  }
-  const auto preceding = NormalizeAnchor(preceding_reading, true);
-  const auto following = NormalizeAnchor(following_reading, false);
-  if (!preceding || !following) return false;
-  return (correction.preceding_reading == *preceding &&
-          correction.following_reading == *following) ||
-         HasSharedKana(correction.preceding_reading, *preceding, true) ||
-         HasSharedKana(correction.following_reading, *following, false);
+  const auto context = CorrectionContext::Create(
+      reading, preceding_reading, following_reading);
+  return context && context->Match(correction) != CorrectionMatch::kNone;
 }
 
 }  // namespace mozc::catj

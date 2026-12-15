@@ -67,6 +67,8 @@ std::string FormatContextPreview(const ContextLines& lines);
 std::string FormatCaretContextPreview(std::span<const ContextLine> lines,
                                       bool promoted, bool from_commits = false,
                                       PreviewComposition composition = {});
+// Finalize the heading after correction history changes the ranking.
+void MarkCorrectionInPreview(std::string& preview);
 std::string FormatInputHistoryPreview(
     std::string_view scored_history,
     std::span<const std::string_view> matched_surfaces, bool promoted);

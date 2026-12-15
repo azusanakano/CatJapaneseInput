@@ -1,0 +1,1115 @@
+diff --git a/src/client/client.cc b/src/client/client.cc
+index 8e6cd00..bf4d223 100644
+--- a/src/client/client.cc
++++ b/src/client/client.cc
+@@ -382,6 +382,12 @@ bool Client::CheckVersionOrRestartServer() {
+
+ bool Client::EnsureCallCommand(commands::Input* input,
+                                commands::Output* output) {
++  if (input->context().has_catj_private_input()) {
++    catj_private_input_ = input->context().catj_private_input();
++    if (catj_private_input_) history_inputs_.clear();
++  } else if (catj_private_input_) {
++    input->mutable_context()->set_catj_private_input(true);
++  }
+   if (!EnsureSession()) {
+     LOG(ERROR) << "EnsureSession failed";
+     return false;
+@@ -392,6 +398,7 @@ bool Client::EnsureCallCommand(commands::Input* input,
+   if (input->has_command() &&
+       input->command().type() ==
+           commands::SessionCommand::CATJ_RECORD_CONFIRMED_TEXT) {
++    if (catj_private_input_) return false;
+     // Delivery can fail after the server accepted the append. Do not retry.
+     return CallAndCheckVersion(*input, output) && output->id() == input->id() &&
+            output->consumed();
+@@ -424,6 +431,10 @@ bool Client::EnsureCallCommand(commands::Input* input,
+     return false;
+   }
+
++  // Never replay, retain, or dump private keys, including on IPC failure.
++  if (catj_private_input_) {
++    return delivered && output->id() == input->id();
++  }
+   if (server_status_ == SERVER_SHUTDOWN ||
+       server_status_ == SERVER_INVALID_SESSION) {
+     if (EnsureSession()) {
+@@ -571,7 +582,12 @@ bool Client::ClearUserHistory() {
+ }
+
+ bool Client::ClearUserPrediction() {
+-  return CallCommand(commands::Input::CLEAR_USER_PREDICTION);
++  commands::Input input;
++  InitInput(&input);
++  input.set_type(commands::Input::CLEAR_USER_PREDICTION);
++  commands::Output output;
++  return Call(input, &output) &&
++         output.error_code() == commands::Output::SESSION_SUCCESS;
+ }
+
+ bool Client::Shutdown() {
+diff --git a/src/client/client.h b/src/client/client.h
+index 99e212f..205146c 100644
+--- a/src/client/client.h
++++ b/src/client/client.h
+@@ -253,6 +253,7 @@ class Client : public ClientInterface {
+   uint32_t server_process_id_;
+   std::string server_product_version_;
+   std::vector<commands::Input> history_inputs_;
++  bool catj_private_input_ = false;
+   // List of key combinations used in the direct input mode.
+   std::vector<KeyInformation> direct_mode_keys_;
+   // Remember the composition mode of input session for playback.
+diff --git a/src/client/client_test.cc b/src/client/client_test.cc
+index 08a0e13..db9de8e 100644
+--- a/src/client/client_test.cc
++++ b/src/client/client_test.cc
+@@ -1012,6 +1012,55 @@ class SessionPlaybackTest : public ::testing::Test {
+   SessionPlaybackTestServerLauncher* server_launcher_;
+ };
+
++TEST_F(SessionPlaybackTest, PrivateKeysAndCommandsStayOutOfReplay) {
++  ASSERT_TRUE(SetupConnection(123));
++  commands::Output reply;
++  reply.set_id(123);
++  reply.set_consumed(true);
++  SetMockOutput(reply);
++  commands::Output output;
++  commands::KeyEvent key;
++  key.set_key_code('a');
++  commands::Context field;
++  field.set_catj_private_input(false);
++  ASSERT_TRUE(client_->SendKeyWithContext(key, field, &output));
++  std::vector<commands::Input> history;
++  client_peer().GetHistoryInputs(&history);
++  ASSERT_EQ(history.size(), 1);
++  field.set_catj_private_input(true);
++  ASSERT_TRUE(client_->TestSendKeyWithContext(key, field, &output));
++  ASSERT_TRUE(client_->SendKeyWithContext(key, field, &output));
++  commands::SessionCommand command;
++  command.set_type(commands::SessionCommand::RESET_CONTEXT);
++  ASSERT_TRUE(client_->SendCommand(command, &output));
++  history.clear();
++  client_peer().GetHistoryInputs(&history);
++  EXPECT_TRUE(history.empty());
++  field.set_catj_private_input(false);
++  ASSERT_TRUE(client_->SendKeyWithContext(key, field, &output));
++  client_peer().GetHistoryInputs(&history);
++  ASSERT_EQ(history.size(), 1);
++  EXPECT_FALSE(history.front().context().catj_private_input());
++}
++
++TEST_F(SessionPlaybackTest, ClearingDataRequiresServerSuccess) {
++  ASSERT_TRUE(SetupConnection(123));
++  commands::Output reply;
++  reply.set_id(123);
++  for (const bool history : {false, true}) {
++    for (const bool prediction : {false, true}) {
++      reply.set_error_code(history ? commands::Output::SESSION_SUCCESS
++                                   : commands::Output::SESSION_FAILURE);
++      SetMockOutput(reply);
++      EXPECT_EQ(client_->ClearUserHistory(), history);
++      reply.set_error_code(prediction ? commands::Output::SESSION_SUCCESS
++                                      : commands::Output::SESSION_FAILURE);
++      SetMockOutput(reply);
++      EXPECT_EQ(client_->ClearUserPrediction(), prediction);
++    }
++  }
++}
++
+ // b/2797557
+ TEST_F(SessionPlaybackTest, PushAndResetHistoryWithNoModeTest) {
+   const int mock_id = 123;
+diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
+index 217d0bf..337ede0 100644
+--- a/src/engine/engine_converter.cc
++++ b/src/engine/engine_converter.cc
+@@ -159,11 +159,10 @@ std::string NormalizeCatjInputHistory(const ConversionRequest& request,
+   if (history.empty() || history.size() > kMaxInputHistoryBytes ||
+       !preferences.use_history ||
+       request.config().catj_context_scope() == Config::CATJ_CONTEXT_OFF ||
+-      request.config().history_learning_level() == Config::NO_HISTORY ||
+-      !Util::IsValidUtf8(history)) {
++      request.config().history_learning_level() == Config::NO_HISTORY) {
+     return {};
+   }
+-  auto normalized = catj::NormalizeNfc(history);
++  auto normalized = catj::NormalizeInputHistory(history);
+   if (!normalized) return {};
+   return std::move(*normalized);
+ }
+@@ -256,13 +255,15 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+   if (preferences.use_history && !conversion_request.incognito_mode() &&
+       config_->catj_context_scope() != Config::CATJ_CONTEXT_OFF &&
+       config_->history_learning_level() != Config::NO_HISTORY) {
++    CatjAppliedCorrection applied;
+     if (preferences.catj_corrections && !preferences.catj_corrections->empty() &&
+         TryRerankCatjCorrection(
+             segments_, *preferences.catj_corrections,
+             catj_scoring_deadline_for_testing_.value_or(
+-                std::chrono::steady_clock::now() + std::chrono::milliseconds(2))) &&
++                std::chrono::steady_clock::now() + std::chrono::milliseconds(2)),
++            &applied) &&
+         preferences.catj_context_preview) {
+-      preferences.catj_context_preview->append("\r\n［訂正履歴を使用］");
++      catj::MarkCorrectionInPreview(*preferences.catj_context_preview);
+     }
+     if (preferences.catj_learn_corrections &&
+         config_->history_learning_level() == Config::DEFAULT_HISTORY) {
+@@ -270,7 +271,8 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+                                     kMaxCatjCorrectionSegments);
+       catj_initial_choices_.reserve(count);
+       for (size_t index = 0; index < count; ++index) {
+-        catj_initial_choices_.push_back(CatjInitialChoice(segments_, index));
++        catj_initial_choices_.push_back(
++            CatjInitialChoice(segments_, index, applied));
+       }
+     }
+   }
+@@ -365,7 +367,8 @@ void EngineConverter::RerankCatjCandidates(
+             std::chrono::microseconds(6000 * history_bytes / kMaxInputHistoryBytes);
+         const auto deadline =
+             catj_scoring_deadline_for_testing_.value_or(started + budget);
+-        const auto history_context = model_ready && !history.empty()
++        const auto history_context = model_ready && !history.empty() &&
++                std::chrono::steady_clock::now() < deadline
+             ? catj_context_model_->PrepareInputHistory(history)
+             : std::nullopt;
+         const bool use_composition =
+@@ -2168,6 +2171,10 @@ void EngineConverter::OnStartComposition(const commands::Context& context) {
+     revision_changed = (context.revision() != client_revision_);
+     client_revision_ = context.revision();
+   }
++  if (context.has_catj_document_revision()) {
++    revision_changed |= context.catj_document_revision() != catj_document_revision_;
++    catj_document_revision_ = context.catj_document_revision();
++  }
+   if (!context.has_preceding_text()) {
+     // In this case, reset history segments when the revision is mismatched.
+     if (revision_changed) {
+diff --git a/src/engine/engine_converter.h b/src/engine/engine_converter.h
+index 62b8116..677d614 100644
+--- a/src/engine/engine_converter.h
++++ b/src/engine/engine_converter.h
+@@ -454,6 +454,7 @@ class EngineConverter : public EngineConverterInterface {
+   // the history segments should be invalidated. See the implementation of
+   // OnStartComposition for details.
+   int32_t client_revision_;
++  uint32_t catj_document_revision_ = 0;
+
+   bool candidate_list_visible_;
+
+diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
+index 1eaa517..61efb90 100644
+--- a/src/engine/engine_converter_test.cc
++++ b/src/engine/engine_converter_test.cc
+@@ -522,10 +522,15 @@ TEST_F(EngineConverterTest, CatjCorrectionRespectsScoringDeadline) {
+     }
+     ConversionPreferences preferences = converter.conversion_preferences();
+     preferences.catj_corrections = &history;
++    std::string preview;
++    preferences.catj_context_preview = &preview;
+     ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance(),
+                                   preferences));
+     EXPECT_EQ(GetSegments(converter).conversion_segment(0).candidate(0).value,
+               expired ? kChars_Aiueo : "アイウエオ");
++    EXPECT_EQ(preview, expired
++        ? "変換に使った文脈\r\n［文脈の使用なし］文章を取得できませんでした"
++        : "変換に使った文脈［訂正履歴を使用］");
+   }
+ }
+
+@@ -3966,6 +3971,24 @@ TEST_F(EngineConverterTest, ResetByClientRevision) {
+   converter.OnStartComposition(context);
+ }
+
++TEST_F(EngineConverterTest, CatjExternalEditResetsOnlyOnceWithinSameFocus) {
++  auto mock_converter = std::make_shared<MockConverter>();
++  EngineConverter converter(mock_converter, request_, config_);
++  Context context;
++  context.set_revision(0);
++  context.set_catj_document_revision(0);
++  EXPECT_CALL(*mock_converter, ResetConversion(_)).Times(0);
++  converter.OnStartComposition(context);
++  converter.OnStartComposition(context);
++  context.set_catj_document_revision(1);
++  EXPECT_CALL(*mock_converter, ResetConversion(_)).Times(1);
++  converter.OnStartComposition(context);
++  converter.OnStartComposition(context);
++  context.set_catj_document_revision(2);
++  EXPECT_CALL(*mock_converter, ResetConversion(_)).Times(1);
++  converter.OnStartComposition(context);
++}
++
+ TEST_F(EngineConverterTest, ResetByPrecedingText) {
+   auto mock_converter = std::make_shared<MockConverter>();
+   EngineConverter converter(mock_converter, request_, config_);
+diff --git a/src/gui/config_dialog/config_dialog.cc b/src/gui/config_dialog/config_dialog.cc
+index b8beed1..61bf5c7 100644
+--- a/src/gui/config_dialog/config_dialog.cc
++++ b/src/gui/config_dialog/config_dialog.cc
+@@ -709,13 +709,22 @@ void ConfigDialog::ClearUserHistory() {
+     return;
+   }
+
+-  client_->CheckVersionOrRestartServer();
+-
+-  if (!client_->ClearUserHistory() || !client_->ClearUserPrediction()) {
+-    QMessageBox::critical(this, windowTitle(),
+-                          tr("%1 Converter is not running. "
+-                             "Settings were not saved.")
+-                              .arg(GuiUtil::ProductName()));
++  bool history = false;
++  bool prediction = false;
++  for (;;) {
++    const bool connected = client_->CheckVersionOrRestartServer();
++    if (!history) history = client_->ClearUserHistory();
++    if (!prediction) prediction = client_->ClearUserPrediction();
++    if (history && prediction) return;
++
++    QString message;
++    if (!connected) message += QStringLiteral("変換サーバーへの接続を確認できませんでした。\n");
++    if (!history) message += QStringLiteral("入力・変換履歴の削除を確認できませんでした。\n");
++    if (!prediction) message += QStringLiteral("予測履歴の削除を確認できませんでした。\n");
++    message += QStringLiteral("未確認の項目を再試行しますか？");
++    if (QMessageBox::Retry != QMessageBox::critical(
++            this, windowTitle(), message, QMessageBox::Retry | QMessageBox::Cancel,
++            QMessageBox::Cancel)) return;
+   }
+ }
+
+diff --git a/src/protocol/commands.proto b/src/protocol/commands.proto
+index ef98ca6..be4e46c 100644
+--- a/src/protocol/commands.proto
++++ b/src/protocol/commands.proto
+@@ -589,6 +589,10 @@ message Context {
+   // was deleted at this caret, and the UTF-16 offset where that suffix began.
+   optional uint64 catj_replaced_commit_id = 14;
+   optional uint32 catj_replaced_offset_utf16 = 15 [default = 0];
++  // TSF sets this explicitly on both key paths, including false on return.
++  optional bool catj_private_input = 16;
++  // External edits invalidate history segments independently of commit ACKs.
++  optional uint32 catj_document_revision = 17;
+
+   // Repeated fields to be used for experimental features.
+   repeated string experimental_features = 100;
+diff --git a/src/session/session.cc b/src/session/session.cc
+index bf8c74c..6cf026e 100644
+--- a/src/session/session.cc
++++ b/src/session/session.cc
+@@ -336,7 +336,10 @@ Session::Session(const EngineInterface& engine,
+                  win32::CatjInputHistory* catj_input_history)
+     : context_(CreateContext(engine)), catj_input_history_(catj_input_history) {}
+
+-Session::~Session() { DrainCatjCommits(/*skip_gaps=*/true); }
++Session::~Session() {
++  if (catj_capture_session_) win32::DiscardCatjCapture(catj_capture_session_);
++  DrainCatjCommits(/*skip_gaps=*/true);
++}
+
+ void Session::DrainCatjCommits(bool skip_gaps) {
+   while (auto record = catj_commits_.TakeReady(skip_gaps)) {
+@@ -762,6 +765,7 @@ bool Session::SendKey(commands::Command* command) {
+     PrepareCatjCommit(command);
+   }
+   if (allow_context && context_->state() == ImeContext::COMPOSITION) {
++    catj_capture_session_ = input.id();
+     win32::ScheduleCatjCapture(
+         input.id(), input.context().revision(), input.context().catj_capture_anchor(),
+         config.catj_context_scope() == config::Config::CATJ_CONTEXT_VISIBLE);
+@@ -1232,6 +1236,28 @@ bool Session::SendKeyConversionState(commands::Command* command) {
+
+ void Session::UpdatePreferences(commands::Command* command) {
+   DCHECK(command);
++#ifdef _WIN32
++  const auto& field = command->input().context();
++  if (field.has_catj_private_input() &&
++      field.catj_private_input() != static_cast<bool>(catj_base_request_)) {
++    // Never commit or reuse the previous field's composition, including undo.
++    win32::DiscardCatjCapture(command->input().id());
++    catj_commits_.Reset();
++    catj_output_corrections_.clear();
++    ClearUndoContext();
++    context_->mutable_converter()->Reset();
++    if (context_->state() != ImeContext::DIRECT) {
++      SetStateToPredompositionAndCancel(context_.get());
++    }
++    if (field.catj_private_input()) {
++      catj_base_request_ =
++          std::make_shared<commands::Request>(context_->GetRequest());
++      SetRequest(catj_base_request_);
++    } else {
++      SetRequest(std::exchange(catj_base_request_, {}));
++    }
++  }
++#endif
+   const config::Config& config = command->input().config();
+   if (command->input().has_capability()) {
+     *context_->mutable_client_capability() = command->input().capability();
+@@ -1427,6 +1453,12 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
+ void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
+   DCHECK(request);
+ #ifdef _WIN32
++  if (catj_base_request_) {
++    catj_base_request_ = request;
++    auto scoped = std::make_shared<commands::Request>(*request);
++    scoped->set_is_incognito_mode(true);
++    request = std::move(scoped);
++  }
+   if (request->is_incognito_mode()) {
+     catj_commits_.Reset();
+   }
+diff --git a/src/session/session.h b/src/session/session.h
+index 570074a..de51629 100644
+--- a/src/session/session.h
++++ b/src/session/session.h
+@@ -298,6 +298,10 @@ class Session {
+   // The handler owns the shared per-profile history.
+   win32::CatjInputHistory* catj_input_history_;
+
++  // Only this session gets the privacy overlay. Keep the caller's request
++  // (including any updates) intact for the next verified field.
++  std::shared_ptr<const commands::Request> catj_base_request_;
++  uint64_t catj_capture_session_ = 0;
+   catj::CommitTracker catj_commits_;
+   std::vector<catj::Correction> catj_output_corrections_;
+   void PrepareCatjCommit(commands::Command* command);
+diff --git a/src/session/session_handler.cc b/src/session/session_handler.cc
+index a386935..0331900 100644
+--- a/src/session/session_handler.cc
++++ b/src/session/session_handler.cc
+@@ -262,18 +262,18 @@ bool SessionHandler::ReloadAndWait(commands::Command* command) {
+
+ bool SessionHandler::ClearUserHistory(commands::Command* command) {
+   MOZC_VLOG(1) << "Clearing user history";
+-  engine_->ClearUserHistory();
++  const bool cleared = engine_->ClearUserHistory();
+ #ifdef _WIN32
+-  return catj_input_history_->Clear();
++  const bool catj_cleared = catj_input_history_->Clear();
++  return cleared && catj_cleared;
+ #else
+-  return true;
++  return cleared;
+ #endif
+ }
+
+ bool SessionHandler::ClearUserPrediction(commands::Command* command) {
+   MOZC_VLOG(1) << "Clearing user prediction";
+-  engine_->ClearUserPrediction();
+-  return true;
++  return engine_->ClearUserPrediction();
+ }
+
+ bool SessionHandler::AddUserHistory(commands::Command* command) {
+diff --git a/src/session/session_handler_test.cc b/src/session/session_handler_test.cc
+index 6169af9..7474492 100644
+--- a/src/session/session_handler_test.cc
++++ b/src/session/session_handler_test.cc
+@@ -414,6 +414,14 @@ TEST_F(SessionHandlerTest, ShutdownTest) {
+   }
+ }
+
++TEST_F(SessionHandlerTest, PredictionClearFailureReachesTheClient) {
++  // The fixture's engine has not loaded a converter or predictor yet.
++  commands::Command command;
++  command.mutable_input()->set_type(commands::Input::CLEAR_USER_PREDICTION);
++  ASSERT_TRUE(handler_->EvalCommand(&command));
++  EXPECT_EQ(command.output().error_code(), commands::Output::SESSION_FAILURE);
++}
++
+ TEST_F(SessionHandlerTest, ClearHistoryTest) {
+   SessionHandler handler(CreateMockDataEngine());
+
+diff --git a/src/session/session_server.cc b/src/session/session_server.cc
+index 7963326..f2245d9 100644
+--- a/src/session/session_server.cc
++++ b/src/session/session_server.cc
+@@ -99,7 +99,8 @@ bool SessionServer::Process(absl::string_view request, std::string* response) {
+   }
+
+ #ifdef _WIN32
+-  if (command.input().type() == commands::Input::SET_CONFIG) {
++  if (command.input().type() == commands::Input::SET_CONFIG ||
++      command.input().type() == commands::Input::SET_REQUEST) {
+     win32::DiscardCatjCapture(0);
+   }
+ #endif
+diff --git a/src/session/session_test.cc b/src/session/session_test.cc
+index 52633cd..1ce82a2 100644
+--- a/src/session/session_test.cc
++++ b/src/session/session_test.cc
+@@ -777,6 +777,42 @@ TEST_F(SessionTest, TestOfTestForSetup) {
+ }
+
+ #ifdef _WIN32
++TEST_F(SessionTest, CatjPrivateKeysUseAnIsolatedRequest) {
++  Session session(*mock_data_engine_);
++  InitSessionToPrecomposition(&session);
++  commands::Request request;
++  session.SetRequest(request);
++  commands::Command test;
++  test.mutable_input()->set_type(commands::Input::TEST_SEND_KEY);
++  test.mutable_input()->mutable_key()->set_key_code('a');
++  test.mutable_input()->mutable_context()->set_catj_private_input(true);
++  ASSERT_TRUE(session.TestSendKey(&test));
++  EXPECT_TRUE(session.context().GetRequest().is_incognito_mode());
++  request.set_zero_query_suggestion(true);
++  session.SetRequest(request);
++  EXPECT_TRUE(session.context().GetRequest().is_incognito_mode());
++  commands::Command key;
++  *key.mutable_input() = test.input();
++  key.mutable_input()->set_type(commands::Input::SEND_KEY);
++  ASSERT_TRUE(session.SendKey(&key));
++  EXPECT_FALSE(key.output().has_catj_correction_commit_id());
++  EXPECT_TRUE(session.context().GetRequest().is_incognito_mode());
++
++  test.mutable_input()->mutable_context()->set_catj_private_input(false);
++  ASSERT_TRUE(session.TestSendKey(&test));
++  EXPECT_FALSE(session.context().GetRequest().is_incognito_mode());
++  EXPECT_TRUE(session.context().GetRequest().zero_query_suggestion());
++  EXPECT_TRUE(session.context().composer().Empty());
++
++  request.set_is_incognito_mode(true);
++  session.SetRequest(request);
++  test.mutable_input()->mutable_context()->set_catj_private_input(true);
++  ASSERT_TRUE(session.TestSendKey(&test));
++  test.mutable_input()->mutable_context()->set_catj_private_input(false);
++  ASSERT_TRUE(session.TestSendKey(&test));
++  EXPECT_TRUE(session.context().GetRequest().is_incognito_mode());
++}
++
+ TEST_F(SessionTest, CatjRecordsOnlyConfirmedTextInVerifiedFields) {
+   const std::string profile = SystemUtil::GetUserProfileDirectory();
+   win32::CatjInputHistory history(
+diff --git a/src/win32/tip/BUILD.bazel b/src/win32/tip/BUILD.bazel
+index b56fc20..726d0df 100644
+--- a/src/win32/tip/BUILD.bazel
++++ b/src/win32/tip/BUILD.bazel
+@@ -793,6 +793,7 @@ mozc_cc_library(
+         "//base/win32:com",
+         "//base/win32:wide_char",
+         "//client:client_interface",
++        "//protocol:commands_cc_proto",
+         "//protocol:config_cc_proto",
+         "//win32/base:imm_reconvert_string",
+         "@com_microsoft_wil//:wil",
+diff --git a/src/win32/tip/tip_edit_session.cc b/src/win32/tip/tip_edit_session.cc
+index 4b0b26d..9d258a1 100644
+--- a/src/win32/tip/tip_edit_session.cc
++++ b/src/win32/tip/tip_edit_session.cc
+@@ -141,20 +141,35 @@ class AsyncSetFocusEditSessionImpl final
+     std::vector<InputScope> input_scopes;
+     wil::com_ptr_nothrow<ITfRange> selection_range;
+     TfActiveSelEnd active_sel_end = TF_AE_NONE;
++    HRESULT status = E_FAIL;
++    InputScopeFailure failure = InputScopeFailure::kNone;
+     if (SUCCEEDED(TipRangeUtil::GetDefaultSelection(
+-            context_.get(), read_cookie, &selection_range, &active_sel_end))) {
+-      TipRangeUtil::GetInputScopes(selection_range.get(), read_cookie,
+-                                   &input_scopes);
++            context_.get(), read_cookie, &selection_range, &active_sel_end)) &&
++        selection_range) {
++      status = TipRangeUtil::GetInputScopes(
++          selection_range.get(), read_cookie, &input_scopes, &failure);
++    }
++    if (!TipSurroundingText::CacheCatjInputScope(
++            text_service_.get(), context_.get(), status, input_scopes, failure)) {
++      return S_OK;
+     }
+     ITfThreadMgr* thread_manager = text_service_->GetThreadManager();
+     TipThreadContext* thread_context = text_service_->GetThreadContext();
+     DWORD system_input_mode = 0;
+     if (!TipStatus::GetInputModeConversion(
+             thread_manager, text_service_->GetClientID(), &system_input_mode)) {
++      // A failed mode query must not hide an already identified PIN.
++      if (TipSurroundingText::IsFocusedContext(text_service_.get(), context_.get())) {
++        thread_context->GetInputModeManager()->OnChangeInputScope(input_scopes);
++      }
+       return E_FAIL;
+     }
++    const bool open = TipStatus::IsOpen(thread_manager);
++    if (!TipSurroundingText::IsFocusedContext(text_service_.get(), context_.get())) {
++      return S_OK;
++    }
+     const auto action = thread_context->GetInputModeManager()->OnSetFocus(
+-        TipStatus::IsOpen(thread_manager), system_input_mode, input_scopes);
++        open, system_input_mode, input_scopes);
+     if (action == TipInputModeManager::kUpdateUI) {
+       TipEditSessionImpl::UpdateUI(text_service_.get(), context_.get(),
+                                    read_cookie);
+@@ -217,7 +232,8 @@ class AsyncSwitchInputModeEditSessionImpl final
+       SessionCommand command;
+       command.set_type(commands::SessionCommand::TURN_OFF_IME);
+       command.set_composition_mode(mozc_mode);
+-      if (!private_context->GetClient()->SendCommand(command, &output)) {
++      if (!TipSurroundingText::SendCommandWithFieldPrivacy(
++              text_service_.get(), context_.get(), command, &output)) {
+         return E_FAIL;
+       }
+     } else if (!input_mode_manager->GetEffectiveOpenClose()) {
+@@ -226,7 +242,8 @@ class AsyncSwitchInputModeEditSessionImpl final
+       SessionCommand command;
+       command.set_type(commands::SessionCommand::TURN_ON_IME);
+       command.set_composition_mode(mozc_mode);
+-      if (!private_context->GetClient()->SendCommand(command, &output)) {
++      if (!TipSurroundingText::SendCommandWithFieldPrivacy(
++              text_service_.get(), context_.get(), command, &output)) {
+         return E_FAIL;
+       }
+     } else {
+@@ -235,7 +252,8 @@ class AsyncSwitchInputModeEditSessionImpl final
+       SessionCommand command;
+       command.set_type(SessionCommand::SWITCH_COMPOSITION_MODE);
+       command.set_composition_mode(mozc_mode);
+-      if (!private_context->GetClient()->SendCommand(command, &output)) {
++      if (!TipSurroundingText::SendCommandWithFieldPrivacy(
++              text_service_.get(), context_.get(), command, &output)) {
+         return E_FAIL;
+       }
+     }
+@@ -286,7 +304,8 @@ class AsyncSessionCommandEditSessionImpl final
+     if (private_context == nullptr) {
+       return E_FAIL;
+     }
+-    if (!private_context->GetClient()->SendCommand(session_command_, &output)) {
++    if (!TipSurroundingText::SendCommandWithFieldPrivacy(
++            text_service_.get(), context_.get(), session_command_, &output)) {
+       return E_FAIL;
+     }
+     return TipEditSessionImpl::UpdateContext(
+@@ -317,6 +336,7 @@ bool TurnOnImeAndTryToReconvertFromIme(TipTextService* text_service,
+     return false;
+   }
+
++  if (!TipSurroundingText::CanPersonalize(text_service, context)) return false;
+   TipSurroundingTextInfo info;
+   bool need_async_edit_session = false;
+   if (!TipSurroundingText::PrepareForReconversionFromIme(
+@@ -354,7 +374,8 @@ bool TurnOnImeAndTryToReconvertFromIme(TipTextService* text_service,
+     SessionCommand command;
+     command.set_type(SessionCommand::CONVERT_REVERSE);
+     command.set_text(text_utf8);
+-    if (!private_context->GetClient()->SendCommand(command, &output)) {
++    if (!TipSurroundingText::SendCommandWithFieldPrivacy(
++            text_service, context, command, &output)) {
+       return false;
+     }
+   }
+@@ -389,7 +410,8 @@ bool UndoCommint(TipTextService* text_service, ITfContext* context) {
+   {
+     SessionCommand command;
+     command.set_type(SessionCommand::UNDO);
+-    if (!private_context->GetClient()->SendCommand(command, &output)) {
++    if (!TipSurroundingText::SendCommandWithFieldPrivacy(
++            text_service, context, command, &output)) {
+       return false;
+     }
+   }
+@@ -846,7 +868,8 @@ bool TipEditSession::ReconvertFromApplicationSync(TipTextService* text_service,
+
+   std::wstring selected_text;
+   bool is_composing = false;
+-  if (!GetTextSync(text_service, range, &selected_text, &is_composing)) {
++  if (!TipSurroundingText::CanPersonalize(text_service, context.get()) ||
++      !GetTextSync(text_service, range, &selected_text, &is_composing)) {
+     return false;
+   }
+
+@@ -872,7 +895,8 @@ bool TipEditSession::ReconvertFromApplicationSync(TipTextService* text_service,
+   command.set_type(SessionCommand::CONVERT_REVERSE);
+   command.set_text(WideToUtf8(selected_text));
+   Output output;
+-  if (!private_context->GetClient()->SendCommand(command, &output)) {
++  if (!TipSurroundingText::SendCommandWithFieldPrivacy(
++          text_service, context.get(), command, &output)) {
+     return false;
+   }
+   return OnOutputReceivedSync(text_service, context.get(), std::move(output));
+diff --git a/src/win32/tip/tip_edit_session_impl.cc b/src/win32/tip/tip_edit_session_impl.cc
+index 38ec947..ebc2c79 100644
+--- a/src/win32/tip/tip_edit_session_impl.cc
++++ b/src/win32/tip/tip_edit_session_impl.cc
+@@ -511,12 +511,17 @@ HRESULT OnEndEditImpl(TipTextService* text_service, ITfContext* context,
+     TfActiveSelEnd active_sel_end = TF_AE_NONE;
+     result = TipRangeUtil::GetDefaultSelection(
+         context, write_cookie, &selection_range, &active_sel_end);
+-    if (FAILED(result)) {
+-      return result;
++    if (FAILED(result) || !selection_range) {
++      TipSurroundingText::CacheCatjInputScope(
++          text_service, context, E_FAIL, {}, InputScopeFailure::kNone);
++      return FAILED(result) ? result : E_FAIL;
+     }
+     std::vector<InputScope> input_scopes;
++    InputScopeFailure failure = InputScopeFailure::kNone;
+     result = TipRangeUtil::GetInputScopes(selection_range.get(), write_cookie,
+-                                          &input_scopes);
++                                          &input_scopes, &failure);
++    if (!TipSurroundingText::CacheCatjInputScope(
++            text_service, context, result, input_scopes, failure)) return S_OK;
+     TipInputModeManager* input_mode_manager =
+         text_service->GetThreadContext()->GetInputModeManager();
+     const auto actions = input_mode_manager->OnChangeInputScope(input_scopes);
+@@ -645,7 +650,8 @@ HRESULT TipEditSessionImpl::OnCompositionTerminated(
+   if (private_context == nullptr) {
+     return E_FAIL;
+   }
+-  if (!private_context->GetClient()->SendCommand(command, &output)) {
++  if (!TipSurroundingText::SendCommandWithFieldPrivacy(
++          text_service, context, command, &output)) {
+     return E_FAIL;
+   }
+   const HRESULT result = DoEditSessionAfterComposition(text_service, context,
+diff --git a/src/win32/tip/tip_input_mode_manager.cc b/src/win32/tip/tip_input_mode_manager.cc
+index 3c061a0..9a948a0 100644
+--- a/src/win32/tip/tip_input_mode_manager.cc
++++ b/src/win32/tip/tip_input_mode_manager.cc
+@@ -47,6 +47,12 @@ namespace win32 {
+ namespace tsf {
+ namespace {
+
++bool IsCredentialScope(InputScope scope) {
++  return scope == IS_PASSWORD || scope == IS_NUMERIC_PASSWORD ||
++         scope == IS_NUMERIC_PIN || scope == IS_ALPHANUMERIC_PIN ||
++         scope == IS_ALPHANUMERIC_PIN_SET;
++}
++
+ template <typename T>
+ void Dedup(std::vector<T>* container) {
+   std::sort(container->begin(), container->end());
+@@ -61,6 +67,9 @@ TipInputModeManagerImpl::StatePair TipInputModeManagerImpl::GetOverriddenState(
+   if (input_scopes.empty()) {
+     return base_state;
+   }
++  if (absl::c_any_of(input_scopes, IsCredentialScope)) {
++    return StatePair(false, base_state.conversion_mode);
++  }
+   std::vector<commands::CompositionMode> states;
+   for (const auto& input_scope : input_scopes) {
+     switch (input_scope) {
+@@ -71,7 +80,6 @@ TipInputModeManagerImpl::StatePair TipInputModeManagerImpl::GetOverriddenState(
+       case IS_EMAIL_SMTPEMAILADDRESS:
+       case IS_DIGITS:
+       case IS_NUMBER:
+-      case IS_PASSWORD:
+       case IS_TELEPHONE_FULLTELEPHONENUMBER:
+       case IS_TELEPHONE_COUNTRYCODE:
+       case IS_TELEPHONE_AREACODE:
+@@ -290,23 +298,15 @@ bool TipInputModeManager::HasPrivateInputScope() const {
+ }
+
+ bool TipInputModeManager::HasSensitiveInputScope() const {
+-  return absl::c_any_of(input_scope_, [](InputScope scope) {
+-    switch (scope) {
+-      case IS_PRIVATE:
+-      case IS_PASSWORD:
+-      case IS_NUMERIC_PASSWORD:
+-      case IS_NUMERIC_PIN:
+-      case IS_ALPHANUMERIC_PIN:
+-      case IS_ALPHANUMERIC_PIN_SET:
+-        return true;
+-      default:
+-        return false;
+-    }
+-  });
++  return HasPrivateInputScope() || HasCredentialInputScope();
++}
++
++bool TipInputModeManager::HasCredentialInputScope() const {
++  return absl::c_any_of(input_scope_, IsCredentialScope);
+ }
+
+ bool TipInputModeManager::GetEffectiveOpenClose() const {
+-  return mozc_state_.open_close;
++  return mozc_state_.open_close && !HasCredentialInputScope();
+ }
+
+ bool TipInputModeManager::GetTsfOpenClose() const {
+diff --git a/src/win32/tip/tip_input_mode_manager.h b/src/win32/tip/tip_input_mode_manager.h
+index 4afa9fa..dda13f4 100644
+--- a/src/win32/tip/tip_input_mode_manager.h
++++ b/src/win32/tip/tip_input_mode_manager.h
+@@ -120,6 +120,7 @@ class TipInputModeManager : public TipInputModeManagerImpl {
+
+   // Whether the focused field declares private or credential input.
+   bool HasSensitiveInputScope() const;
++  bool HasCredentialInputScope() const;
+
+   // Returns an IME open/close state that is visible from the Mozc session.
+   bool GetEffectiveOpenClose() const;
+diff --git a/src/win32/tip/tip_input_mode_manager_test.cc b/src/win32/tip/tip_input_mode_manager_test.cc
+index a2034a7..549edff 100644
+--- a/src/win32/tip/tip_input_mode_manager_test.cc
++++ b/src/win32/tip/tip_input_mode_manager_test.cc
+@@ -331,6 +331,28 @@ TEST(TipInputModeManagerTest, HasSensitiveInputScope) {
+   EXPECT_FALSE(input_mode_manager.HasSensitiveInputScope());
+ }
+
++TEST(TipInputModeManagerTest, CredentialsOverrideConflictingScopes) {
++  TipInputModeManager manager(GetThreadLocalMode());
++  manager.OnInitialize(true, kNativeHiragana);
++  for (const auto scope : {IS_PASSWORD, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN,
++                           IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET}) {
++    const InputScope credential[] = {scope};
++    manager.OnSetFocus(true, kNativeHiragana, credential);
++    EXPECT_TRUE(manager.HasCredentialInputScope());
++    EXPECT_FALSE(manager.GetEffectiveOpenClose());
++    manager.OnChangeOpenClose(true);
++    EXPECT_FALSE(manager.GetEffectiveOpenClose());
++    const InputScope mixed[] = {IS_HIRAGANA, scope, IS_DEFAULT};
++    manager.OnChangeInputScope(mixed);
++    EXPECT_TRUE(manager.HasCredentialInputScope());
++    EXPECT_FALSE(manager.GetEffectiveOpenClose());
++    const InputScope plain[] = {IS_DEFAULT};
++    manager.OnChangeInputScope(plain);
++    EXPECT_FALSE(manager.HasCredentialInputScope());
++    EXPECT_TRUE(manager.GetEffectiveOpenClose());
++  }
++}
++
+ TEST(TipInputModeManagerTest, HasPrivateInputScope) {
+   TipInputModeManager input_mode_manager(GetThreadLocalMode());
+
+@@ -343,6 +365,7 @@ TEST(TipInputModeManagerTest, HasPrivateInputScope) {
+   std::vector<InputScope> input_scope_private = {IS_DEFAULT, IS_PRIVATE};
+   input_mode_manager.OnSetFocus(false, kNativeHiragana, input_scope_private);
+   EXPECT_TRUE(input_mode_manager.HasPrivateInputScope());
++  EXPECT_FALSE(input_mode_manager.HasCredentialInputScope());
+   EXPECT_FALSE(input_mode_manager.GetEffectiveOpenClose());
+   EXPECT_EQ(input_mode_manager.GetEffectiveConversionMode(),
+             commands::HIRAGANA);
+diff --git a/src/win32/tip/tip_keyevent_handler.cc b/src/win32/tip/tip_keyevent_handler.cc
+index daee5c9..f38184f 100644
+--- a/src/win32/tip/tip_keyevent_handler.cc
++++ b/src/win32/tip/tip_keyevent_handler.cc
+@@ -112,6 +112,7 @@ bool GetOpenAndMode(TipTextService* text_service, ITfContext* context,
+   DCHECK(open);
+   DCHECK(logical_mode);
+   DCHECK(visible_mode);
++  if (TipSurroundingText::ShouldBypassCatjKey(text_service)) return false;
+   const TipInputModeManager* input_mode_manager =
+       text_service->GetThreadContext()->GetInputModeManager();
+   const bool is_open = input_mode_manager->GetEffectiveOpenClose();
+@@ -133,12 +134,14 @@ bool GetOpenAndMode(TipTextService* text_service, ITfContext* context,
+   return has_valid_logical_mode && has_valid_visible_mode;
+ }
+
+-void FillMozcContextCommon(TipTextService* text_service, Context* mozc_context) {
+-  if (mozc_context == nullptr) {
+-    return;
+-  }
+-  mozc_context->set_revision(
+-      text_service->GetThreadContext()->GetFocusRevision());
++void FillMozcContextCommon(TipTextService* text_service, ITfContext* context,
++                           Context* mozc_context) {
++  mozc_context->set_catj_private_input(
++      !TipSurroundingText::CanPersonalize(text_service, context));
++  auto* thread = text_service->GetThreadContext();
++  if (!thread) return;
++  mozc_context->set_revision(thread->GetFocusRevision());
++  mozc_context->set_catj_document_revision(thread->GetCatjDocumentRevision());
+ }
+
+ HRESULT OnTestKey(TipTextService* text_service, ITfContext* context,
+@@ -230,7 +233,7 @@ HRESULT OnTestKey(TipTextService* text_service, ITfContext* context,
+   // cannot be substituted for by const reference.
+   InputBehavior behavior = private_context->input_behavior();
+   Context mozc_context;
+-  FillMozcContextCommon(text_service, &mozc_context);
++  FillMozcContextCommon(text_service, context, &mozc_context);
+
+   // Update On/Off mode and conversion mode.
+   InputState input_state;
+@@ -244,6 +247,14 @@ HRESULT OnTestKey(TipTextService* text_service, ITfContext* context,
+   std::unique_ptr<Win32KeyboardInterface> keyboard(
+       Win32KeyboardInterface::CreateDefault());
+
++  if (TipSurroundingText::ShouldBypassCatjKey(text_service) ||
++      private_context != text_service->GetPrivateContext(context) ||
++      (!mozc_context.catj_private_input() &&
++       (!text_service->GetThreadContext()->IsCatjNormalField(::GetFocus(), context) ||
++        text_service->GetThreadContext()->GetInputModeManager()->HasSensitiveInputScope()))) {
++    *eaten = FALSE;
++    return S_OK;
++  }
+   const KeyEventHandlerResult result = KeyEventHandler::ImeProcessKey(
+       vk, key_info.GetScanCode(), is_key_down, keyboard_status, behavior,
+       input_state, mozc_context, private_context->GetClient(), keyboard.get(),
+@@ -295,8 +306,8 @@ void FillMozcContextForOnKey(
+     TipPrivateContext& private_context, bool candidate_key, bool text_entry_key,
+     bool eligible_key_down,
+     Context* mozc_context) {
+-  FillMozcContextCommon(text_service, mozc_context);
+-  if (!eligible_key_down) return;
++  FillMozcContextCommon(text_service, context, mozc_context);
++  if (!eligible_key_down || mozc_context->catj_private_input()) return;
+   TipThreadContext* thread = text_service->GetThreadContext();
+   if (!thread) return;
+   const HWND window = TipSurroundingText::GetCatjContextPreviewAnchor(text_service);
+@@ -458,7 +469,8 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+     // Handle PrevPage button on the on-screen keyboard.
+     SessionCommand command;
+     command.set_type(SessionCommand::CONVERT_PREV_PAGE);
+-    if (!private_context->GetClient()->SendCommand(command, &temporal_output)) {
++    if (!TipSurroundingText::SendCommandWithFieldPrivacy(
++            text_service, context, command, &temporal_output)) {
+       *eaten = FALSE;
+       return E_FAIL;
+     }
+@@ -468,7 +480,8 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+     // Handle NextPage button on the on-screen keyboard.
+     SessionCommand command;
+     command.set_type(SessionCommand::CONVERT_NEXT_PAGE);
+-    if (!private_context->GetClient()->SendCommand(command, &temporal_output)) {
++    if (!TipSurroundingText::SendCommandWithFieldPrivacy(
++            text_service, context, command, &temporal_output)) {
+       *eaten = FALSE;
+       return E_FAIL;
+     }
+@@ -510,6 +523,17 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+         &mozc_context);
+
+     InputState next_state;
++    // Reading a TSF range can re-enter the application and change the field.
++    if (TipSurroundingText::ShouldBypassCatjKey(text_service) ||
++        private_context != text_service->GetPrivateContext(context) ||
++        thread != text_service->GetThreadContext() || input_window != ::GetFocus() ||
++        thread->GetFocusRevision() != mozc_context.revision() ||
++        (!mozc_context.catj_private_input() &&
++         (!thread->IsCatjNormalField(input_window, context) ||
++          thread->GetInputModeManager()->HasSensitiveInputScope()))) {
++      *eaten = FALSE;
++      return S_OK;
++    }
+     const KeyEventHandlerResult result = KeyEventHandler::ImeToAsciiEx(
+         vk, key_info.GetScanCode(), is_key_down, keyboard_status, behavior,
+         ime_state, mozc_context, private_context->GetClient(), keyboard.get(),
+@@ -554,6 +578,7 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+       return S_OK;
+     }
+
++    private_context->set_last_input_private(mozc_context.catj_private_input());
+     ignore_this_keyevent = !result.should_be_eaten;
+     show_context_preview =
+         result.should_be_eaten && mozc_context.catj_preview_requested() &&
+diff --git a/src/win32/tip/tip_private_context.h b/src/win32/tip/tip_private_context.h
+index 00bba1c..5f7471d 100644
+--- a/src/win32/tip/tip_private_context.h
++++ b/src/win32/tip/tip_private_context.h
+@@ -68,6 +68,13 @@ class TipPrivateContext {
+   VirtualKey* mutable_last_down_key();
+   const InputBehavior& input_behavior() const;
+   InputBehavior* mutable_input_behavior();
++  // A late positive scope result must not split or personalize an active
++  // composition that began in an unverified field.
++  bool has_private_preedit() const {
++    return last_input_private_ && last_output().has_preedit();
++  }
++  void set_last_input_private(bool value) { last_input_private_ = value; }
++
+   bool has_text_edit_sink() const { return has_text_edit_sink_; }
+   void set_has_text_edit_sink(bool value) { has_text_edit_sink_ = value; }
+
+@@ -75,6 +82,7 @@ class TipPrivateContext {
+   class InternalState;
+   std::unique_ptr<InternalState> state_;
+   bool has_text_edit_sink_ = false;
++  bool last_input_private_ = false;
+ };
+
+ }  // namespace tsf
+diff --git a/src/win32/tip/tip_surrounding_text.cc b/src/win32/tip/tip_surrounding_text.cc
+index 1cf9744..cea134e 100644
+--- a/src/win32/tip/tip_surrounding_text.cc
++++ b/src/win32/tip/tip_surrounding_text.cc
+@@ -816,6 +816,74 @@ std::optional<CatjFieldText> TipSurroundingText::GetCatjPredictionText(
+   return field;
+ }
+
++bool TipSurroundingText::ShouldBypassCatjKey(TipTextService* service) {
++  auto* thread = service->GetThreadContext();
++  if (!thread) return true;
++  const HWND window = ::GetFocus();
++  const bool masked = window && HasPasswordMask(window);
++  if (!masked && window == ::GetFocus() && thread == service->GetThreadContext() &&
++      !thread->GetInputModeManager()->HasCredentialInputScope()) return false;
++  // Do not send even test keys, including mode switches, to the client.
++  if (thread == service->GetThreadContext()) {
++    thread->ClearCatjPredictionContext();
++    thread->EndCatjComposition();
++  }
++  return true;
++}
++
++bool TipSurroundingText::CanPersonalize(TipTextService* service,
++                                          ITfContext* context) {
++  const HWND window = GetCatjContextPreviewAnchor(service);
++  auto* thread = service->GetThreadContext();
++  if (!thread || !thread->IsCatjNormalField(window, context)) return false;
++  auto* data = service->GetPrivateContext(context);
++  return data && !data->has_private_preedit();
++}
++
++bool TipSurroundingText::SendCommandWithFieldPrivacy(
++    TipTextService* service, ITfContext* context,
++    const commands::SessionCommand& command, commands::Output* output) {
++  if (command.type() == commands::SessionCommand::SUBMIT &&
++      !IsFocusedContext(service, context)) {
++    // A delayed termination belongs to the previous store. Preserve its
++    // original request policy and never transfer text from the new focus.
++    auto* previous = service->GetPrivateContext(context);
++    return previous && previous->GetClient()->SendCommand(command, output);
++  }
++  const bool normal = CanPersonalize(service, context);
++  if (ShouldBypassCatjKey(service)) return false;
++  if (!normal && command.type() == commands::SessionCommand::CONVERT_REVERSE) {
++    return false;
++  }
++  auto* data = service->GetPrivateContext(context);
++  if (!data) return false;
++  commands::Context field;
++  field.set_catj_private_input(!normal);
++  data->set_last_input_private(!normal);
++  return data->GetClient()->SendCommandWithContext(command, field, output);
++}
++
++bool TipSurroundingText::CacheCatjInputScope(
++    TipTextService* service, ITfContext* context, HRESULT status,
++    std::span<const InputScope> scopes, InputScopeFailure failure) {
++  auto* thread = service->GetThreadContext();
++  if (!thread || !IsFocusedContext(service, context)) return false;
++  const auto revision = thread->GetFocusRevision();
++  const HWND window = GetFocusedInputWindow();
++  auto* data = service->GetPrivateContext(context);
++  const bool normal = data && data->has_text_edit_sink() &&
++      window && !HasPasswordMask(window) &&
++      IsCatjHistoryField(context, window, status, scopes, failure);
++  if (!IsFocusedContext(service, context) || thread != service->GetThreadContext() ||
++      revision != thread->GetFocusRevision()) return false;
++  thread->SetCatjNormalField(normal ? window : nullptr, normal ? context : nullptr);
++  if (!normal) {
++    thread->ClearCatjPredictionContext();
++    thread->EndCatjComposition();
++  }
++  return true;
++}
++
+ HWND TipSurroundingText::GetCatjContextPreviewAnchor(
+     TipTextService* text_service) {
+   TipThreadContext* thread = text_service->GetThreadContext();
+@@ -959,6 +1027,9 @@ void TipSurroundingText::NoteCatjDocumentEdit(TipTextService* service,
+     }
+   }
+   if (input_scope_changed || !writer_known || !own_write) {
++    // Do not change focus_revision_: it also identifies the previous
++    // confirmed text for retyping. Only the converter's continuity changed.
++    thread->NoteCatjExternalEdit();
+     thread->catj_commits().Clear();
+     thread->SetCatjPreeditStart(std::nullopt);
+   }
+diff --git a/src/win32/tip/tip_surrounding_text.h b/src/win32/tip/tip_surrounding_text.h
+index fe417c8..80e030b 100644
+--- a/src/win32/tip/tip_surrounding_text.h
++++ b/src/win32/tip/tip_surrounding_text.h
+@@ -40,6 +40,7 @@
+ #include <string>
+ #include <string_view>
+
++#include "protocol/commands.pb.h"
+ #include "win32/tip/tip_range_util.h"
+ #include "win32/tip/tip_text_service.h"
+
+@@ -108,6 +109,15 @@ class TipSurroundingText {
+
+   static bool IsFocusedContext(TipTextService* service, ITfContext* context);
+
++  static bool ShouldBypassCatjKey(TipTextService* service);
++  static bool CanPersonalize(TipTextService* service, ITfContext* context);
++  static bool SendCommandWithFieldPrivacy(
++      TipTextService* service, ITfContext* context,
++      const commands::SessionCommand& command, commands::Output* output);
++  static bool CacheCatjInputScope(TipTextService* service, ITfContext* context,
++                                  HRESULT status, std::span<const InputScope> scopes,
++                                  InputScopeFailure failure);
++
+   // Returns the focused window if it can host a conversion preview.
+   static HWND GetCatjContextPreviewAnchor(TipTextService* text_service);
+
+diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.cc
+index 8c07d37..1df5491 100644
+--- a/src/win32/tip/tip_text_service.cc
++++ b/src/win32/tip/tip_text_service.cc
+@@ -719,13 +719,13 @@ class TipTextServiceImpl
+     return S_OK;
+   }
+   STDMETHODIMP OnPushContext(ITfContext* context) override {
+-    if (auto* thread = GetThreadContext()) thread->ClearCatjPredictionContext();
++    if (auto* thread = GetThreadContext()) thread->IncrementFocusRevision();
+     HideCatjContextPreview(this);
+     EnsurePrivateContextExists(context);
+     return S_OK;
+   }
+   STDMETHODIMP OnPopContext(ITfContext* context) override {
+-    if (auto* thread = GetThreadContext()) thread->ClearCatjPredictionContext();
++    if (auto* thread = GetThreadContext()) thread->IncrementFocusRevision();
+     HideCatjContextPreview(this);
+     RemovePrivateContextIfExists(context);
+     return S_OK;
+@@ -759,7 +759,10 @@ class TipTextServiceImpl
+     return S_OK;
+   }
+   STDMETHODIMP OnKillThreadFocus() override {
+-    if (auto* thread = GetThreadContext()) thread->ClearCatjPredictionContext();
++    if (auto* thread = GetThreadContext()) {
++      thread->ClearCatjPredictionContext();
++      thread->EndCatjComposition();
++    }
+     // See the comment in OnSetThreadFocus().
+     TipUiHandler::OnFocusChange(this, nullptr);
+     return S_OK;
+diff --git a/src/win32/tip/tip_thread_context.cc b/src/win32/tip/tip_thread_context.cc
+index 9bc51c5..19365b4 100644
+--- a/src/win32/tip/tip_thread_context.cc
++++ b/src/win32/tip/tip_thread_context.cc
+@@ -125,6 +125,7 @@ TipThreadContext::TakeCatjConfirmedText() {
+ }
+
+ void TipThreadContext::IncrementFocusRevision() {
++  SetCatjNormalField(nullptr, nullptr);
+   ClearCatjPredictionContext();
+   EndCatjComposition();
+   if (focus_revision_ < std::numeric_limits<int32_t>::max()) {
+diff --git a/src/win32/tip/tip_thread_context.h b/src/win32/tip/tip_thread_context.h
+index 7c4c263..00fe734 100644
+--- a/src/win32/tip/tip_thread_context.h
++++ b/src/win32/tip/tip_thread_context.h
+@@ -142,6 +142,18 @@ class TipThreadContext {
+                : std::string_view();
+   }
+
++  // Bind the field decision to the focused TSF store, including before
++  // composition starts. A missed focus/scope read must fail closed.
++  void SetCatjNormalField(HWND window, ITfContext* context) {
++    catj_normal_window_ = window;
++    catj_normal_context_ = context;
++  }
++  bool IsCatjNormalField(HWND window, ITfContext* context) const {
++    return window && window == catj_normal_window_ && context &&
++           context == catj_normal_context_;
++  }
++  void NoteCatjExternalEdit() { ++catj_document_revision_; }
++  uint32_t GetCatjDocumentRevision() const { return catj_document_revision_; }
+   int32_t GetFocusRevision() const { return focus_revision_; }
+   void IncrementFocusRevision();
+
+@@ -168,6 +180,9 @@ class TipThreadContext {
+   std::deque<CatjConfirmedText> pending_catj_confirmed_text_;
+   HWND catj_caret_window_ = nullptr;
+   std::optional<POINT> catj_caret_;
++  HWND catj_normal_window_ = nullptr;
++  ITfContext* catj_normal_context_ = nullptr;
++  uint32_t catj_document_revision_ = 0;
+   int32_t focus_revision_ = 0;
+   CatjPrecedingReadWindow catj_read_window_;
+   CatjCommittedText catj_commits_;

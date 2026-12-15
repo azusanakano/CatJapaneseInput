@@ -52,6 +52,15 @@ test('product recurrence fallback keeps the newest 32 KiB on a UTF-8 boundary', 
   assert.throws(() => evaluate({ ...sample, inputHistory: '\ud800' }), /history/i);
 });
 
+test('history declines excessive mark runs before NFC without changing ordinary text', () => {
+  const read = inputHistory => productContext({ ...sample, inputHistory }, 3)(0).history;
+  const marks = '\u0315\u0300'.repeat(32);
+  const text = 'か\u3099字' + marks + '字' + marks;
+  assert.equal(read(text), text.normalize('NFC'));
+  assert.equal(read(marks + '\u3099'), '');
+  assert.equal(read(marks.repeat(256)), '');
+});
+
 test('product conversion prefers live and neighboring composition text before history', () => {
   const conversion = { ...sample, mode: 'conversion', context: null, followingContext: null,
     visibleContext: [], inputHistory: '解凍' };

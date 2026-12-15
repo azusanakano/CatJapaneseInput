@@ -13,6 +13,7 @@ $repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $checkout = (Resolve-Path -LiteralPath $MozcCheckout).Path
 $source = Join-Path $checkout 'src'
 $model = (Resolve-Path -LiteralPath $ModelPath).Path
+$modelHash = (Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash
 if ($BaselineCheckout) { $BaselineCheckout = (Resolve-Path -LiteralPath $BaselineCheckout).Path }
 
 function Invoke-CatjBazel([string] $Command, [string[]] $Targets) {
@@ -26,7 +27,11 @@ function Invoke-CatjBazel([string] $Command, [string[]] $Targets) {
 function Test-CatjModelDictionary([string] $BinaryDirectory) {
     $dictionary = Join-Path $BinaryDirectory 'data_manager/oss/mozc.data'
     $hash = (Get-FileHash -LiteralPath $dictionary -Algorithm SHA256).Hash.ToLowerInvariant()
-    $bytes = [IO.File]::ReadAllBytes((Join-Path $source 'catj/catj-model.bin'))
+    $stagedModel = Join-Path $source 'catj/catj-model.bin'
+    if ((Get-FileHash -LiteralPath $stagedModel -Algorithm SHA256).Hash -cne $modelHash) {
+        throw 'The staged model changed after validation.'
+    }
+    $bytes = [IO.File]::ReadAllBytes($stagedModel)
     if ($bytes.Length -lt 80 -or [Text.Encoding]::ASCII.GetString($bytes, 0, 8) -cne 'CATJINT8' -or
         [Text.Encoding]::ASCII.GetString($bytes, 16, 64) -cne $hash) {
         throw "The staged model does not match the built dictionary (SHA-256 $hash)."
@@ -138,7 +143,9 @@ Test-CatjModelDictionary $bin
 Invoke-CatjBazel test @(
     '//catj:context_test', '//catj:correction_history_test', '//catj:commit_tracker_test',
     '//win32/catj:field_context_test', '//win32/catj:input_history_test', '//win32/tip:tip_surrounding_text_test',
-    '//engine:catj_reranker_test', '//engine:engine_converter_test', '//session:session_test'
+    '//win32/tip:tip_input_mode_manager_test', '//rewriter:version_rewriter_test',
+    '//engine:catj_reranker_test', '//engine:engine_converter_test',
+    '//client:client_test', '//session:session_handler_test', '//session:session_test'
 )
 Invoke-CatjNodeTests $bin
 Invoke-CatjSmokeTests $bin
