@@ -69,11 +69,11 @@ test('CLI rejects invalid operation limits before building', () => {
 });
 
 const commands = process.platform === 'win32' ? ['cl.exe'] : ['cc', 'c++'];
-const missing = commands.some(cmd => spawnSync(cmd, [process.platform === 'win32' ? '/?' : '--version'],
+const missing = [...commands, 'cargo'].some(cmd => spawnSync(cmd, [cmd === 'cl.exe' ? '/?' : '--version'],
   { stdio: 'ignore' }).error?.code === 'ENOENT');
 
 describe('native correction replay (fixed candidates)', {
-  skip: missing && 'requires C11 and C++20 compilers on PATH',
+  skip: missing && 'requires Cargo and C11 and C++20 compilers on PATH',
 }, () => {
   let report, reversed, profiles, special, limited, withHistory, voiced, interference;
   before(async () => {

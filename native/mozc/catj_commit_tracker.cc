@@ -1,74 +1,109 @@
 #include "catj_commit_tracker.h"
 
-#include <algorithm>
+#include <array>
 #include <cstddef>
-#include <utility>
+
+#include "catj_rust.h"
 
 namespace mozc::catj {
+namespace rust {
 
-uint64_t CommitTracker::Prepare(uint64_t generation, int32_t revision,
-                                std::string text,
-                                std::vector<Correction> corrections,
-                                std::vector<CommittedSegment> segments) {
-  if (generation != generation_ || revision != revision_) {
-    Reset();
-    generation_ = generation;
-    revision_ = revision;
+extern "C" {
+Tracker* catj_tracker_new(const Tracker* source);
+void catj_tracker_free(Tracker* tracker);
+void catj_tracker_reset(Tracker* tracker);
+uint64_t catj_tracker_prepare_one(Tracker* tracker, uint64_t generation,
+                                  int32_t revision, Bytes text, Bytes reading,
+                                  Bytes value);
+uint64_t catj_tracker_prepare(Tracker* tracker, uint64_t generation,
+                              int32_t revision, Bytes text,
+                              const CorrectionView* corrections,
+                              std::size_t correction_count,
+                              const SegmentView* segments,
+                              std::size_t segment_count);
+bool catj_tracker_confirm(Tracker* tracker, uint64_t id, uint64_t generation,
+                          int32_t revision, Bytes text, bool starts_new_run,
+                          uint64_t replaced_id, uint32_t offset_utf16);
+bool catj_tracker_take(Tracker* tracker, bool skip_gaps, void* output,
+                       void (*emit)(void*, uint64_t, Bytes, const CorrectionView*,
+                                    std::size_t, bool) noexcept);
+}
+
+}  // namespace rust
+
+void CommitTracker::DropTracker::operator()(rust::Tracker* tracker) const noexcept {
+  rust::catj_tracker_free(tracker);
+}
+
+CommitTracker::CommitTracker(const CommitTracker& other)
+    : tracker_(rust::catj_tracker_new(other.tracker_.get())) {}
+
+CommitTracker& CommitTracker::operator=(CommitTracker other) noexcept {
+  tracker_.swap(other.tracker_);
+  return *this;
+}
+
+uint64_t CommitTracker::PrepareViews(uint64_t generation, int32_t revision,
+                                     std::string_view text,
+                                     std::span<const Correction> corrections,
+                                     std::span<const CommittedSegment> segments) {
+  if (!tracker_) tracker_.reset(rust::catj_tracker_new(nullptr));
+  if (segments.size() == 1 && corrections.empty()) {
+    const auto& segment = segments.front();
+    return rust::catj_tracker_prepare_one(
+        tracker_.get(), generation, revision, rust::Bytes(text),
+        rust::Bytes(segment.reading), rust::Bytes(segment.value));
   }
-  // Match the bound on the TSF confirmation queue.
-  constexpr std::size_t kMaxPending = 8;
-  if (pending_.size() == kMaxPending) {
-    pending_.pop_front();
-    pending_.front().record.starts_new_run = true;
+  // One explicit correction or two committed segments still fit on the stack.
+  if (segments.size() <= 2 && corrections.size() <= 1) {
+    std::array<rust::SegmentView, 2> parts;
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+      parts[i] = rust::View(segments[i]);
+    }
+    rust::CorrectionView choice;
+    if (!corrections.empty()) choice = rust::View(corrections.front());
+    return rust::catj_tracker_prepare(tracker_.get(), generation, revision,
+                                      rust::Bytes(text), &choice, corrections.size(),
+                                      parts.data(), segments.size());
   }
-  pending_.push_back({++next_id_, {generation, std::move(text),
-                                  std::move(corrections)}, std::move(segments)});
-  return next_id_;
+  std::vector<rust::CorrectionView> choices;
+  choices.reserve(corrections.size());
+  for (const auto& change : corrections) choices.push_back(rust::View(change));
+  std::vector<rust::SegmentView> parts;
+  parts.reserve(segments.size());
+  for (const auto& part : segments) parts.push_back(rust::View(part));
+  return rust::catj_tracker_prepare(tracker_.get(), generation, revision,
+                                    rust::Bytes(text), choices.data(), choices.size(),
+                                    parts.data(), parts.size());
 }
 
 bool CommitTracker::Confirm(uint64_t id, uint64_t generation, int32_t revision,
                             std::string_view text, bool starts_new_run,
                             uint64_t replaced_id, uint32_t offset_utf16) {
-  if (generation != generation_ || revision != revision_) return false;
-  const auto it = std::find_if(pending_.begin(), pending_.end(),
-                               [id](const Pending& p) { return p.id == id; });
-  if (it == pending_.end() || it->confirmed || it->record.text != text) {
-    return false;
-  }
-  it->confirmed = true;
-  it->record.starts_new_run |= starts_new_run;
-  // A retype needs an already confirmed predecessor at the time of the ACK.
-  // Sorting late notifications must not invent a replacement relationship.
-  if (replaced_id && replaced_id == previous_id_ && id == previous_id_ + 1) {
-    if (auto change = FindRetypedCorrection(previous_segments_, it->segments,
-                                             offset_utf16)) {
-      it->record.corrections.push_back(std::move(*change));
-    }
-  }
-  return true;
+  return rust::catj_tracker_confirm(tracker_.get(), id, generation, revision,
+                                    text, starts_new_run, replaced_id, offset_utf16);
 }
 
 std::optional<CommitTracker::Confirmed> CommitTracker::TakeReady(bool skip_gaps) {
-  if (pending_.empty()) return std::nullopt;
-  if (!pending_.front().confirmed) {
-    if (!skip_gaps) return std::nullopt;
-    const auto next = std::find_if(pending_.begin(), pending_.end(),
-                                   [](const Pending& p) { return p.confirmed; });
-    if (next == pending_.end()) return std::nullopt;
-    pending_.erase(pending_.begin(), next);
-    pending_.front().record.starts_new_run = true;
-  }
-  auto item = std::move(pending_.front());
-  pending_.pop_front();
-  previous_id_ = item.id;
-  previous_segments_ = std::move(item.segments);
-  return std::move(item.record);
+  std::optional<Confirmed> result;
+  // Rust lends the record only for this synchronous callback.
+  const auto copy = [](void* output, uint64_t generation, rust::Bytes text,
+                       const rust::CorrectionView* choices, std::size_t count,
+                       bool starts_new_run) noexcept {
+    auto& record = static_cast<std::optional<Confirmed>*>(output)->emplace();
+    record.generation = generation;
+    record.text.assign(text.view());
+    record.starts_new_run = starts_new_run;
+    if (count == 0) return;
+    record.corrections.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+      record.corrections.push_back(rust::Copy(choices[i]));
+    }
+  };
+  if (!rust::catj_tracker_take(tracker_.get(), skip_gaps, &result, copy)) return std::nullopt;
+  return result;
 }
 
-void CommitTracker::Reset() {
-  pending_.clear();
-  previous_id_ = 0;
-  previous_segments_.clear();
-}
+void CommitTracker::Reset() { rust::catj_tracker_reset(tracker_.get()); }
 
 }  // namespace mozc::catj

@@ -16,7 +16,7 @@ function build(directory) {
   }
   const utf8 = join(native, 'third_party/utf8proc');
   const includes = [directory, join(import.meta.dirname, 'standalone'), native, utf8];
-  const sources = ['catj_context_model.cc', 'catj_correction_history.cc',
+  const sources = ['catj_context_model.cc', 'catj_rust.cc', 'catj_correction_history.cc',
     'catj_commit_tracker.cc', 'engine/catj_reranker.cc'].map(file => join(native, file));
   sources.push(join(import.meta.dirname, 'probe.cc'));
   const exe = join(directory, windows ? 'probe.exe' : 'probe');
@@ -30,14 +30,23 @@ function build(directory) {
       throw new Error(`${command}: ${detail} (see --help for build requirements)`);
     }
   }
+  const crate = join(native, 'rust');
+  const target = join(crate, 'target');
+  const triple = 'x86_64-pc-windows-msvc';
+  compile('cargo', ['build', '--locked', '--offline', '--release',
+    '--manifest-path', join(crate, 'Cargo.toml'), '--target-dir', target,
+    ...(windows ? ['--target', triple] : [])]);
   if (windows) {
-    const common = ['/nologo', '/utf-8', '/DUTF8PROC_STATIC', ...includes.map(path => '/I' + path)];
+    const common = ['/nologo', '/MD', '/utf-8', '/DUTF8PROC_STATIC', ...includes.map(path => '/I' + path)];
     compile('cl.exe', [...common, '/std:c11', '/c', c]);
-    compile('cl.exe', [...common, '/std:c++20', '/EHsc', ...sources, 'utf8proc.obj', '/Fe' + exe]);
+    compile('cl.exe', [...common, '/std:c++20', '/EHsc', ...sources, 'utf8proc.obj',
+      join(target, triple, 'release', 'catj_core.lib'), 'kernel32.lib', 'ntdll.lib',
+      'userenv.lib', 'ws2_32.lib', 'dbghelp.lib', 'synchronization.lib', '/Fe' + exe]);
   } else {
     const common = ['-DUTF8PROC_STATIC', ...includes.map(path => '-I' + path)];
     compile('cc', [...common, '-std=c11', '-c', c, '-o', 'utf8proc.o']);
-    compile('c++', [...common, '-std=c++20', ...sources, 'utf8proc.o', '-o', exe]);
+    compile('c++', [...common, '-std=c++20', ...sources, 'utf8proc.o',
+      join(target, 'release', 'libcatj_core.a'), '-lpthread', '-ldl', '-lm', '-o', exe]);
   }
   return exe;
 }

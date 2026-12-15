@@ -35,7 +35,7 @@ async function main() {
   });
   if (values.help) {
     console.log('Usage: node tools/evaluate-corrections.mjs [profiles.jsonl] [--operation-limit 40] [--output new.json]');
-    console.log('Node.js 24 (Unicode 17), C11 and C++20. Windows: x64 Native Tools Command Prompt (cl.exe).');
+    console.log('Node.js 24 (Unicode 17), Rust with Cargo, C11 and C++20. Windows: x64 Native Tools Command Prompt (cl.exe).');
     console.log('Default: bundled synthetic profiles. See docs/benchmarks/correction-evaluation.md for metrics and limits.');
     return;
   }

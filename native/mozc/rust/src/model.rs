@@ -1,0 +1,605 @@
+//! CATJINT8 v1/v2. The C++ caller supplies normalized candidate features.
+//! No pointer into a caller's model, history, or feature strings is retained.
+
+use crate::{guard, slice, Bytes};
+use std::{array, ops::Range, ptr, str};
+
+const BEFORE: usize = 3;
+const CARET: usize = 7;
+const FIELDS: usize = 7;
+const BUCKETS: usize = 32_768;
+const EMBEDDING: usize = 32;
+const FIRST: usize = 64;
+const SECOND: usize = 32;
+const WEIGHTS: usize = 88 + 7 * 8;
+const CONVERSION: u8 = 1;
+const PREDICTION: u8 = 2;
+
+const fn input_width(lines: usize) -> usize {
+    (lines + FIELDS) * EMBEDDING + lines * 5 + 6
+}
+
+const fn binary_size(lines: usize) -> usize {
+    WEIGHTS + BUCKETS * EMBEDDING + input_width(lines) * FIRST + FIRST + FIRST * SECOND + SECOND * 3
+}
+
+struct Tensor {
+    values: Box<[i8]>,
+    scale: f64,
+}
+
+struct Model {
+    line_count: usize,
+    modes: u8,
+    embedding: Tensor,
+    first: Dense<FIRST>,
+    first_bias: Tensor,
+    second: Dense<SECOND>,
+    second_bias: Tensor,
+    conversion: Tensor,
+    prediction: Tensor,
+}
+
+impl Model {
+    fn load(bytes: &[u8], dictionary: &[u8]) -> Option<Self> {
+        let header = bytes.get(..WEIGHTS)?;
+        let line_count = match u32::from_le_bytes(header[8..12].try_into().ok()?) {
+            1 => BEFORE,
+            2 => CARET,
+            _ => return None,
+        };
+        let modes = header[80];
+        if bytes.len() != binary_size(line_count)
+            || &header[..8] != b"CATJINT8"
+            || header[12..16] != 0x0011_0000_u32.to_le_bytes()
+            || &header[16..80] != dictionary
+            || !dictionary
+                .iter()
+                .all(|&b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            || modes & !(CONVERSION | PREDICTION) != 0
+            || header[81..88].iter().any(|&b| b != 0)
+            || bytes[WEIGHTS..].contains(&0x80)
+        {
+            return None;
+        }
+        // Parameter order and little-endian scales match tools/mozc/export-model.mjs.
+        let mut scales = header[88..].chunks_exact(8);
+        let mut offset = WEIGHTS;
+        let mut tensor = |len: usize| {
+            let scale = f64::from_le_bytes(scales.next()?.try_into().ok()?);
+            // Reject scales that could produce an infinite JS Float32 weight.
+            if scale <= 0.0 || !((scale * 127.0) as f32).is_finite() {
+                return None;
+            }
+            let data = bytes.get(offset..offset + len)?;
+            offset += len;
+            let values = data.iter().map(|&b| b as i8).collect();
+            Some(Tensor { values, scale })
+        };
+        Some(Self {
+            line_count,
+            modes,
+            embedding: tensor(BUCKETS * EMBEDDING)?,
+            first: Dense::from_rows(tensor(input_width(line_count) * FIRST)?),
+            first_bias: tensor(FIRST)?,
+            second: Dense::from_rows(tensor(FIRST * SECOND)?),
+            second_bias: tensor(SECOND)?,
+            conversion: tensor(SECOND)?,
+            prediction: tensor(SECOND)?,
+        })
+    }
+}
+
+type Embedding = [f64; EMBEDDING];
+
+#[derive(Clone, Default)]
+struct Sum {
+    values: [i32; EMBEDDING],
+    count: usize,
+}
+
+impl Sum {
+    // Hash Unicode scalars, restarting at line boundaries. Integer pooling
+    // retains the exact contribution of repeated 1-, 2- and 3-grams.
+    fn add(&mut self, line: &str, weights: &Tensor) {
+        const ZERO: [i8; EMBEDDING] = [0; EMBEDDING];
+        let row = |hash: u32| {
+            let start = (hash as usize & (BUCKETS - 1)) * EMBEDDING;
+            &weights.values[start..start + EMBEDDING]
+        };
+        let mut previous_one = 0;
+        let mut previous_two = 0;
+        for (i, point) in line.chars().enumerate() {
+            let hash = |seed: u32| (seed ^ point as u32).wrapping_mul(16_777_619);
+            let one = hash(2_166_136_261);
+            let two = hash(previous_one);
+            let a = row(one);
+            let b = if i > 0 { row(two) } else { &ZERO };
+            let c = if i > 1 {
+                row(hash(previous_two))
+            } else {
+                &ZERO
+            };
+            for j in 0..EMBEDDING {
+                self.values[j] += i32::from(a[j]) + i32::from(b[j]) + i32::from(c[j]);
+            }
+            self.count += (i + 1).min(3);
+            previous_one = one;
+            previous_two = two;
+        }
+    }
+
+    fn finish(&self, scale: f64) -> Embedding {
+        if self.count == 0 {
+            return [0.0; EMBEDDING];
+        }
+        self.values
+            .map(|value| f64::from(value) / self.count as f64 * scale)
+    }
+}
+
+fn dot(input: &[f64], weights: &[i8]) -> f64 {
+    input
+        .iter()
+        .zip(weights)
+        .fold(0.0, |sum, (&x, &w)| sum + x * f64::from(w))
+}
+
+// One contiguous column per input. Transpose once at load time so the
+// compiler can vectorize across independent outputs without reordering the
+// floating-point additions for any one output. An f32 represents every
+// signed byte exactly. Widen only these two small tensors on load; the
+// embedding table stays INT8 and the multiply/add steps stay f64.
+struct Dense<const N: usize> {
+    columns: Box<[[f32; N]]>,
+    scale: f64,
+}
+
+impl<const N: usize> Dense<N> {
+    fn from_rows(tensor: Tensor) -> Self {
+        let width = tensor.values.len() / N;
+        let mut columns = vec![[0.0; N]; width].into_boxed_slice();
+        for (i, row) in tensor.values.chunks_exact(width).enumerate() {
+            for (column, &value) in columns.iter_mut().zip(row) {
+                column[i] = f32::from(value);
+            }
+        }
+        Self {
+            columns,
+            scale: tensor.scale,
+        }
+    }
+
+    fn apply(&self, input: &[f64], bias: &Tensor) -> [f64; N] {
+        debug_assert_eq!(input.len(), self.columns.len());
+        let mut sums = [0.0; N];
+        for (&x, weights) in input.iter().zip(&self.columns) {
+            // Missing context slots, absent neighbors and inactive ReLUs
+            // contribute zero to every output.
+            if x == 0.0 {
+                continue;
+            }
+            for i in 0..N {
+                sums[i] += x * f64::from(weights[i]);
+            }
+        }
+        for (s, &b) in sums.iter_mut().zip(&bias.values) {
+            *s = (*s * self.scale + f64::from(b) * bias.scale).max(0.0);
+        }
+        sums
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Line<'a> {
+    text: &'a str,
+    has_text: bool,
+    is_empty: bool,
+    read_truncated: bool,
+    retention_truncated: bool,
+    cached: Option<&'a Embedding>,
+}
+
+// Byte ranges refer only to this owned string. The three slots are aligned
+// to the end of the history, including a trailing empty (unfinished) line.
+struct History {
+    text: Box<str>,
+    ranges: [Option<Range<usize>>; BEFORE],
+    earlier_end: usize,
+    has_background: bool,
+    embeddings: [Embedding; BEFORE],
+}
+
+impl History {
+    fn lines(&self) -> [Line<'_>; BEFORE] {
+        array::from_fn(|i| {
+            let range = &self.ranges[i];
+            let text = range.as_ref().map_or("", |r| &self.text[r.clone()]);
+            let has_text = !text.is_empty() || (self.has_background && i + 1 < BEFORE);
+            Line {
+                text,
+                has_text,
+                is_empty: range.is_some() && !has_text,
+                cached: Some(&self.embeddings[i]),
+                ..Line::default()
+            }
+        })
+    }
+}
+
+impl Model {
+    fn prepare(&self, text: &str) -> Option<History> {
+        // Three signed INT8 rows at most per byte. This is well above the
+        // product's 32 KiB history but bounds even a direct API call.
+        if text.is_empty() || text.len() > i32::MAX as usize / (3 * 127) {
+            return None;
+        }
+        let mut ranges: [Option<Range<usize>>; BEFORE] = [None, None, None];
+        let mut earlier_end = 0;
+        let mut earlier = Sum::default();
+        let mut push = |range| {
+            if let Some(old) = ranges[0].take() {
+                earlier_end = old.end;
+                earlier.add(&text[old], &self.embedding);
+            }
+            ranges.rotate_left(1);
+            ranges[BEFORE - 1] = Some(range);
+        };
+        let mut start = 0;
+        let mut chars = text.char_indices().peekable();
+        while let Some((end, c)) = chars.next() {
+            if matches!(c, '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+                push(start..end);
+                start = end + c.len_utf8();
+                if c == '\r' && chars.next_if(|&(_, c)| c == '\n').is_some() {
+                    start += 1;
+                }
+            }
+        }
+        push(start..text.len());
+
+        // Both completed slots share older background. The current line
+        // never inherits its n-grams or its surface matches.
+        let mut has_text = false;
+        let embeddings = array::from_fn(|i| {
+            let mut sum = if i + 1 < BEFORE {
+                earlier.clone()
+            } else {
+                Sum::default()
+            };
+            if let Some(range) = &ranges[i] {
+                sum.add(&text[range.clone()], &self.embedding);
+            }
+            has_text |= sum.count != 0;
+            sum.finish(self.embedding.scale)
+        });
+        has_text.then(|| History {
+            text: text.into(),
+            ranges,
+            earlier_end,
+            has_background: earlier.count != 0,
+            embeddings,
+        })
+    }
+
+    fn embed(&self, text: &str) -> Option<Embedding> {
+        if text.len() > 128 * 4 || text.chars().count() > 128 {
+            return None;
+        }
+        let mut sum = Sum::default();
+        sum.add(text, &self.embedding);
+        Some(sum.finish(self.embedding.scale))
+    }
+
+    fn score(&self, mode: u8, candidate: &Candidate, lines: &[Line], earlier: &str) -> Option<f64> {
+        if self.modes & mode == 0 {
+            return Some(0.0);
+        }
+        let head = match mode {
+            CONVERSION => &self.conversion,
+            PREDICTION => &self.prediction,
+            _ => return None,
+        };
+        let mut input = [0.0; input_width(CARET)];
+        let flags = (self.line_count + FIELDS) * EMBEDDING;
+        for (i, &field) in candidate.fields.iter().enumerate() {
+            if field.is_empty() {
+                if i < 3 {
+                    return None;
+                }
+                continue;
+            }
+            let offset = (self.line_count + i) * EMBEDDING;
+            input[offset..offset + EMBEDDING].copy_from_slice(&self.embed(field)?);
+        }
+        let earlier_match = earlier.contains(candidate.surface);
+        let flag = |value: bool| f64::from(u8::from(value));
+        for (i, line) in lines.iter().take(self.line_count).enumerate() {
+            let out = &mut input[i * EMBEDDING..(i + 1) * EMBEDDING];
+            match line.cached {
+                Some(cached) => out.copy_from_slice(cached),
+                None => out.copy_from_slice(&self.embed(line.text)?),
+            }
+            let matched = line.has_text
+                && ((earlier_match && i + 1 < lines.len())
+                    || line.text.contains(candidate.surface));
+            let start = flags + i * 5;
+            input[start..start + 5].copy_from_slice(&[
+                flag(line.has_text),
+                flag(line.is_empty),
+                flag(line.read_truncated),
+                flag(line.retention_truncated),
+                flag(matched),
+            ]);
+        }
+        let index = candidate.index.unwrap_or(0) as f64;
+        let cost_feature = match candidate.costs {
+            None => 0.0,
+            Some((cost, baseline)) if cost.is_finite() && baseline.is_finite() => {
+                ((cost - baseline) / 1024.0).tanh()
+            }
+            _ => return None,
+        };
+        let input = &mut input[..input_width(self.line_count)];
+        input[flags + self.line_count * 5..].copy_from_slice(&[
+            flag(candidate.previous_fixed),
+            flag(candidate.next_fixed),
+            flag(candidate.index.is_some()),
+            index / (8.0 + index),
+            flag(candidate.costs.is_some()),
+            cost_feature,
+        ]);
+        let first = self.first.apply(input, &self.first_bias);
+        let second = self.second.apply(&first, &self.second_bias);
+        Some(head.scale * dot(&second, &head.values))
+    }
+}
+
+struct Candidate<'a> {
+    fields: [&'a str; FIELDS],
+    surface: &'a str,
+    index: Option<usize>,
+    costs: Option<(f64, f64)>,
+    previous_fixed: bool,
+    next_fixed: bool,
+}
+
+// Mirrors catj_context_model.cc. Borrowed data is only accessed during the
+// call. A successful load/prepare transfers a Box to its C++ shared_ptr,
+// whose deleter invokes the corresponding free function exactly once.
+#[repr(C)]
+struct ModelFeatures {
+    fields: [Bytes; FIELDS],
+    surface: Bytes,
+    index: usize,
+    cost: f64,
+    baseline: f64,
+    previous_fixed: u8,
+    next_fixed: u8,
+    has_index: u8,
+    has_cost: u8,
+}
+
+#[repr(C)]
+struct ModelLine {
+    text: Bytes,
+    has_text: u8,
+    is_empty: u8,
+    read_truncated: u8,
+    retention_truncated: u8,
+}
+
+unsafe fn decode(bytes: &Bytes) -> Option<&str> {
+    str::from_utf8(unsafe { bytes.as_slice() }).ok()
+}
+
+#[no_mangle]
+unsafe extern "C" fn catj_model_load(
+    binary: Bytes,
+    dictionary: Bytes,
+    line_count: *mut usize,
+    modes: *mut u8,
+) -> *mut Model {
+    guard(ptr::null_mut(), || {
+        let Some(model) = Model::load(binary.as_slice(), dictionary.as_slice()) else {
+            return ptr::null_mut();
+        };
+        *line_count = model.line_count;
+        *modes = model.modes;
+        Box::into_raw(Box::new(model))
+    })
+}
+
+#[no_mangle]
+unsafe extern "C" fn catj_model_free(model: *mut Model) {
+    if !model.is_null() {
+        drop(Box::from_raw(model));
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn catj_model_prepare(model: *const Model, text: Bytes) -> *mut History {
+    guard(ptr::null_mut(), || {
+        let prepared = model.as_ref().and_then(|m| m.prepare(decode(&text)?));
+        prepared.map_or(ptr::null_mut(), |h| Box::into_raw(Box::new(h)))
+    })
+}
+
+#[no_mangle]
+unsafe extern "C" fn catj_model_history_free(history: *mut History) {
+    if !history.is_null() {
+        drop(Box::from_raw(history));
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn catj_model_score(
+    model: *const Model,
+    mode: u8,
+    candidate: *const ModelFeatures,
+    lines: *const ModelLine,
+    count: usize,
+    history: *const History,
+) -> f64 {
+    guard(None, || {
+        let model = model.as_ref()?;
+        let raw = candidate.as_ref()?;
+        let mut fields = [""; FIELDS];
+        for (field, view) in fields.iter_mut().zip(&raw.fields) {
+            *field = decode(view)?;
+        }
+        let candidate = Candidate {
+            fields,
+            surface: decode(&raw.surface)?,
+            index: (raw.has_index != 0).then_some(raw.index),
+            costs: (raw.has_cost != 0).then_some((raw.cost, raw.baseline)),
+            previous_fixed: raw.previous_fixed != 0,
+            next_fixed: raw.next_fixed != 0,
+        };
+        if let Some(history) = history.as_ref() {
+            let earlier = &history.text[..history.earlier_end];
+            return model.score(mode, &candidate, &history.lines(), earlier);
+        }
+        if count > model.line_count {
+            return None;
+        }
+        let mut live = [Line::default(); CARET];
+        for (line, view) in live.iter_mut().zip(slice(lines, count)) {
+            // Reject overlong byte strings before spending time validating UTF-8.
+            if view.text.len > 128 * 4 {
+                return None;
+            }
+            *line = Line {
+                text: decode(&view.text)?,
+                has_text: view.has_text != 0,
+                is_empty: view.is_empty != 0,
+                read_truncated: view.read_truncated != 0,
+                retention_truncated: view.retention_truncated != 0,
+                cached: None,
+            };
+        }
+        model.score(mode, &candidate, &live[..count], "")
+    })
+    .unwrap_or(f64::NAN)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HASH: [u8; 64] = [b'a'; 64];
+
+    fn fixture(lines: usize) -> Vec<u8> {
+        let mut bytes = vec![0; binary_size(lines)];
+        bytes[..8].copy_from_slice(b"CATJINT8");
+        bytes[8] = if lines == BEFORE { 1 } else { 2 };
+        bytes[12..16].copy_from_slice(&0x0011_0000_u32.to_le_bytes());
+        bytes[16..80].copy_from_slice(&HASH);
+        bytes[80] = CONVERSION | PREDICTION;
+        for scale in bytes[88..WEIGHTS].chunks_exact_mut(8) {
+            scale.copy_from_slice(&1.0_f64.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn dense_matches_row_order_bit_for_bit() {
+        fn check<const N: usize>(width: usize) {
+            let tensor = |len: usize| Tensor {
+                values: (0..len).map(|i| ((i * 179 + i / 7) % 255) as i8).collect(),
+                scale: 0.0031,
+            };
+            let bias = tensor(N);
+            let rows = tensor(width * N);
+            let layer = Dense::<N>::from_rows(tensor(width * N));
+            for stride in [1, 3, width + 1] {
+                let xs: Vec<_> = (0..width)
+                    .map(|i| {
+                        if i % stride == 0 {
+                            0.0
+                        } else {
+                            (i as f64 - 31.0) / 129.0
+                        }
+                    })
+                    .collect();
+                let actual = layer.apply(&xs, &bias);
+                for (i, row) in rows.values.chunks_exact(width).enumerate() {
+                    let sum = dot(&xs, row) * rows.scale + f64::from(bias.values[i]) * bias.scale;
+                    assert_eq!(actual[i].to_bits(), sum.max(0.0).to_bits());
+                }
+            }
+        }
+        check::<FIRST>(input_width(BEFORE));
+        check::<FIRST>(input_width(CARET));
+        check::<SECOND>(FIRST);
+    }
+
+    #[test]
+    fn rejects_noncanonical_headers_and_scales() {
+        assert_eq!(binary_size(BEFORE), 1_072_752);
+        assert_eq!(binary_size(CARET), 1_082_224);
+        let mut bytes = fixture(BEFORE);
+        for offset in [8, 12, 81, 87] {
+            bytes[offset] ^= 1;
+            assert!(Model::load(&bytes, &HASH).is_none());
+            bytes[offset] ^= 1;
+        }
+        bytes[16] = b'A';
+        assert!(Model::load(&bytes, &bytes[16..80]).is_none());
+        bytes[16] = b'a';
+        for scale in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::from(f32::MAX)] {
+            bytes[88..96].copy_from_slice(&scale.to_le_bytes());
+            assert!(Model::load(&bytes, &HASH).is_none());
+        }
+    }
+
+    #[test]
+    fn owns_prepared_text_and_keeps_background_out_of_the_current_slot() {
+        for lines in [BEFORE, CARET] {
+            let mut bytes = fixture(lines);
+            // Route just the three surface-match flags through both layers.
+            let first = WEIGHTS + BUCKETS * EMBEDDING;
+            let flags = first + (lines + FIELDS) * EMBEDDING;
+            for i in 0..BEFORE {
+                bytes[flags + i * 5 + 4] = 1 << i;
+            }
+            let second = first + input_width(lines) * FIRST + FIRST;
+            bytes[second] = 1;
+            let head = second + FIRST * SECOND + SECOND;
+            bytes[head] = 1;
+            bytes[head + SECOND] = 0xff;
+            let model = Model::load(&bytes, &HASH).unwrap();
+            drop(bytes);
+            let history = model
+                .prepare(&String::from("肉\r\n魚\u{85}野菜\u{2028}果物"))
+                .unwrap();
+            let earlier = &history.text[..history.earlier_end];
+            assert_eq!(earlier, "肉");
+            let mut candidate = Candidate {
+                fields: ["肉"; FIELDS],
+                surface: "肉",
+                index: None,
+                costs: None,
+                previous_fixed: false,
+                next_fixed: false,
+            };
+            assert_eq!(
+                model.score(CONVERSION, &candidate, &history.lines(), earlier),
+                Some(3.0)
+            );
+            assert_eq!(
+                model.score(PREDICTION, &candidate, &history.lines(), earlier),
+                Some(-3.0)
+            );
+            candidate.surface = "果物";
+            assert_eq!(
+                model.score(CONVERSION, &candidate, &history.lines(), earlier),
+                Some(4.0)
+            );
+            candidate.costs = Some((f64::NAN, 0.0));
+            assert!(model
+                .score(CONVERSION, &candidate, &history.lines(), earlier)
+                .is_none());
+        }
+    }
+}

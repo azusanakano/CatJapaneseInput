@@ -3,6 +3,8 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 using mozc::catj::CommitTracker;
@@ -63,10 +65,83 @@ void TestPendingLimit() {
   const auto ready = tracker.TakeReady();
   Require(ready && ready->starts_new_run, "separate runs after overflow");
 }
+
+void TestReuseAndRetype() {
+  CommitTracker tracker;
+  const auto send = [&](std::string text,
+                        std::vector<mozc::catj::CommittedSegment> segments) {
+    const auto id = tracker.Prepare(1, 42, text, {}, std::move(segments));
+    Require(tracker.Confirm(id, 1, 42, text, false), "confirm");
+    const auto ready = tracker.TakeReady();
+    Require(ready && ready->text == text && ready->corrections.empty(),
+            "commit text owned until delivery");
+    return id;
+  };
+  send("日本語", {{"にほん", "日本"}, {"ご", "語"}});
+  send("回答", {{"かいとう", "回答"}});
+  const auto before = send("維持", {{"いじ", "維持"}});
+  const auto after = tracker.Prepare(1, 42, "意地", {}, {{"いじ", "意地"}});
+  auto copy = tracker;
+  tracker.Reset();
+  Require(!tracker.Confirm(after, 1, 42, "意地", false), "reset clears queue");
+  Require(copy.Confirm(after, 1, 42, "意地", false, before),
+          "copied tracker preserves predecessor");
+  const auto ready = copy.TakeReady();
+  Require(ready && ready->corrections.size() == 1 &&
+              ready->corrections[0].rejected == "維持" &&
+              ready->corrections[0].accepted == "意地",
+          "reused segments preserve the right predecessor");
+  send("猫", {});
+}
+
+void TestOwnsCommitBytes() {
+  CommitTracker tracker;
+  const std::string expected("a\0\xff", 3);
+  for (const auto size : {0, 37, 38, 128}) {
+    auto source = expected;
+    const auto id = tracker.Prepare(1, 42, source, {},
+                                    {{std::string(size, 'x'), source}});
+    source.clear();
+    Require(!tracker.Confirm(id, 1, 42, "a", false), "embedded NUL retained");
+    Require(tracker.Confirm(id, 1, 42, expected, true), "exact byte match");
+    const auto ready = tracker.TakeReady();
+    Require(ready && ready->generation == 1 && ready->starts_new_run &&
+                ready->text == expected && ready->corrections.empty(),
+            "single segment preserves bytes at inline boundary");
+  }
+  const auto id = tracker.Prepare(1, 42, "日本語", {{"ご", "後", "語"}},
+                                  {{"にほん", "日本"}, {"ご", "語"}});
+  Require(tracker.Confirm(id, 1, 42, "日本語", false), "two segments");
+  const auto ready = tracker.TakeReady();
+  Require(ready && ready->text == "日本語" && ready->corrections.size() == 1 &&
+              ready->corrections[0].accepted == "語",
+          "stack views outlive the caller via Rust-owned copies");
+  // The just-drained choice can now supply scratch buffers. Reuse them for
+  // different fields while another acknowledgement is outstanding.
+  const auto a = tracker.Prepare(1, 42, "雨",
+      {{"あめ", "飴", "雨", "そと", "ふる", "あめ"}}, {{"あめ", "雨"}});
+  const auto b = tracker.Prepare(1, 42, "紙",
+      {{"かみ", "上", "紙"}}, {{"かみ", "紙"}});
+  Require(tracker.Confirm(b, 1, 42, "紙", false) && !tracker.TakeReady() &&
+              tracker.Confirm(a, 1, 42, "雨", false),
+          "reused choice buffers preserve acknowledgement ordering");
+  const auto first = tracker.TakeReady();
+  const auto second = tracker.TakeReady();
+  Require(first && second && first->corrections.size() == 1 &&
+              second->corrections.size() == 1 &&
+              first->corrections.front().preceding_reading == "そと" &&
+              first->corrections.front().following_reading == "ふる" &&
+              first->corrections.front().original_head == "あめ" &&
+              second->corrections.front().accepted == "紙" &&
+              second->corrections.front().original_head.empty(),
+          "choice contents remain independent after recycling");
+}
 }  // namespace
 
 int main() {
   TestReorderedConfirmations();
   TestLostAndStaleConfirmations();
   TestPendingLimit();
+  TestReuseAndRetype();
+  TestOwnsCommitBytes();
 }

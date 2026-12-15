@@ -86,7 +86,7 @@ class Tool {
     $tool = Join-Path $root 'bazelisk.exe'
     & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe "/out:$tool" $source
     if ($LASTEXITCODE -ne 0) { throw 'Fixture tool compilation failed.' }
-    foreach ($name in 'node.exe', 'out/session/session_handler_main.exe', 'out/catj/context_model_probe.exe') {
+    foreach ($name in 'cargo.exe', 'node.exe', 'out/session/session_handler_main.exe', 'out/catj/context_model_probe.exe') {
         Copy-Item -LiteralPath $tool -Destination (Join-Path $root $name)
     }
     $env:PATH = "$root;$originalPath"
@@ -98,7 +98,7 @@ class Tool {
                           '//win32/tip:tip_input_mode_manager_test', '//rewriter:version_rewriter_test',
                           '//client:client_test', '//session:session_handler_test',
                           '//session:session_test', '//engine:engine_converter_test', '//catj:context_model_probe',
-                          'node --test', 'mozc-context-smoke.tsv', 'mozc-retyped-correction.tsv') {
+                          'cargo test --locked --offline', 'node --test', 'mozc-context-smoke.tsv', 'mozc-retyped-correction.tsv') {
         if (!$log.Contains($expected)) { throw "Missing invocation for $expected" }
     }
     if ($log.Contains('//:package')) { throw 'Packaging must be opt-in.' }
@@ -110,7 +110,7 @@ class Tool {
     if ($profiles.Count -ne 2 -or (Test-Path -LiteralPath $profiles -PathType Container) -contains $true) {
         throw 'Smoke profiles must be isolated and cleaned up.'
     }
-    foreach ($name in 'bazelisk', 'node', 'session_handler_main') {
+    foreach ($name in 'cargo', 'bazelisk', 'node', 'session_handler_main') {
         $marker = New-Item -ItemType File -Path (Join-Path $root "$name.fail")
         Assert-VerificationFailure '7'
         Remove-Item -LiteralPath $marker.FullName

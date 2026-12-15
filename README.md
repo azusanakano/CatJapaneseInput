@@ -95,7 +95,7 @@ node --test
 
 固定版の原本から候補を採取した後、別の TSF プロファイルを持つ CatJapaneseInput としてビルドできます。パッチで TSF のクラスとプロファイル、MSI のアップグレード識別子、IPC、サービス、設定と学習データの保存場所を分けます。
 
-MSVC v143、x86/x64 の ATL、Windows 11 SDK、CMake、Python 3.12 以上、.NET SDK、Bazelisk を用意します。次の例は、このリポジトリの隣に未改修の Mozc がある場合です。
+MSVC v143、x86/x64 の ATL、Windows 11 SDK、CMake、Python 3.12 以上、.NET SDK、Bazelisk を用意します。モデルを組み込む場合は Rust と Cargo（`x86_64-pc-windows-msvc`、検証版 1.100.1）も PATH に追加します。辞書だけの準備には Rust は不要です。次の例は、このリポジトリの隣に未改修の Mozc がある場合です。
 
 ```powershell
 $mozcCheckout = (Resolve-Path '..\mozc').Path
@@ -177,11 +177,24 @@ node tools/mozc/export-model.mjs smoke-model.json catj-model.bin
 pwsh -NoProfile -File .\tools\mozc\verify-context-ime.ps1 -MozcCheckout $mozcCheckout -ModelPath .\catj-model.bin -BaselineCheckout $baselineCheckout -BuildMsi
 ```
 
-検証スクリプトはパッケージ用チェックアウトに変更を2回適用し、辞書とモデルの SHA-256 の対応、C++ と Node.js のテスト、`test/fixtures/mozc-*.tsv` の変換結果を確認します。各 TSV には別々の一時プロファイルを使います。`-BaselineCheckout` は未改修の変換器を使う採取テスト用です。`-BuildMsi` を付けると最後に MSI を作成し、製品名、バージョン、x64 の指定を確認して SHA-256 を表示します。インストールは行いません。
+検証スクリプトは Rust の単体テストを行い、パッケージ用チェックアウトに変更を2回適用します。辞書とモデルの SHA-256 の対応、C++ と Rust の結合、Node.js のテスト、`test/fixtures/mozc-*.tsv` の変換結果を確認します。各 TSV には別々の一時プロファイルを使います。`-BaselineCheckout` は未改修の変換器を使う採取テスト用です。`-BuildMsi` を付けると最後に MSI を作成し、製品名、バージョン、x64 の指定を確認して SHA-256 を表示します。インストールは行いません。
 
 Windows の `session_handler_main --test` では、ビルド中の CPU 負荷に左右されず候補順位を検証できるよう、文脈・入力履歴・訂正履歴による採点の時間制限を外します。期限切れ時に元の候補順を保つ動作は C++ のテストで検証します。通常の実行と製品版では従来の時間制限が有効です。
 
-Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の C++ ファイルは `native/mozc` に置いています。固定コミットの原本と、従来の 6381 または 6382 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、6381・6382 からの更新を試します。
+Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381 または 6382 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、6381・6382 からの更新を試します。
+
+### 変換サーバーの Rust コード
+
+[モデルの読込と推論](native/mozc/rust/src/model.rs)、[訂正の記録・照合と保存形式](native/mozc/rust/src/correction.rs)、[確定通知の追跡](native/mozc/rust/src/tracker.rs)を1つの静的ライブラリにまとめています。外部クレートは使いません。C++ が Mozc の候補操作、utf8proc による文字正規化と Windows の暗号化・ファイル保存を担当します。既存の `CATJINT8` v1・v2 と `CATJC1` を引き続き読み込めます。
+
+```powershell
+cargo test --locked --offline --manifest-path native/mozc/rust/Cargo.toml
+```
+
+Rust コードを変更したら、`-ModelPath` を指定して `stage-context-ime.ps1` を再実行します。Cargo がリリース版を生成し、Bazel がステージ済みの `src/catj/catj_core.lib` をリンクします。日本語の正規化とモデルの点数を含むテストには、上記の `verify-context-ime.ps1` を使います。
+
+訂正照合・確定追跡・文脈変換の変更内容と計測条件は、[C++ 版と最適化前後の Rust 版の比較](docs/benchmarks/optimized-rust-6383.md)にまとめています。
+その後の訂正照合・確定追跡の改良については、[C++ 版・前回の Rust 版・今回の Rust 版の再測定](docs/benchmarks/rust-tracking-6383.md)に、読みが混在する履歴や複数文節での結果も記載しています。
 
 メモ帳で「川を渡るため、橋を探した。」または「夕食のため、箸を探した。」を1行目に置き、2行目で `h a s h i` → Space を押して先頭候補を比べます。ブラウザーでは、検証用ページを Edge または Chrome で開き、空の返信欄で同じ操作を試せます。URL の末尾に `?target=bridge` を付けると、欄の直上の発言が橋の話に切り替わります。同梱モデルは合成例で訓練した動作確認用です。[ブラウザーの検証用ページ](test/fixtures/caret-context-browser.html)
 
@@ -221,7 +234,7 @@ node tools/evaluate.mjs evaluation-capture.jsonl --product --model model.json
 
 合成データを使い、候補の選び直しや打ち直しの前後で、正解候補の順位と確定までの操作数を比較します。別の文脈で誤った候補を先頭に上げた例も集計します。個人の入力履歴は使用しません。
 
-Windows では Visual Studio 2022 の x64 Native Tools Command Prompt で、リポジトリのルートから実行します。Node.js 24 と C++ ビルドツールが必要です。
+Windows では Visual Studio 2022 の x64 Native Tools Command Prompt で、リポジトリのルートから実行します。Node.js 24、Rust と Cargo、C++ ビルドツールが必要です。
 
 ```powershell
 node tools/evaluate-corrections.mjs --output corrections.json

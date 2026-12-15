@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
-  appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync,
+  appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -81,13 +81,22 @@ for (const root of roots) {
     const fixture = join(tmp, 'fixture');
     const original = file => resolve(root, 'src', file);
     const copy = file => join(fixture, 'src', file);
+    const library = 'catj/catj_core.lib';
+    if (existsSync(original(library))) {
+      mkdirSync(dirname(copy(library)), { recursive: true });
+      copyFileSync(original(library), copy(library));
+    }
     for (const file of inputs) {
       mkdirSync(dirname(copy(file)), { recursive: true });
       copyFileSync(original(file), copy(file));
     }
     const before = readdirSync(fixture, { recursive: true }).sort();
     assert.throws(() => prepare(fixture, fixture), /outside the source tree/);
-    const { src, version } = prepare(fixture, tmp);
+    const { src, version, core } = prepare(fixture, tmp);
+    if (version.tag === '6383-rust') {
+      assert.match(core, /^[a-f0-9]{64}$/);
+      assert.ok(readFileSync(join(src, 'session/catj_bench_build.h'), 'utf8').includes(core));
+    }
     t.diagnostic(`Matched CatJapaneseInput ${version.tag} (${version.ref})`);
     assert.deepEqual(readdirSync(fixture, { recursive: true }).sort(), before);
     for (const file of inputs) {

@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -37,6 +38,19 @@ void TestMatching() {
   const auto exact = CorrectionContext::Create("ｲｼﾞﾃﾞﾓ", "ひんいを", "タモツ");
   Require(exact && exact->Match(correction) == CorrectionMatch::kExact,
           "recall a repeated correction after reading normalization");
+  auto copied = *exact;
+  const auto moved = std::move(copied);
+  Correction extended = correction;
+  extended.preceding_reading = "前のひんいを";
+  extended.following_reading = "ちがう";
+  Require(moved.Match(extended) == CorrectionMatch::kSimilar,
+          "a copied query retains its four-kana left edge");
+  extended.preceding_reading = "前のふんいを";
+  Require(moved.Match(extended) == CorrectionMatch::kNone,
+          "three left kana do not override conflicting right context");
+  extended.preceding_reading = std::string(1, static_cast<char>(0xff)) + "ひんいを";
+  Require(moved.Match(extended) == CorrectionMatch::kNone,
+          "reject malformed saved text even when the edge matches");
   Require(MatchesCorrection(correction, "イジデモ", "そのひんいを", ""),
           "recall a correction with a shared preceding suffix");
   Require(MatchesCorrection(correction, "いじでも", "", "たもつため"),

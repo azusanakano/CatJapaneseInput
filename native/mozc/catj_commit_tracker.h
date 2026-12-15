@@ -2,8 +2,10 @@
 #define MOZC_CATJ_CATJ_COMMIT_TRACKER_H_
 
 #include <cstdint>
-#include <deque>
+#include <initializer_list>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -12,9 +14,18 @@
 
 namespace mozc::catj {
 
+namespace rust {
+struct Tracker;
+}
+
 // One tracker per Mozc session. TSF can confirm results asynchronously.
 class CommitTracker {
  public:
+  CommitTracker() = default;
+  CommitTracker(const CommitTracker& other);
+  CommitTracker(CommitTracker&&) noexcept = default;
+  CommitTracker& operator=(CommitTracker other) noexcept;
+
   struct Confirmed {
     uint64_t generation;
     std::string text;
@@ -22,9 +33,18 @@ class CommitTracker {
     bool starts_new_run = false;
   };
 
-  uint64_t Prepare(uint64_t generation, int32_t revision, std::string text,
+  uint64_t Prepare(uint64_t generation, int32_t revision, std::string_view text,
                    std::vector<Correction> corrections,
-                   std::vector<CommittedSegment> segments);
+                   std::vector<CommittedSegment> segments) {
+    return PrepareViews(generation, revision, text, corrections, segments);
+  }
+  // A complete single token can be submitted directly from Mozc. Rust
+  // copies all bytes before the initializer list expires.
+  uint64_t Prepare(uint64_t generation, int32_t revision, std::string_view text,
+                   std::vector<Correction> corrections,
+                   std::initializer_list<CommittedSegment> segments) {
+    return PrepareViews(generation, revision, text, corrections, segments);
+  }
   bool Confirm(uint64_t id, uint64_t generation, int32_t revision,
                std::string_view text, bool starts_new_run,
                uint64_t replaced_id = 0, uint32_t offset_utf16 = 0);
@@ -35,18 +55,14 @@ class CommitTracker {
   void Reset();
 
  private:
-  struct Pending {
-    uint64_t id;
-    Confirmed record;
-    std::vector<CommittedSegment> segments;
-    bool confirmed = false;
+  uint64_t PrepareViews(uint64_t generation, int32_t revision,
+                        std::string_view text,
+                        std::span<const Correction> corrections,
+                        std::span<const CommittedSegment> segments);
+  struct DropTracker {
+    void operator()(rust::Tracker* tracker) const noexcept;
   };
-  uint64_t next_id_ = 0;
-  uint64_t generation_ = 0;
-  int32_t revision_ = 0;
-  std::deque<Pending> pending_;
-  uint64_t previous_id_ = 0;
-  std::vector<CommittedSegment> previous_segments_;
+  std::unique_ptr<rust::Tracker, DropTracker> tracker_;
 };
 
 }  // namespace mozc::catj

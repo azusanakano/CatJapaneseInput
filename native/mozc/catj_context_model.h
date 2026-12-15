@@ -9,9 +9,13 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace mozc::catj {
+
+namespace rust {
+struct Model;
+struct History;
+}  // namespace rust
 
 enum class Mode { kConversion, kPrediction };
 enum class LineState { kUnavailable, kEmpty, kText };
@@ -38,9 +42,7 @@ using ContextEmbedding = std::array<double, 32>;
 class PreparedInputHistory final {
  private:
   friend class ContextModel;
-  ContextLines lines_{};
-  std::string_view earlier_text_;
-  std::array<ContextEmbedding, kBeforeLineCount> embeddings_{};
+  std::shared_ptr<const rust::History> history_;
 };
 
 struct CandidateFeatures {
@@ -83,8 +85,8 @@ class ContextModel final {
   // the caller can retain the original order for the group.
   double Score(Mode mode, const CandidateFeatures& candidate,
                std::span<const ContextLine> lines) const;
-  // Prepare all retained NFC text once per request. The returned views borrow
-  // history and are scored with the same model that prepared them.
+  // Prepare all retained NFC text once per request. The result owns its text
+  // and must be scored with the same model that prepared it.
   std::optional<PreparedInputHistory> PrepareInputHistory(
       std::string_view history) const;
   double ScoreInputHistory(Mode mode, const CandidateFeatures& candidate,
@@ -94,12 +96,10 @@ class ContextModel final {
   ContextModel() = default;
   double ScoreImpl(Mode mode, const CandidateFeatures& candidate,
                    std::span<const ContextLine> lines,
-                   const PreparedInputHistory* history) const;
+                   const rust::History* history) const;
+  std::shared_ptr<const rust::Model> model_;
   std::size_t line_count_ = kBeforeLineCount;
-
   std::uint8_t trained_modes_ = 0;
-  std::array<double, 7> scales_{};
-  std::vector<std::int8_t> weights_;
 };
 
 }  // namespace mozc::catj

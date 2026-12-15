@@ -27,6 +27,7 @@
 リポジトリのルートで実行する。[評価コード](../../tools/benchmarks/correction/) は同じチェックアウトの `native/mozc` と `lib` を使用する。[3.35.6382.100 の評価結果](correction-6382.md) に比較対象のソースと測定条件を記載した。
 
 - Node.js 24（Unicode 17.0）。外部 npm パッケージは使わない。
+- Rust と Cargo を PATH に追加する。Windows では `x86_64-pc-windows-msvc` を使う。
 - Windows は Visual Studio 2022 の C++ ビルドツールと SDK を用意し、x64 Native Tools Command Prompt で実行する。コンパイラは `cl.exe`。
 - Linux は C11 の `cc` と C++20 の `c++` が必要。実行可能な一時ディレクトリを使う。
 
@@ -50,7 +51,7 @@ node tools/evaluate-corrections.mjs test/fixtures/corrections.jsonl --operation-
 2. [productScoring](../../lib/product.mjs) と [rankCase](../../lib/ranking.mjs) でモデルなしの `--product` の候補順を作る。通常の入力履歴は各例で指定した値に固定し、学習時の確定文は足さない。標準の合成例では空。訂正用の正解ラベルは採点器に渡さない。
 3. 選び直しでは `CatjInitialChoice` と `IsCatjCorrectionCandidate` を使って確定候補を組み立てる。打ち直しでは全文置換を模擬し、直前の確定 ID と UTF-16 オフセット 0 を付ける。両方とも [CommitTracker](../../native/mozc/catj_commit_tracker.cc) の Prepare、Confirm、TakeReady を通す。未確認の結果は記録しない。
 4. 確認済みの変更を [CorrectionHistory](../../native/mozc/catj_correction_history.cc) に記録し、テスト用の一時ファイルに CATJC1 形式で保存して読み直す。全例について、空の履歴と学習済みの履歴に同じ候補列のコピーを渡す。評価中は学習しない。テスト用ファイルは平文のため合成データ専用。正常終了時・例外時ともに一時ディレクトリを削除する。
-5. [TryRerankCatjCorrection](../../native/mozc/engine/catj_reranker.cc) を実行する。訂正では対象の先頭候補と相手を交換する。通常モデルの 8 枠の制限とは独立しており、保護・部分消費・複数文節消費などの候補は訂正による交換から除外する。候補を入れるコンテナと属性の受け渡しは [テスト用の型](../../tools/benchmarks/correction/standalone/) を使う。保護属性は同じ除外条件を通すため NO_MODIFICATION にまとめる。履歴の照合、打ち直しの判定、候補交換にはリポジトリの C++ をそのままコンパイルして使う。
+5. [TryRerankCatjCorrection](../../native/mozc/engine/catj_reranker.cc) を実行する。訂正では対象の先頭候補と相手を交換する。通常モデルの 8 枠の制限とは独立しており、保護・部分消費・複数文節消費などの候補は訂正による交換から除外する。候補を入れるコンテナと属性の受け渡しは [テスト用の型](../../tools/benchmarks/correction/standalone/) を使う。保護属性は同じ除外条件を通すため NO_MODIFICATION にまとめる。履歴の照合と打ち直しの判定には製品と同じ Rust ライブラリを、候補交換には製品の C++ を使う。
 6. 前後の順序を [evaluateCases](../../lib/evaluate.mjs) の baseline に個別に渡す。対象文節だけが選択肢を持ち、隣接文節には正しい表記を一つずつ与える。判定は全文で行う。表記の比較では NFC で同一になる文字列を同じとみなす。たとえば「ば」と「は」＋結合濁点は一致する。C++ に渡す候補と JSON に記録する先頭表記は元の文字列を保つ。
 
 ## 指標と分母

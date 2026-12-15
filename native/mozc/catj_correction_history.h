@@ -2,6 +2,7 @@
 #define MOZC_CATJ_CATJ_CORRECTION_HISTORY_H_
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -57,15 +58,19 @@ class CorrectionHistory {
 enum class CorrectionMatch { kNone, kSimilar, kExact };
 
 // Normalize the readings once per segment, independent of history size.
-struct CorrectionContext {
-  std::string reading;
-  std::string preceding;
-  std::string following;
-
+class CorrectionContext {
+ public:
   static std::optional<CorrectionContext> Create(
       std::string_view reading, std::string_view preceding,
       std::string_view following);
   CorrectionMatch Match(const Correction& correction) const;
+
+ private:
+  // The edge counts must stay paired with the normalized strings.
+  CorrectionContext() = default;
+  std::string reading_, preceding_, following_;
+  std::uint8_t suffix_kana_ = 0;
+  std::uint8_t prefix_kana_ = 0;
 };
 
 bool MatchesCorrection(const Correction& correction, std::string_view reading,

@@ -57,7 +57,7 @@ function Initialize-CatjPatchTree {
     $updates = @()
     if ($null -ne $model) {
         $components += 'brand', 'context-licenses', 'protocol', 'engine', 'session', 'tsf', 'settings', 'version'
-        $updates = 'upgrade-6381', 'upgrade-6382', 'upgrade-6382-context', 'upgrade-6382-review', 'upgrade-6383'
+        $updates = 'upgrade-6381', 'upgrade-6382', 'upgrade-6382-context', 'upgrade-6382-review', 'upgrade-6383', 'upgrade-6383-tracker'
     }
     [string[]] $patches = foreach ($name in $components + $updates) { Join-Path $PSScriptRoot "catj-$name.patch" }
     git -C $scratch init --quiet
@@ -129,6 +129,14 @@ function Copy-CatjSources {
             Copy-Item -Destination $destination
     }
     $target = Join-Path $scratch 'src/catj'
+    # Import one staticlib. Build only for a full Windows stage, never for
+    # the dictionary-only checkout used by the training pipeline.
+    $crate = Join-Path $source 'rust'
+    $targetDir = Join-Path $crate 'target'
+    $triple = 'x86_64-pc-windows-msvc'
+    & cargo build --locked --offline --release --target $triple --target-dir $targetDir --manifest-path (Join-Path $crate 'Cargo.toml')
+    if ($LASTEXITCODE -ne 0) { throw "Rust build failed with exit code $LASTEXITCODE." }
+    Copy-Item -LiteralPath (Join-Path $targetDir "$triple/release/catj_core.lib") -Destination $target
     $utf8proc = 'third_party/utf8proc'
     $vendor = Join-Path $target $utf8proc
     [void] [IO.Directory]::CreateDirectory($vendor)

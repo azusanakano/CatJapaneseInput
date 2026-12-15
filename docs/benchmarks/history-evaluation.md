@@ -20,6 +20,8 @@ node tools/benchmarks/history/build.mjs C:\src\mozc-catj --jobs=2
 
 ### 2　測定対象の PC で実行
 
+Rust 移行後のツリーでは `CatjHistoryBench-6383-rust.exe` を使います。準備時に `catj_core.lib` の SHA-256 を測定用ビルド情報に含め、コピー先との一致を確認します。Rust のコードを変えた場合は、モデル付きのステージングからやり直します。
+
 書き込み可能なローカルフォルダーに EXE を置き、そこで PowerShell を開きます。開発版または 6380 版を使う場合は、生成した EXE の名前に読み替えます。
 
 ```powershell

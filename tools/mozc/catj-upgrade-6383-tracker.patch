@@ -1,0 +1,80 @@
+diff --git a/src/session/session.cc b/src/session/session.cc
+index 6cf026e..a7c61b6 100644
+--- a/src/session/session.cc
++++ b/src/session/session.cc
+@@ -152,17 +152,28 @@ bool IsVerifiedCatjField(const commands::Context& field) {
+          field.input_field_type() == commands::Context::NORMAL;
+ }
+
++// A complete single segment can be passed directly to the tracker. Partial
++// suggestions and incomplete POS boundaries must not teach a correction.
++bool IsSingleCatjCommit(const commands::Result& result) {
++  if (result.tokens_size() > 1 || result.key().empty() || result.value().empty() ||
++      result.key().size() > catj::CorrectionHistory::kMaxFieldBytes ||
++      result.value().size() > catj::CorrectionHistory::kMaxFieldBytes) {
++    return false;
++  }
++  if (result.tokens_size() == 0) return true;
++  const auto& token = result.tokens(0);
++  if (token.key() != result.key() || token.value() != result.value()) return false;
++  // CommitPreedit submits an unconverted reading with one untagged token.
++  if (!token.has_lid() && !token.has_rid()) return result.key() == result.value();
++  return token.has_lid() && token.has_rid();
++}
++
+ std::vector<catj::CommittedSegment> CatjCommitSegments(
+     const commands::Result& result) {
++  if (result.tokens_size() <= 1) return {};
+   // Mozc marks the first and last token of each selected segment with its
+   // left/right POS. Functional words can occupy tokens inside that segment.
+   constexpr size_t kMaxSegments = 32;
+-  if (result.tokens_size() == 0 && !result.key().empty() &&
+-      !result.value().empty() &&
+-      result.key().size() <= catj::CorrectionHistory::kMaxFieldBytes &&
+-      result.value().size() <= catj::CorrectionHistory::kMaxFieldBytes) {
+-    return {{result.key(), result.value()}};
+-  }
+   std::vector<catj::CommittedSegment> segments;
+   std::string reading, text;
+   bool inside = false;
+@@ -172,16 +183,7 @@ std::vector<catj::CommittedSegment> CatjCommitSegments(
+       segments.emplace_back();
+       inside = true;
+     }
+-    if (!inside) {
+-      // CommitPreedit submits an unconverted reading with one untagged token.
+-      if (result.tokens_size() == 1 && !token.has_rid() &&
+-          result.key() == result.value() && token.key() == result.key() &&
+-          token.value() == result.value() && !result.key().empty() &&
+-          result.key().size() <= catj::CorrectionHistory::kMaxFieldBytes) {
+-        return {{token.key(), token.value()}};
+-      }
+-      return {};
+-    }
++    if (!inside) return {};
+     auto& segment = segments.back();
+     segment.reading.append(token.key());
+     segment.value.append(token.value());
+@@ -370,10 +372,18 @@ void Session::PrepareCatjCommit(commands::Command* command) {
+     return;
+   }
+   DrainCatjCommits(/*skip_gaps=*/true);
+-  output->set_catj_correction_commit_id(catj_commits_.Prepare(
+-      catj_input_history_->CorrectionGeneration(),
+-      context_->client_context().revision(), result.value(),
+-      std::exchange(catj_output_corrections_, {}), CatjCommitSegments(result)));
++  const auto generation = catj_input_history_->CorrectionGeneration();
++  const auto revision = context_->client_context().revision();
++  auto corrections = std::exchange(catj_output_corrections_, {});
++  if (IsSingleCatjCommit(result)) {
++    output->set_catj_correction_commit_id(catj_commits_.Prepare(
++        generation, revision, result.value(), std::move(corrections),
++        {{result.key(), result.value()}}));
++  } else {
++    output->set_catj_correction_commit_id(catj_commits_.Prepare(
++        generation, revision, result.value(), std::move(corrections),
++        CatjCommitSegments(result)));
++  }
+ }
+ #else
+ Session::Session(const EngineInterface& engine)

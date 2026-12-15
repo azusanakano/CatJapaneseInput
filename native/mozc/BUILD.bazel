@@ -1,7 +1,29 @@
 load("//:build_defs.bzl", "mozc_cc_binary", "mozc_cc_library", "mozc_cc_test")
 load("//build_tools:embed_file.bzl", "mozc_embed_file")
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
 
 package(default_visibility = ["//visibility:private"])
+
+# Built from the locked Rust crate by stage-context-ime.ps1 for the x64
+# server. Neither architecture of the in-process TSF DLL needs this library.
+cc_import(
+    name = "catj_core",
+    static_library = "catj_core.lib",
+)
+
+mozc_cc_library(
+    name = "rust_bridge",
+    hdrs = ["catj_rust.h"],
+    linkopts = [
+        "kernel32.lib",
+        "ntdll.lib",
+        "userenv.lib",
+        "ws2_32.lib",
+        "dbghelp.lib",
+        "synchronization.lib",
+    ],
+    deps = [":catj_core"],
+)
 
 mozc_cc_library(
     name = "utf8proc",
@@ -17,7 +39,7 @@ mozc_cc_library(
     srcs = ["catj_context_model.cc"],
     hdrs = ["catj_context_model.h"],
     visibility = ["//engine:__pkg__"],
-    deps = [":utf8proc"],
+    deps = [":rust_bridge", ":utf8proc"],
 )
 
 mozc_cc_library(
@@ -36,14 +58,14 @@ mozc_cc_test(
 
 mozc_cc_library(
     name = "correction_history",
-    srcs = ["catj_correction_history.cc"],
+    srcs = ["catj_correction_history.cc", "catj_rust.cc"],
     hdrs = ["catj_correction_history.h"],
     visibility = [
         "//engine:__pkg__",
         "//session:__pkg__",
         "//win32/catj:__pkg__",
     ],
-    deps = [":context_model", ":utf8proc"],
+    deps = [":context_model", ":rust_bridge"],
 )
 
 mozc_cc_test(
@@ -57,7 +79,7 @@ mozc_cc_library(
     srcs = ["catj_commit_tracker.cc"],
     hdrs = ["catj_commit_tracker.h"],
     visibility = ["//session:__pkg__"],
-    deps = [":correction_history"],
+    deps = [":correction_history", ":rust_bridge"],
 )
 
 mozc_cc_test(
