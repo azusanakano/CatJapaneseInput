@@ -4,16 +4,16 @@ CatJapaneseInput は、Windows 11 向けの日本語入力ソフトです。前�
 
 ## ダウンロード
 
-**[Windows 11（x64）版をダウンロードする](https://github.com/azusanakano/CatJapaneseInput/raw/refs/heads/main/dist/CatJapaneseInput-3.35.6382.100/CatJapaneseInput-3.35.6382.100-Windows-x64-unsigned.msi)**
+**[Windows 11（x64）版をダウンロードする](https://github.com/azusanakano/CatJapaneseInput/raw/refs/heads/main/dist/CatJapaneseInput-3.35.6383.100/CatJapaneseInput-3.35.6383.100-Windows-x64-unsigned.msi)**
 
-バージョンは **3.35.6382.100** です。拡張子が `.msi` のインストール用ファイルがダウンロードされます。ダウンロードが始まらない場合は、ファイルページを開き、右上のダウンロードアイコンを押してください。 [GitHub のファイルページ](https://github.com/azusanakano/CatJapaneseInput/blob/main/dist/CatJapaneseInput-3.35.6382.100/CatJapaneseInput-3.35.6382.100-Windows-x64-unsigned.msi)
+バージョンは **3.35.6383.100** です。拡張子が `.msi` のインストール用ファイルがダウンロードされます。ダウンロードが始まらない場合は、ファイルページを開き、右上のダウンロードアイコンを押してください。 [GitHub のファイルページ](https://github.com/azusanakano/CatJapaneseInput/blob/main/dist/CatJapaneseInput-3.35.6383.100/CatJapaneseInput-3.35.6383.100-Windows-x64-unsigned.msi)・[SHA-256 チェックサム](dist/CatJapaneseInput-3.35.6383.100/CatJapaneseInput-3.35.6383.100-Windows-x64-unsigned.msi.sha256)
 
 お使いの PC が対象か確認するには、スタートメニューから［設定］→［システム］→［バージョン情報］を開きます。［Windows の仕様］に「Windows 11」、［システムの種類］に「x64 ベース プロセッサ」と表示されていれば対象です。 [Microsoft の確認手順](https://support.microsoft.com/ja-jp/windows/experience/find-information-about-your-windows-device)
 
 ## インストールする
 
 1. エクスプローラーを開き、左側の［ダウンロード］をクリックします。
-2. ダウンロードした `CatJapaneseInput-3.35.6382.100-Windows-x64-unsigned.msi` をダブルクリックします。
+2. ダウンロードした `CatJapaneseInput-3.35.6383.100-Windows-x64-unsigned.msi` をダブルクリックします。
 3. インストーラーの画面の案内に沿って進め、完了したら閉じます。
 
 インストールには管理者権限が必要です。このファイルは未署名のため、Windows に「発行元を確認できません」などと表示される場合があります。
@@ -128,7 +128,7 @@ Bazel がシンボリックリンク作成権限で停止する場合は、起�
 
 ## 入力カーソル周辺の文脈を使う INT8 試作
 
-> 以下の履歴復旧、機密欄の判定、再訂正、小窓の改善は開発中のソースに含まれます。配布済みの 3.35.6382.100 MSI には未反映です。
+> 3.35.6383.100 には、履歴復旧、機密欄の判定、再訂正、小窓の改善と、Rust に移行したモデル推論・訂正履歴・確定追跡の処理が含まれます。
 
 Windows 11 で、未確定の文字を Space または専用の「変換」キーで変換するときに周辺の文章を使います。読み取りに対応する入力欄では、未確定範囲の前から3論理行、後ろから2論理行までを取得します。文脈の設定で欄外を有効にすると、同じウィンドウの表示中の本文から、入力カーソルに近い最大2行も候補の採点に使います。アプリが公開する文字データを端末内で扱い、書記素境界と NFC の処理には同梱の utf8proc を使います。モデルは変換サーバー内で辞書データの SHA-256 と照合します。[文脈の設計書](docs/superpowers/specs/2026-11-28-caret-context-design.md)・[utf8proc v2.11.3](https://github.com/JuliaStrings/utf8proc/releases/tag/v2.11.3)
 
