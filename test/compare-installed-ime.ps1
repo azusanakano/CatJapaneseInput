@@ -23,7 +23,14 @@ function Get-InstalledFileHash([string] $Directory, [string] $Name) {
     (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
 }
 
-$results = foreach ($name in 'catj_server.exe', 'mozc_tip32.dll', 'mozc_tip64.dll') {
+# 6386 introduced the updater and versioned files. Require the exact names
+# for the requested release even if old, still-loaded DLLs are also present.
+$names = if ($ExpectedVersion -ge [version] '3.35.6386.100') {
+    'catj_server.exe', "$ExpectedVersion-mozc_tip32.dll", "$ExpectedVersion-mozc_tip64.dll", "$ExpectedVersion-catj_update.exe"
+} else {
+    'catj_server.exe', 'mozc_tip32.dll', 'mozc_tip64.dll'
+}
+$results = foreach ($name in $names) {
     $hash = Get-InstalledFileHash $fresh $name
     if ($hash -cne (Get-InstalledFileHash $upgraded $name)) {
         throw "SHA-256 mismatch for $name between fresh and upgraded installations."

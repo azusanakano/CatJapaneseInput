@@ -129,7 +129,7 @@ function Test-CatjMsi([string] $BinaryDirectory) {
             $expected = if ($property -eq 'ProductName') { 'CatJapaneseInput' } else { $version }
             if ($value -cne $expected) { throw "Expected $property $expected, found $value." }
         }
-        # The UpgradeCode is shared with the 6383 and 6384 x64 packages.
+        # Retain the UpgradeCode of the x64 packages shipped since 6383.
         $family = Read-CatjMsiRow $db "SELECT Value FROM Property WHERE Property='UpgradeCode'" 1
         $rule = "SELECT UpgradeCode, VersionMin, VersionMax, Attributes FROM Upgrade WHERE ActionProperty='UPGRADING'"
         $code, $min, $max, $flags = Read-CatjMsiRow $db $rule 4
@@ -137,19 +137,75 @@ function Test-CatjMsi([string] $BinaryDirectory) {
             $min -ne '0.0.0.0' -or $max -ne $version -or ([int] $flags -band 2)) {
             throw 'Expected an UPGRADING rule that replaces earlier CatJapaneseInput versions.'
         }
-        $previous = 0
-        foreach ($action in 'FindRelatedProducts', 'InstallExecute', 'RemoveExistingProducts', 'InstallFinalize') {
-            $sql = "SELECT Sequence FROM InstallExecuteSequence WHERE Action='$action'"
-            $sequence = [int] (Read-CatjMsiRow $db $sql 1)
-            if ($sequence -le $previous) { throw "Unexpected MSI upgrade action order at $action." }
-            $previous = $sequence
+        # Conditions are case-sensitive for MSI properties. Check the compiled
+        # sequence too, including the boundaries where the new files go live.
+        $steps = [ordered] @{
+            FindRelatedProducts = ''
+            ShutdownServer = ''
+            InstallValidate = ''
+            InstallFiles = ''
+            InstallExecute = ''
+            CheckUpgradeFiles = 'UPGRADING AND NOT Installed AND NOT REMOVE AND NOT UPGRADINGPRODUCTCODE'
+            SuppressUpgradeReboot = 'UPGRADING AND CatjUpgradeReady AND NOT REBOOT'
+            RemoveExistingProducts = ''
+            RestoreServiceState = '(NOT (REMOVE="ALL"))'
+            RegisterTIP64 = '(NOT (REMOVE="ALL")) AND (VersionNT64)'
+            InstallFinalize = ''
+            RestartCatjServer = 'UPGRADING AND CatjServerReady AND NOT REMOVE AND NOT UPGRADINGPRODUCTCODE'
+            ScheduleReboot = '(REMOVE="ALL") AND (NOT UPGRADINGPRODUCTCODE)'
         }
-        foreach ($name in 'catj_server.exe', 'mozc_tip32.dll', 'mozc_tip64.dll',
-                          'catj_broker.exe', 'catj_cache_service.exe', 'catj_renderer.exe', 'catj_tool.exe') {
-            $fileName, $fileVersion = Read-CatjMsiRow $db "SELECT FileName, Version FROM File WHERE File='$name'" 2
-            if (($fileName -split '\|')[-1] -cne $name -or $fileVersion -cne $version) {
-                throw "Expected $name at version $version in the MSI File table."
+        $previous = 0
+        foreach ($action in $steps.Keys) {
+            $sql = "SELECT Sequence, Condition FROM InstallExecuteSequence WHERE Action='$action'"
+            $sequence, $condition = Read-CatjMsiRow $db $sql 2
+            if ([int] $sequence -le $previous) { throw "Unexpected MSI upgrade action order at $action." }
+            if ($condition -cne $steps[$action]) { throw "Unexpected MSI condition for $action [$condition]." }
+            $previous = [int] $sequence
+        }
+        # Exact MSI types enforce immediate execution as the installing user.
+        # Types 1, 18 and 51 are DLL, installed EXE and set-property actions.
+        # Flag 0x40 ignores a non-zero result. No action can use NoImpersonate.
+        $actions = @{
+            ShutdownServer = @((1 -bor 0x40), 'mozc_installer_helper.dll', 'ShutdownServer')
+            CheckUpgradeFiles = @(1, 'mozc_installer_helper.dll', 'CheckUpgradeFiles')
+            SuppressUpgradeReboot = @(51, 'REBOOT', 'ReallySuppress')
+            RestartCatjServer = @((18 -bor 0x40), 'catj_broker.exe', '--mode=prelaunch_processes')
+        }
+        foreach ($action in $actions.Keys) {
+            $sql = "SELECT Type, Source, Target FROM CustomAction WHERE Action='$action'"
+            $type, $origin, $target = Read-CatjMsiRow $db $sql 3
+            $expectedType, $expectedSource, $expectedTarget = $actions[$action]
+            if ([int] $type -ne $expectedType -or $origin -cne $expectedSource -or $target -cne $expectedTarget) {
+                throw "Unexpected MSI custom action $action [$type, $origin, $target]."
             }
+        }
+        $versionedFiles = 'mozc_tip32.dll', 'mozc_tip64.dll', 'catj_update.exe'
+        $fixedFiles = 'catj_server.exe', 'catj_broker.exe', 'catj_cache_service.exe', 'catj_renderer.exe', 'catj_tool.exe'
+        foreach ($id in $fixedFiles + $versionedFiles) {
+            $expectedName = if ($id -in $versionedFiles) { "$version-$id" } else { $id }
+            $fileName, $fileVersion = Read-CatjMsiRow $db "SELECT FileName, Version FROM File WHERE File='$id'" 2
+            if (($fileName -split '\|')[-1] -cne $expectedName -or $fileVersion -cne $version) {
+                throw "Expected $expectedName at version $version in the MSI File table."
+            }
+        }
+        $runEntries = @{
+            RunBroker = @('CatJapaneseInput Prelauncher', '"[MozcDir]catj_broker.exe" --mode=prelaunch_processes')
+            RunCatjUpdate = @('CatJapaneseInput Update', '"[#catj_update.exe]" --auto')
+        }
+        foreach ($id in $runEntries.Keys) {
+            $sql = "SELECT Root, ``Key``, Name, Value FROM Registry WHERE Registry='$id'"
+            $hive, $key, $name, $command = Read-CatjMsiRow $db $sql 4
+            $expectedName, $expectedCommand = $runEntries[$id]
+            if ($hive -ne '2' -or $key -cne 'Software\Microsoft\Windows\CurrentVersion\Run' -or
+                $name -cne $expectedName -or $command -cne $expectedCommand) {
+                throw "Unexpected MSI logon command for $id."
+            }
+        }
+        $sql = "SELECT Directory_, Name, Target, Arguments, WkDir FROM Shortcut WHERE Shortcut='CatjUpdateShortcut'"
+        $folder, $name, $target, $arguments, $workDir = Read-CatjMsiRow $db $sql 5
+        if ($folder -cne 'ProgramMenuFolder' -or ($name -split '\|')[-1] -cne 'CatJapaneseInput の更新' -or
+            $target -cne '[#catj_update.exe]' -or $arguments -or $workDir -cne 'MozcDir') {
+            throw 'Unexpected MSI CatjUpdateShortcut.'
         }
     } catch {
         throw "MSI verification failed for $($msi.FullName). $($_.Exception.Message)"

@@ -1,0 +1,266 @@
+diff --git a/src/win32/broker/prelauncher.cc b/src/win32/broker/prelauncher.cc
+index 34e9bcb..65936a6 100644
+--- a/src/win32/broker/prelauncher.cc
++++ b/src/win32/broker/prelauncher.cc
+@@ -59,7 +59,11 @@ int RunPrelaunchProcesses(int argc, char *argv[]) {
+     std::unique_ptr<client::ClientInterface> converter_client(
+         client::ClientFactory::NewClient());
+     converter_client->set_suppress_error_dialog(true);
+-    converter_client->EnsureConnection();
++    // An existing TIP can have relaunched the previous server during upgrade.
++    if (!converter_client->EnsureConnection() ||
++        !converter_client->CheckVersionOrRestartServer()) {
++      return kErrorLevelGeneralError;
++    }
+   }
+
+   {
+diff --git a/src/win32/custom_action/custom_action.cc b/src/win32/custom_action/custom_action.cc
+index 9d34721..a6a8427 100644
+--- a/src/win32/custom_action/custom_action.cc
++++ b/src/win32/custom_action/custom_action.cc
+@@ -86,9 +86,19 @@ using mozc::win32::OmahaUtil;
+
+ HMODULE g_module = nullptr;
+
++// The DLLs stay mapped in existing applications. New activations must load
++// this package's DLLs while those processes can still use their old mappings.
++std::wstring InstalledName(absl::string_view filename) {
++  if (filename == mozc::kMozcTIP32 || filename == mozc::kMozcTIP64) {
++    return mozc::Version::GetMozcVersionW() + L"-" +
++           mozc::win32::Utf8ToWide(filename);
++  }
++  return mozc::win32::Utf8ToWide(filename);
++}
++
+ std::wstring GetMozcComponentPath(const absl::string_view filename) {
+-  return mozc::win32::Utf8ToWide(
+-      absl::StrCat(mozc::SystemUtil::GetServerDirectory(), "\\", filename));
++  return mozc::win32::Utf8ToWide(mozc::SystemUtil::GetServerDirectory()) +
++         L"\\" + InstalledName(filename);
+ }
+
+ // Retrieves the value for an installer property.
+@@ -262,6 +272,34 @@ UINT __stdcall ShutdownServer(MSIHANDLE msi_handle) {
+   return ERROR_SUCCESS;
+ }
+
++UINT __stdcall CheckUpgradeFiles(MSIHANDLE msi_handle) {
++  // Windows Installer may have deferred a replacement. Don't start an old
++  // server or suppress the system's reboot prompt in that case.
++  const std::wstring dir = GetProperty(msi_handle, L"MozcDir");
++  const std::wstring expected = mozc::Version::GetMozcVersionW();
++  const auto installed = [&](const std::wstring& name) {
++    wchar_t version[64] = {};
++    DWORD size = std::size(version);
++    return !dir.empty() &&
++           ::MsiGetFileVersionW((dir + name).c_str(), version,
++                                &size, nullptr, nullptr) == ERROR_SUCCESS &&
++           expected == version;
++  };
++  const bool server_ready = installed(InstalledName(mozc::kMozcServerName)) &&
++                            installed(InstalledName(mozc::kMozcBroker)) &&
++                            installed(InstalledName(mozc::kMozcRenderer));
++  const bool ready = server_ready && installed(InstalledName(mozc::kMozcTIP32)) &&
++                     installed(InstalledName(mozc::kMozcTIP64)) &&
++                     installed(InstalledName(mozc::kMozcCacheServiceExeName)) &&
++                     installed(InstalledName(mozc::kMozcTool)) &&
++                     installed(expected + L"-catj_update.exe");
++  if (!SetProperty(msi_handle, L"CatjServerReady", server_ready ? L"1" : L"") ||
++      !SetProperty(msi_handle, L"CatjUpgradeReady", ready ? L"1" : L"")) {
++    return ERROR_INSTALL_FAILURE;
++  }
++  return ERROR_SUCCESS;
++}
++
+ // [Return='ignore']
+ UINT __stdcall RestoreUserIMEEnvironment(MSIHANDLE msi_handle) {
+   DEBUG_BREAK_FOR_DEBUGGER();
+diff --git a/src/win32/custom_action/custom_action.def b/src/win32/custom_action/custom_action.def
+index 7261f39..df441db 100644
+--- a/src/win32/custom_action/custom_action.def
++++ b/src/win32/custom_action/custom_action.def
+@@ -6,6 +6,7 @@ EXPORTS
+     UnregisterTIPRollback
+     OpenUninstallSurveyPage
+     ShutdownServer
++    CheckUpgradeFiles
+     RestoreUserIMEEnvironment
+     HideCancelButton
+     SaveCustomActionData
+diff --git a/src/win32/custom_action/custom_action.h b/src/win32/custom_action/custom_action.h
+index 486c375..603e5bb 100644
+--- a/src/win32/custom_action/custom_action.h
++++ b/src/win32/custom_action/custom_action.h
+@@ -59,6 +59,9 @@ UINT __stdcall OpenUninstallSurveyPage(MSIHANDLE msi_handle);
+ // Shuts down mozc_server.exe and mozc_renderer.exe to remove their files.
+ UINT __stdcall ShutdownServer(MSIHANDLE msi_handle);
+
++// Checks the files on disk after InstallExecute, before removing the old MSI.
++UINT __stdcall CheckUpgradeFiles(MSIHANDLE msi_handle);
++
+ // Restores the IME environment for the current user.  See the comment in
+ // uninstall_helper.h for details.
+ UINT __stdcall RestoreUserIMEEnvironment(MSIHANDLE msi_handle);
+diff --git a/src/win32/installer/BUILD.bazel b/src/win32/installer/BUILD.bazel
+index c258208..1c12401 100644
+--- a/src/win32/installer/BUILD.bazel
++++ b/src/win32/installer/BUILD.bazel
+@@ -89,6 +89,8 @@ genrule(
+         "//win32/tip:mozc_tip32",
+         "//win32/tip:mozc_tip64",
+         "//win32/custom_action",
++        "//catj:update/Updater.cs",
++        "//catj:update/public-key.xml",
+         _WXS_FILE,
+         "//base:mozc_version_txt",
+         "//data/images/win:product_icon.ico",
+@@ -115,6 +117,8 @@ genrule(
+         "--mozc_tip32=$(location //win32/tip:mozc_tip32)",
+         "--mozc_tip64=$(location //win32/tip:mozc_tip64)",
+         "--custom_action=$(location //win32/custom_action)",
++        "--updater=$(location //catj:update/Updater.cs)",
++        "--update_key=$(location //catj:update/public-key.xml)",
+         "--icon_path=$(location //data/images/win:product_icon.ico)",
+         "--credit_file=$(location //data/installer:credits_en.html)",
+         "--qt_core_dll=$(location @qt_win//:bin/Qt6Core.dll)",
+diff --git a/src/win32/installer/build_installer.py b/src/win32/installer/build_installer.py
+index c0359c9..cb7ea3d 100644
+--- a/src/win32/installer/build_installer.py
++++ b/src/win32/installer/build_installer.py
+@@ -34,6 +34,7 @@ import argparse
+ import os
+ import pathlib
+ import subprocess
++import tempfile
+
+ from build_tools import mozc_version
+ from build_tools import vs_util
+@@ -173,7 +174,27 @@ def run_wix4(args) -> None:
+     ]
+     if args.enable_win_universal_installer:
+       commands += ['-define', 'MozcUniversalInstaller=Yes']
+-  exec_command(commands, cwd=os.getcwd())
++  with tempfile.TemporaryDirectory() as tmp:
++    if branding == 'Mozc':
++      # Use the .NET Framework compiler included in Windows 11.
++      csc = pathlib.Path(os.environ['SystemRoot']).joinpath(
++          'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'
++      )
++      info = pathlib.Path(tmp, 'Version.cs')
++      info.write_text(
++          f'[assembly: System.Reflection.AssemblyVersion("{version.GetVersionString()}")]',
++          encoding='utf-8',
++      )
++      updater = pathlib.Path(tmp, 'catj_update.exe')
++      exec_command([
++          str(csc), '/nologo', '/utf8output', '/codepage:65001', '/optimize+',
++          '/target:winexe', '/platform:x64', f'/out:{updater}',
++          f'/resource:{pathlib.Path(args.update_key).resolve()},public-key.xml',
++          f'/win32icon:{icon_path}', str(pathlib.Path(args.updater).resolve()),
++          str(info),
++      ], cwd=os.getcwd())
++      commands += ['-define', f'CatjUpdaterPath={updater}']
++    exec_command(commands, cwd=os.getcwd())
+
+
+ def main():
+@@ -190,6 +211,8 @@ def main():
+   parser.add_argument('--mozc_tip64arm', type=str)
+   parser.add_argument('--mozc_tip64x', type=str)
+   parser.add_argument('--custom_action', type=str)
++  parser.add_argument('--updater', type=str)
++  parser.add_argument('--update_key', type=str)
+   parser.add_argument('--icon_path', type=str)
+   parser.add_argument('--credit_file', type=str)
+   parser.add_argument('--qt_core_dll', type=str)
+diff --git a/src/win32/installer/installer_oss_64bit.wxs b/src/win32/installer/installer_oss_64bit.wxs
+index 050b6ad..d45466d 100644
+--- a/src/win32/installer/installer_oss_64bit.wxs
++++ b/src/win32/installer/installer_oss_64bit.wxs
+@@ -152,6 +152,8 @@
+       <ComponentRef Id="MozcRenderer" />
+       <ComponentRef Id="MozcTool" />
+       <ComponentRef Id="CatjSettingsMenu" />
++      <ComponentRef Id="CatjUpdater" />
++      <ComponentRef Id="CatjUpdateAtLogon" />
+       <?if $(var.VSConfigurationName) = "Release" ?>
+         <ComponentRef Id="msvcp140" />
+         <ComponentRef Id="msvcp140_1" />
+@@ -176,6 +178,7 @@
+     <StandardDirectory Id="ProgramMenuFolder">
+       <Component Id="CatjSettingsMenu">
+         <Shortcut Id="CatjSettingsShortcut" Name="CatJapaneseInput の設定" Target="[#catj_tool.exe]" Arguments="--mode=config_dialog" WorkingDirectory="MozcDir" />
++        <Shortcut Id="CatjUpdateShortcut" Name="CatJapaneseInput の更新" Target="[#catj_update.exe]" WorkingDirectory="MozcDir" />
+         <RegistryValue Root="HKMU" Key="Software\CatJapaneseInput\Installer" Name="SettingsShortcut" Type="integer" Value="1" KeyPath="yes" />
+       </Component>
+     </StandardDirectory>
+@@ -188,6 +191,9 @@
+     <CustomAction Id="UnregisterTIPRollback64" DllEntry="UnregisterTIPRollback" Execute="rollback" Impersonate="no" Return="ignore" BinaryRef="mozc_installer_helper.dll" />
+     <CustomAction Id="EnsureAllApplicationPackagesPermisssions" DllEntry="EnsureAllApplicationPackagesPermisssions" Execute="deferred" Impersonate="no" Return="ignore" BinaryRef="mozc_installer_helper.dll" />
+     <CustomAction Id="ShutdownServer" DllEntry="ShutdownServer" Impersonate="yes" Return="ignore" BinaryRef="mozc_installer_helper.dll" />
++    <CustomAction Id="CheckUpgradeFiles" DllEntry="CheckUpgradeFiles" BinaryRef="mozc_installer_helper.dll" />
++    <CustomAction Id="SuppressUpgradeReboot" Property="REBOOT" Value="ReallySuppress" />
++    <CustomAction Id="RestartCatjServer" FileRef="catj_broker.exe" ExeCommand="--mode=prelaunch_processes" Impersonate="yes" Return="ignore" />
+     <CustomAction Id="RestoreUserIMEEnvironment" DllEntry="RestoreUserIMEEnvironment" Impersonate="yes" Return="ignore" BinaryRef="mozc_installer_helper.dll" />
+     <CustomAction Id="InitialInstallation" DllEntry="InitialInstallation" Execute="deferred" Impersonate="no" BinaryRef="mozc_installer_helper.dll" />
+     <CustomAction Id="InitialInstallationCommit" DllEntry="InitialInstallationCommit" Execute="commit" Impersonate="no" BinaryRef="mozc_installer_helper.dll" />
+@@ -223,7 +229,11 @@
+         product is removed on upgrade.
+         http://msdn.microsoft.com/en-us/library/aa371197(VS.85).aspx
+       -->
+-      <InstallExecute Before="RemoveExistingProducts" />
++      <!-- Older packages unconditionally schedule a reboot on removal.
++           Leave explicit administrator policies and pending replacements alone. -->
++      <InstallExecute Before="CheckUpgradeFiles" />
++      <Custom Action="CheckUpgradeFiles" Before="SuppressUpgradeReboot" Condition="UPGRADING AND NOT Installed AND NOT REMOVE AND NOT UPGRADINGPRODUCTCODE" />
++      <Custom Action="SuppressUpgradeReboot" Before="RemoveExistingProducts" Condition="UPGRADING AND CatjUpgradeReady AND NOT REBOOT" />
+       <RemoveExistingProducts Before="StopCacheServiceForRollback" />
+       <!--
+         When the installer enters rollback mode, the cache service should be
+@@ -242,9 +252,11 @@
+       <Custom Action="InitialInstallationCommit" Before="FixupConfigFilePermission" Condition="(NOT (REMOVE=&quot;ALL&quot;)) AND (NOT UPGRADING)" />
+       <Custom Action="FixupConfigFilePermission" Before="EnableTipProfile" Condition="NOT (REMOVE=&quot;ALL&quot;)" />
+       <Custom Action="EnableTipProfile" Before="InstallFinalize" Condition="(NOT (REMOVE=&quot;ALL&quot;)) AND (NOT UPGRADING)" />
+-      <!-- show reboot dialog to execute pending file opartions -->
++      <!-- The old product also shuts down the server. Start the new broker
++           in the installing user's session only after a successful commit. -->
++      <Custom Action="RestartCatjServer" After="InstallFinalize" Condition="UPGRADING AND CatjServerReady AND NOT REMOVE AND NOT UPGRADINGPRODUCTCODE" />
+       <?if ($(var.VSConfigurationName) = "Release") ?>
+-        <ScheduleReboot After="InstallFinalize" Condition="(REMOVE=&quot;ALL&quot;)" />
++        <ScheduleReboot After="RestartCatjServer" Condition="(REMOVE=&quot;ALL&quot;) AND (NOT UPGRADINGPRODUCTCODE)" />
+       <?endif?>
+     </InstallExecuteSequence>
+
+@@ -279,10 +291,10 @@
+           <ServiceControl Id="StopMozcCacheService" Name="CatJapaneseInputCacheService" Stop="both" Remove="uninstall" Wait="yes" />
+         </Component>
+         <Component Id="MozcTIP32" Permanent="no" Bitness="always32">
+-          <File Id="mozc_tip32.dll" Name="mozc_tip32.dll" DiskId="1" Checksum="yes" Source="$(var.MozcTIP32Path)" Vital="yes" />
++          <File Id="mozc_tip32.dll" Name="$(var.MozcVersion)-mozc_tip32.dll" DiskId="1" Checksum="yes" Source="$(var.MozcTIP32Path)" Vital="yes" />
+         </Component>
+         <Component Id="MozcTIP64" Permanent="no" Bitness="always64">
+-          <File Id="mozc_tip64.dll" Name="mozc_tip64.dll" DiskId="1" Checksum="yes" Source="$(var.MozcTIP64Path)" Vital="yes" />
++          <File Id="mozc_tip64.dll" Name="$(var.MozcVersion)-mozc_tip64.dll" DiskId="1" Checksum="yes" Source="$(var.MozcTIP64Path)" Vital="yes" />
+         </Component>
+         <?if $(var.MozcTIP64ArmPath) != "" and $(var.MozcTIP64XPath) != "" ?>
+           <Component Id="MozcTIP64Arm" Permanent="no" Bitness="always64">
+@@ -295,6 +307,9 @@
+         <Component Id="MozcBroker" Permanent="no">
+           <File Id="catj_broker.exe" Name="catj_broker.exe" DiskId="1" Checksum="yes" Source="$(var.MozcBroker64Path)" Vital="yes" />
+         </Component>
++        <Component Id="CatjUpdater" Bitness="always64">
++          <File Id="catj_update.exe" Name="$(var.MozcVersion)-catj_update.exe" DiskId="1" Checksum="yes" Source="$(var.CatjUpdaterPath)" Vital="yes" />
++        </Component>
+         <Component Id="MozcRenderer">
+           <File Id="catj_renderer.exe" Name="catj_renderer.exe" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.MozcRenderer64Path)" />
+         </Component>
+@@ -389,5 +404,8 @@
+     <Component Id="PrelaunchProcesses" Directory="TARGETDIR">
+       <RegistryValue Id="RunBroker" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="CatJapaneseInput Prelauncher" Action="write" Type="string" Value="&quot;[MozcDir]catj_broker.exe&quot; --mode=prelaunch_processes" />
+     </Component>
++    <Component Id="CatjUpdateAtLogon" Directory="TARGETDIR" Bitness="always64">
++      <RegistryValue Id="RunCatjUpdate" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="CatJapaneseInput Update" Type="string" Value="&quot;[#catj_update.exe]&quot; --auto" KeyPath="yes" />
++    </Component>
+   </Package>
+ </Wix>

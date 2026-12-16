@@ -6,6 +6,9 @@ CatjHistoryBench-*.exe
 /native/mozc/rust/target/
 /native/mozc/rust/tip/target/
 
+# 自動更新用の秘密鍵（通常はリポジトリの外に保存）
+*.dpapi
+
 # 取り込み済みの評価ツールの元アーカイブ
 /CatJapaneseInput-6382-eval.zip
 /CatjHistoryBench.zip

@@ -60,7 +60,9 @@ function Initialize-CatjPatchTree {
         # Upgrades depend on earlier steps within the same build number.
         $updates = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'catj-upgrades.txt')
     }
-    [string[]] $patches = foreach ($name in $components + $updates) {
+    $names = $components + $updates
+    if ($null -ne $model) { $names += 'installer' }
+    [string[]] $patches = foreach ($name in $names) {
         $patch = Join-Path $PSScriptRoot "catj-$name.patch"
         if (!(Test-Path -LiteralPath $patch -PathType Leaf)) { throw "Missing required Mozc patch: $patch" }
         $patch
@@ -80,6 +82,16 @@ function Initialize-CatjPatchTree {
         [void] [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($copy))
         Copy-Item -LiteralPath (Join-Path $checkout $path) -Destination $copy
         $original[$path] = (Get-FileHash -LiteralPath $copy).Hash
+    }
+    # Installer changes overlap the brand and settings WiX hunks. Peel them
+    # off in the scratch copy only, then reapply after checking those patches.
+    if ($null -ne $model) {
+        $overlay = Join-Path $PSScriptRoot 'catj-installer.patch'
+        git -C $scratch apply --check --reverse $overlay 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            git -C $scratch apply --reverse $overlay
+            if ($LASTEXITCODE) { throw 'Cannot prepare the existing installer patch.' }
+        }
     }
     # Check all current components together on repeat runs. Older or partial
     # stages still need the ordered upgrades and individual patch diagnostics.
@@ -141,6 +153,10 @@ function Copy-CatjSources {
             Copy-Item -Destination $destination
     }
     $target = Join-Path $scratch 'src/catj'
+    $update = [IO.Directory]::CreateDirectory((Join-Path $target 'update'))
+    foreach ($name in 'Updater.cs', 'public-key.xml') {
+        Copy-Item -LiteralPath (Join-Path $source "update/$name") -Destination $update.FullName
+    }
     # Build the server and both TSF architectures only for a full stage, never for
     # the dictionary-only checkout used by the training pipeline.
     $crate = Join-Path $source 'rust'
@@ -212,6 +228,7 @@ $scratch = $work.FullName
 $original = @{}
 try {
     Initialize-CatjPatchTree
+    if ($null -ne $model) { Apply-CatjPatch 'catj-installer.patch' }
     Write-CatjDictionary
     if ($null -ne $model) { Copy-CatjSources }
     Publish-CatjStage

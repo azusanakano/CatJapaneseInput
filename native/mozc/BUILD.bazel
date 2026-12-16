@@ -4,6 +4,11 @@ load("@rules_cc//cc:cc_import.bzl", "cc_import")
 
 package(default_visibility = ["//visibility:private"])
 
+exports_files(
+    ["update/Updater.cs", "update/public-key.xml"],
+    visibility = ["//win32/installer:__pkg__"],
+)
+
 # Built from the locked Rust crate by stage-context-ime.ps1 for the x64
 # server. Neither architecture of the in-process TSF DLL needs this library.
 cc_import(

@@ -4,21 +4,31 @@ CatJapaneseInput は、Windows 11 向けの日本語入力ソフトです。前�
 
 ## ダウンロード
 
-> 3.35.6383.100 では、入力欄がプライベートに切り替わった直後に、以前の通常欄の判定で入力履歴を参照する可能性があります。3.35.6385.100 には [6384 の修正](reviews/response-2026-12-16.md)と[候補採点の最適化](reviews/2026-12-17/performance.md)が含まれます。
+> 3.35.6383.100 では、入力欄がプライベートに切り替わった直後に、以前の通常欄の判定で入力履歴を参照する可能性があります。3.35.6386.100 には [6384 の修正](reviews/response-2026-12-16.md)と[候補採点の最適化](reviews/2026-12-17/performance.md)が含まれます。
 
-**[Windows 11（x64）版 3.35.6385.100 の検証用 MSI](dist/CatJapaneseInput-3.35.6385.100/CatJapaneseInput-3.35.6385.100-Windows-x64-unsigned.msi)** ・ [SHA-256](dist/CatJapaneseInput-3.35.6385.100/CatJapaneseInput-3.35.6385.100-Windows-x64-unsigned.msi.sha256)
+**[Windows 11（x64）版 3.35.6386.100 の検証用 MSI](dist/CatJapaneseInput-3.35.6386.100/CatJapaneseInput-3.35.6386.100-Windows-x64-unsigned.msi)** ・ [SHA-256](dist/CatJapaneseInput-3.35.6386.100/CatJapaneseInput-3.35.6386.100-Windows-x64-unsigned.msi.sha256)
 
-GitHub のファイルページが開いた場合は、ダウンロードアイコンを押してください。3.35.6383.100 と 3.35.6384.100 が上書き更新の対象です。MSI の更新設定は確認済みです。実機での新規インストールと上書き更新の比較は未実施です。
+GitHub のファイルページが開いた場合は、ダウンロードアイコンを押してください。3.35.6383.100、3.35.6384.100、3.35.6385.100 からは、今回だけ手動で上書き更新してください。実機での新規インストールと上書き更新の比較は未実施です。
 
 お使いの PC が対象か確認するには、スタートメニューから［設定］→［システム］→［バージョン情報］を開きます。［Windows の仕様］に「Windows 11」、［システムの種類］に「x64 ベース プロセッサ」と表示されていれば対象です。 [Microsoft の確認手順](https://support.microsoft.com/ja-jp/windows/experience/find-information-about-your-windows-device)
 
 ## インストール・上書き更新する
 
-1. 作業中の文書を保存してアプリを閉じます。旧版を先にアンインストールする必要はありません。
-2. ダウンロードした `CatJapaneseInput-3.35.6385.100-Windows-x64-unsigned.msi` をダブルクリックします。
-3. インストーラーの案内に沿って進めます。再起動を求められた場合は Windows を再起動してください。
+1. 変換中の文字を確定し、作業中の文書を保存します。CatJapaneseInput の設定や辞書ツールを開いている場合は閉じます。旧版を先にアンインストールする必要はありません。
+2. ダウンロードした `CatJapaneseInput-3.35.6386.100-Windows-x64-unsigned.msi` をダブルクリックし、画面の案内に沿って進めます。
+3. 上書き更新が完了すると、変換サーバーと候補表示が自動で起動します。更新前から開いていたアプリには、開き直したときに新しい入力モジュールが反映されます。
 
 インストールには管理者権限が必要です。このファイルは未署名のため、Windows に「発行元を確認できません」などと表示される場合があります。
+
+通常の更新では Windows の再起動は不要です。使用中のファイルを置き換えられず、再起動が案内された場合は作業を保存してから Windows を再起動してください。
+
+## 自動更新
+
+3.35.6386.100 から、Windows へのサインイン時に自動更新します。初期設定はオンです。新しい版がある場合だけ MSI をダウンロードし、検証後にインストールを開始します。Windows が管理者の許可を求めた場合は、変換中の文字を確定してから許可してください。許可を取り消した場合やオフラインの場合は、次回のサインイン時に再確認します。
+
+スタートメニューの **［CatJapaneseInput の更新］** で、自動更新のオン・オフをユーザーごとに切り替えられます。［今すぐ更新を確認］は、自動更新をオフにしていても使えます。
+
+更新ツールは GitHub の `raw.githubusercontent.com` から[署名付き更新情報](dist/latest-x64.txt)と対象の MSI を取得します。通信時に IP アドレスなどが GitHub に伝わります。入力内容、辞書、学習履歴は送信しません。更新情報の署名と MSI の SHA-256 が一致しない場合はインストールを中止します。
 
 ## メモ帳で試す
 
@@ -179,17 +189,45 @@ node tools/mozc/export-model.mjs smoke-model.json catj-model.bin
 pwsh -NoProfile -File .\tools\mozc\verify-context-ime.ps1 -MozcCheckout $mozcCheckout -ModelPath .\catj-model.bin -BaselineCheckout $baselineCheckout -BuildMsi
 ```
 
-検証スクリプトは Rust の単体テストを行い、パッケージ用チェックアウトに変更を2回適用します。辞書とモデルの SHA-256 の対応、C++ と Rust の結合、Node.js のテスト、`test/fixtures/mozc-*.tsv` の変換結果を確認します。各 TSV には別々の一時プロファイルを使います。`-BaselineCheckout` は未改修の変換器を使う採取テスト用です。`-BuildMsi` を付けると最後に MSI を作成し、製品名、製品バージョン、x64 の指定、製品の7ファイルの名前とバージョン、旧版の検出範囲と削除の実行順序を確認して MSI の SHA-256 を表示します。インストールは行いません。
+検証スクリプトは Rust の単体テストを行い、パッケージ用チェックアウトに変更を2回適用します。辞書とモデルの SHA-256 の対応、C++ と Rust の結合、Node.js のテスト、`test/fixtures/mozc-*.tsv` の変換結果を確認します。各 TSV には別々の一時プロファイルを使います。`-BaselineCheckout` は未改修の変換器を使う採取テスト用です。`-BuildMsi` を付けると最後に MSI を作成し、製品名、製品バージョン、x64 の指定、製品の8ファイルの名前とバージョン、旧版の検出、サーバーの停止・起動、再起動の条件、自動更新の登録を確認して MSI の SHA-256 を表示します。インストールは行いません。
 
-配布前には、隔離した Windows 環境で、新規インストールと 3.35.6383.100、3.35.6384.100 からの上書き更新をそれぞれ試します。要求された再起動を済ませ、各環境に配置された `catj_server.exe`、`mozc_tip32.dll`、`mozc_tip64.dll` をそれぞれ別のフォルダーにコピーします。更新元の版ごとに次のコマンドで、3ファイルの版番号と新規・更新後の SHA-256 の一致を確認します。
+配布前には、隔離した Windows 環境で、新規インストールと 3.35.6383.100、3.35.6384.100、3.35.6385.100 からの上書き更新をそれぞれ試します。再起動せずに、更新後の `catj_server.exe` のプロセス ID と版が変わったこと、新しく開いたメモ帳で変換できることを確認します。各環境の `catj_server.exe` と、版番号が先頭に付いた `mozc_tip32.dll`、`mozc_tip64.dll`、`catj_update.exe` を別々のフォルダーにコピーし、4ファイルの版番号と SHA-256 を照合します。
 
 ```powershell
-pwsh -NoProfile -File .\test\compare-installed-ime.ps1 -FreshDirectory .\fresh -UpgradedDirectory .\upgraded -ExpectedVersion 3.35.6385.100
+pwsh -NoProfile -File .\test\compare-installed-ime.ps1 -FreshDirectory .\fresh -UpgradedDirectory .\upgraded -ExpectedVersion 3.35.6386.100
 ```
 
 Windows の `session_handler_main --test` では、ビルド中の CPU 負荷に左右されず候補順位を検証できるよう、文脈・入力履歴・訂正履歴による採点の時間制限を外します。期限切れ時に元の候補順を保つ動作は C++ のテストで検証します。通常の実行と製品版では従来の時間制限が有効です。
 
-Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381・6382・6383・6384 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、旧版からの更新を試します。
+Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381・6382・6383・6384・6385 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、旧版からの更新を試します。
+
+### 自動更新の配布手順
+
+モデル入りの Windows x64 パッケージで利用できます。更新ツールは Windows 11 付属の .NET Framework コンパイラーでビルドされます。配布時には [Windows Installer が比較する先頭3項目](https://learn.microsoft.com/ja-jp/windows/win32/msi/productversion)のいずれかを増やしてください。4項目目だけの変更は自動更新の対象外です。
+
+MSI を下記の命名規則で配置し、署名用の Windows アカウントで実行します。公開する前に MSI と更新情報を一緒に検証します。
+
+```powershell
+$version = '3.35.6386.100'
+$msi = ".\dist\CatJapaneseInput-$version\CatJapaneseInput-$version-Windows-x64-unsigned.msi"
+$key = "$env:LOCALAPPDATA\CatJapaneseInput\ReleaseSigning\update-key.dpapi"
+pwsh -NoProfile -File .\tools\mozc\sign-update.ps1 -MsiPath $msi -KeyPath $key
+pwsh -NoProfile -File .\test\updater.test.ps1 -ManifestPath .\dist\latest-x64.txt
+pwsh -NoProfile -File .\test\sign-update.test.ps1 -MsiPath $msi
+pwsh -NoProfile -File .\test\verify-context-ime.test.ps1
+```
+
+自分でビルドした MSI は、WiX 5 で展開して、実際のファイルが欠けている場合や旧版が残っている場合の判定もテストできます。テストは展開したインストーラー用 DLL を読み込みます。信頼できるビルドだけに使用してください。インストールやサーバーの停止・起動は行いません。
+
+```powershell
+$work = Join-Path $env:TEMP ("catj-msi-" + [guid]::NewGuid())
+wix msi decompile -x $work -o "$work.wxs" $msi
+pwsh -NoProfile -File .\test\upgrade-files.test.ps1 -MsiPath $msi -HelperPath "$work\Binary\mozc_installer_helper.dll" -PayloadDirectory "$work\File"
+```
+
+`main` の `dist` に MSI と SHA-256、署名付きの `latest-x64.txt` を一緒に公開します。更新情報は ASCII・LF で、配布先の識別子、バージョン、SHA-256 の3行を末尾の改行まで含めて RSA-3072／SHA-256 で署名します。更新ツールは[同梱の公開鍵](native/mozc/update/public-key.xml)で署名を確認し、固定の配布先から取得した MSI のハッシュを照合します。
+
+秘密鍵は Windows の DPAPI で署名ユーザーに紐付けて保護し、リポジトリには含めません。署名環境と鍵を保全してください。別の鍵に切り替えると、既存の更新ツールは新しい署名を検証できません。独自配布では配布先 URL を変更し、`sign-update.ps1 -Initialize -KeyPath <秘密鍵の保存先> -PublicKeyPath <未使用の公開鍵の保存先>` で生成した公開鍵を組み込んでから初回の MSI を作成します。
 
 ### 変換サーバーと入力モジュールの Rust コード
 

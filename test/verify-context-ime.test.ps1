@@ -18,19 +18,18 @@ function Assert-VerificationFailure([string] $pattern) {
     throw "Expected verification failure matching $pattern"
 }
 
-function Test-InstalledComparison([string] $Tool, [string] $Root) {
+function Test-InstalledComparison([string] $Tool, [string] $Root, [string] $Version, [string[]] $Names) {
     $compare = Join-Path $PSScriptRoot 'compare-installed-ime.ps1'
     $fresh = Join-Path $Root 'fresh'
     $upgraded = Join-Path $Root 'upgraded'
     foreach ($folder in $fresh, $upgraded) {
         [void] [IO.Directory]::CreateDirectory($folder)
-        foreach ($name in 'catj_server.exe', 'mozc_tip32.dll', 'mozc_tip64.dll') {
+        foreach ($name in $Names) {
             Copy-Item -LiteralPath $Tool -Destination (Join-Path $folder $name)
         }
     }
-    $version = '3.35.6385.100'
     $results = @(& $compare -FreshDirectory $fresh -UpgradedDirectory $upgraded -ExpectedVersion $version)
-    if ($results.Count -ne 3) { throw 'Expected three matching installed files.' }
+    if (($results.File -join ',') -cne ($Names -join ',')) { throw "Unexpected installed files for $Version." }
 
     function Assert-ComparisonFailure([string] $Path, [string] $Expected, [string] $Pattern) {
         try { & $compare -FreshDirectory $fresh -UpgradedDirectory $Path -ExpectedVersion $Expected | Out-Null }
@@ -42,11 +41,12 @@ function Test-InstalledComparison([string] $Tool, [string] $Root) {
     }
     Assert-ComparisonFailure $fresh $version 'distinct'
     Assert-ComparisonFailure $upgraded '3.35.6384.100' 'version'
-    $dll = Join-Path $upgraded 'mozc_tip32.dll'
-    [IO.File]::AppendAllText($dll, 'different bytes, same version')
-    Assert-ComparisonFailure $upgraded $version 'SHA-256.*mozc_tip32\.dll'
-    Remove-Item -LiteralPath $dll
-    Assert-ComparisonFailure $upgraded $version 'mozc_tip32\.dll'
+    $file = Join-Path $upgraded $Names[-1]
+    $pattern = [regex]::Escape($Names[-1])
+    [IO.File]::AppendAllText($file, 'different bytes, same version')
+    Assert-ComparisonFailure $upgraded $version "SHA-256.*$pattern"
+    Remove-Item -LiteralPath $file
+    Assert-ComparisonFailure $upgraded $version $pattern
 }
 
 try {
@@ -118,7 +118,15 @@ class Tool {
     $tool = Join-Path $root 'bazelisk.exe'
     & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe "/out:$tool" $source
     if ($LASTEXITCODE -ne 0) { throw 'Fixture tool compilation failed.' }
-    Test-InstalledComparison $tool $root
+    Test-InstalledComparison $tool $root '3.35.6385.100' @('catj_server.exe', 'mozc_tip32.dll', 'mozc_tip64.dll')
+    # Keep the legacy filenames beside the new ones to catch accidental fallback.
+    $newTool = Join-Path $root 'new-tool.exe'
+    [IO.File]::WriteAllText($source, [IO.File]::ReadAllText($source).Replace('3.35.6385.100', '3.35.6386.100'))
+    & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe "/out:$newTool" $source
+    if ($LASTEXITCODE -ne 0) { throw 'Versioned fixture tool compilation failed.' }
+    Test-InstalledComparison $newTool $root '3.35.6386.100' @(
+        'catj_server.exe', '3.35.6386.100-mozc_tip32.dll', '3.35.6386.100-mozc_tip64.dll', '3.35.6386.100-catj_update.exe'
+    )
     foreach ($name in 'cargo.exe', 'node.exe', 'out/session/session_handler_main.exe', 'out/catj/context_model_probe.exe') {
         Copy-Item -LiteralPath $tool -Destination (Join-Path $root $name)
     }
@@ -156,7 +164,7 @@ class Tool {
     Remove-Item -LiteralPath $unread.FullName
     $msi = Join-Path $root 'out/win32/installer/CatJapaneseInput64.msi'
     $sample = Get-ChildItem -LiteralPath (Join-Path $repository 'dist') -Recurse -Filter '*-Windows-x64-unsigned.msi' |
-        Sort-Object FullName | Select-Object -Last 1
+        Sort-Object { [version] $_.BaseName.Split('-')[1] } | Select-Object -Last 1
     $version = [version] $sample.BaseName.Split('-')[1]
     $versionFile = Join-Path $checkout 'src/version.bzl'
     [IO.File]::WriteAllLines($versionFile, @(
@@ -190,8 +198,21 @@ class Tool {
         Assert-VerificationFailure $Pattern
         Copy-Item -LiteralPath $sample.FullName -Destination $msi -Force
     }
+    foreach ($id in 'mozc_tip32.dll', 'mozc_tip64.dll', 'catj_update.exe') {
+        Assert-MsiMutationFails "UPDATE File SET FileName='$id' WHERE File='$id'" ([regex]::Escape($id))
+    }
     Assert-MsiMutationFails "UPDATE File SET Version='0.0.0.0' WHERE File='mozc_tip32.dll'" 'mozc_tip32\.dll'
+    Assert-MsiMutationFails "UPDATE File SET Version='0.0.0.0' WHERE File='catj_update.exe'" 'catj_update\.exe'
     Assert-MsiMutationFails "DELETE FROM Upgrade WHERE ActionProperty='UPGRADING'" 'UPGRADING'
+    foreach ($action in 'CheckUpgradeFiles', 'SuppressUpgradeReboot', 'RestartCatjServer', 'ScheduleReboot') {
+        Assert-MsiMutationFails "UPDATE InstallExecuteSequence SET Condition='1' WHERE Action='$action'" "condition for $action"
+    }
+    Assert-MsiMutationFails "UPDATE InstallExecuteSequence SET Sequence=6500 WHERE Action='RestartCatjServer'" 'order at RestartCatjServer'
+    Assert-MsiMutationFails "UPDATE CustomAction SET Target='Force' WHERE Action='SuppressUpgradeReboot'" 'custom action SuppressUpgradeReboot'
+    Assert-MsiMutationFails "UPDATE CustomAction SET Target='--auto' WHERE Action='RestartCatjServer'" 'custom action RestartCatjServer'
+    Assert-MsiMutationFails "UPDATE CustomAction SET Type=3154 WHERE Action='RestartCatjServer'" 'custom action RestartCatjServer'
+    Assert-MsiMutationFails "UPDATE Registry SET Value='wrong' WHERE Registry='RunCatjUpdate'" 'RunCatjUpdate'
+    Assert-MsiMutationFails "UPDATE Shortcut SET Arguments='--auto' WHERE Shortcut='CatjUpdateShortcut'" 'CatjUpdateShortcut'
     (Get-Content -LiteralPath $versionFile) -replace '^BUILD_OSS = .*', 'BUILD_OSS = 0' | Set-Content -LiteralPath $versionFile
     Assert-VerificationFailure 'MSI'
     [IO.File]::WriteAllText($dictionary, 'different dictionary')
