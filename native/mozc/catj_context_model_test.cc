@@ -23,6 +23,7 @@ using mozc::catj::ExtractCaretContext;
 using mozc::catj::Mode;
 using mozc::catj::NormalizeNfc;
 using mozc::catj::NormalizeReading;
+using mozc::catj::ScoreHistoryCandidate;
 
 void Check(bool condition, std::string_view description) {
   if (condition) return;
@@ -154,8 +155,25 @@ int Run(const std::filesystem::path& path) {
   const CandidateFeatures kana = {
       .segment_reading = "が", .candidate_reading = "が",
       .candidate_value = "か\u3099"};
+  const InputHistorySnapshot embedded(std::string_view("紙\0が", 7));
+  auto term = kana;
+  std::string match;
+  term.candidate_value = std::string_view("紙\0か\u3099", 10);
+  Check(ScoreHistoryCandidate(embedded, nullptr, nullptr, Mode::kPrediction, term, &match) == 1.0 &&
+            match == embedded.normalized(), "NFC match across embedded NUL");
+  term.candidate_value = std::string_view("紙\0神", 7);
+  Check(ScoreHistoryCandidate(embedded, nullptr, nullptr, Mode::kPrediction, term, &match) == 0.0 &&
+            match.empty(), "NUL must not truncate the search");
+  term.candidate_value = "\x81";
+  Check(std::isnan(ScoreHistoryCandidate(snapshot, nullptr, nullptr, Mode::kPrediction, term)),
+        "malformed surface matched part of a UTF-8 scalar");
+  Check(std::isnan(ScoreHistoryCandidate(InputHistorySnapshot("\xff"), nullptr, nullptr,
+                                         Mode::kPrediction, kana)),
+        "invalid history reached recurrence scoring");
   for (const auto mode : {Mode::kConversion, Mode::kPrediction}) {
     const auto expected = model->ScoreInputHistory(mode, kana, *first);
+    Check(ScoreHistoryCandidate(snapshot, model.get(), first.get(), mode, kana) ==
+              expected + 0.25, "decomposed candidate did not match normalized history");
     Check(std::isfinite(expected) &&
               other->ScoreInputHistory(mode, kana, *reloaded, "が") == expected,
           "reusing a normalized surface changed the score");
@@ -208,13 +226,18 @@ int Run(const std::filesystem::path& path) {
       // including a matching surface outside the three most recent lines.
       const std::string history = std::string(live.caret_lines()[0].text) +
                                   "\r\n先週\u2028今日\n作業は明日進めます。\n";
-      const auto prepared = model->PrepareInputHistory(history);
-      Check(prepared.has_value(), "valid product history was discarded");
+      const InputHistorySnapshot retained(history);
+      const auto prepared = retained.Prepare(model);
+      Check(prepared != nullptr, "valid product history was discarded");
       const auto history_score = [&]() {
         const double bonus = history.find(features.candidate_value) !=
                                      std::string::npos
                                  ? 0.25 : 0.0;
-        return model->ScoreInputHistory(mode, features, *prepared) + bonus;
+        const auto actual = ScoreHistoryCandidate(
+            retained, model.get(), prepared.get(), mode, features);
+        Check(actual == model->ScoreInputHistory(mode, features, *prepared) + bonus,
+              "product recurrence differs from independent bonus");
+        return actual;
       };
       const double history_baseline = history_score();
       Check(baseline == model->Score(mode, features, live.caret_lines()),

@@ -175,7 +175,8 @@ fn following(bytes: &[u8], clipped: bool, slots: &mut [Line]) {
     let clipped = clipped || bytes.len() > LIMIT;
     let acquired = units(&bytes[..bytes.len().min(LIMIT)]);
     let mut remaining = acquired.as_slice();
-    if clipped && remaining.last().is_some_and(|&c| high(c) || c == 0xd) {
+    // Even a split CRLF confirms the end of the previous line.
+    if clipped && remaining.last().is_some_and(|&c| high(c)) {
         remaining = &remaining[..remaining.len() - 1];
     }
     for slot in slots {
@@ -520,6 +521,28 @@ mod tests {
         let items = ["", "A", "A", "B", "C", "D", "E", "F", "G", "H", "H", "I"];
         let out = history_preview(&[], items.iter().map(|s| s.as_bytes()), true);
         assert!(out.ends_with("候補　A、B、C、D、E、F、G、H、…"));
+    }
+
+    #[test]
+    fn clipped_right_line_break_still_confirms_the_last_grapheme() {
+        for end in ["\r", "\n", "\r\n"] {
+            let prefix = format!("{}\n紙{end}", "X".repeat(510 - end.len()));
+            for (text, clipped) in [(prefix.clone(), true), (prefix + "\n続き", false)] {
+                let bytes: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                let mut lines = [Line::default(), Line::default()];
+                following(&bytes, clipped, &mut lines);
+                assert_eq!(lines[1].text, "紙".as_bytes());
+                assert!(!lines[1].read_truncated);
+            }
+            let bytes: Vec<_> = format!("紙{end}")
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            let mut lines = [Line::default(), Line::default()];
+            following(&bytes, true, &mut lines);
+            assert_eq!(lines[0].text, "紙".as_bytes());
+            assert!(!lines[1].empty && lines[1].text.is_empty() && lines[1].read_truncated);
+        }
     }
 
     #[test]

@@ -23,7 +23,7 @@ index 4f77522..6cbaf54 100644
    bool inside = false;
    for (const auto& token : result.tokens()) {
      if (token.has_lid()) {
-@@ -192,15 +197,18 @@ std::vector<catj::CommittedSegment> CatjCommitSegments(
+@@ -192,14 +197,17 @@ std::vector<catj::CommittedSegment> CatjCommitSegments(
        return {};
      }
      if (token.has_rid()) {
@@ -45,4 +45,3 @@ index 4f77522..6cbaf54 100644
 +  if (inside || !reading.empty() || !text.empty()) return {};
    return segments;
  }
-

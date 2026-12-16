@@ -6,7 +6,6 @@
 
 #include <array>
 #include <cstddef>
-#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -27,7 +26,7 @@ constexpr int kMaxAncestors = 20;
 // for one call. The scan handle contains only geometry and range indices.
 static_assert(sizeof(wchar_t) == 2);
 extern "C" {
-bool catj_capture_current(uint64_t generation);
+bool catj_capture_current(uint64_t generation, uint64_t epoch);
 void catj_capture_invalidate();
 void catj_capture_caret(void* result, POINT caret);
 int catj_capture_limit(bool before);
@@ -44,6 +43,7 @@ void* catj_scan_begin(RECT area, RECT edit, POINT caret, UINT dpi);
 void catj_scan_end(void* handle);
 bool catj_scan_point(void* handle, POINT* point);
 bool catj_scan_add(void* handle, RECT bounds);
+bool catj_scan_active(const void* handle);
 int catj_scan_next(void* handle, const void* result, std::size_t* index);
 }
 
@@ -216,7 +216,7 @@ std::optional<POINT> GetCaret(const FocusedContent& content,
 }
 
 void ReadFieldSide(const Range& field, const Range& composition, bool before,
-                   const std::function<bool()>& current, void* result) {
+                   const CatjTextAccess& access, void* result) {
   const int limit = catj_capture_limit(before);
   const auto anchor = before ? kStart : kEnd;
   const auto outside = before ? kEnd : kStart;
@@ -241,11 +241,11 @@ void ReadFieldSide(const Range& field, const Range& composition, bool before,
     remaining = 0;
   }
   wil::unique_bstr string;
-  if (!current() || FAILED(side->GetText(limit + 1, &string))) return;
+  if (!access.Read(side.get(), limit + 1, &string)) return;
   catj_capture_side(result, before, string.get(), SysStringLen(string.get()), remaining != 0);
 }
 
-void ReadField(const FocusedContent& content, const std::function<bool()>& current,
+void ReadField(const FocusedContent& content, const CatjTextAccess& access,
                void* result) {
   wil::com_ptr_nothrow<IUIAutomationTextEditPattern> edit_pattern;
   Range composition, field;
@@ -256,8 +256,8 @@ void ReadField(const FocusedContent& content, const std::function<bool()>& curre
   int length = 0;
   if (FAILED(composition->CompareEndpoints(kStart, composition.get(), kEnd, &length)) ||
       length >= 0) return;
-  ReadFieldSide(field, composition, true, current, result);
-  ReadFieldSide(field, composition, false, current, result);
+  ReadFieldSide(field, composition, true, access, result);
+  if (access.current()) ReadFieldSide(field, composition, false, access, result);
 }
 
 bool IsBodyType(CONTROLTYPEID type) {
@@ -421,9 +421,7 @@ bool IsClearBodyLine(IUIAutomation* uia, IUIAutomationTreeWalker* walker,
 
 void ReadVisible(IUIAutomation* uia, IUIAutomationTreeWalker* walker, HWND root,
                  const FocusedContent& content, POINT caret,
-                 const std::function<bool()>& current,
-                 const std::function<bool()>& may_read,
-                 void* result) {
+                 const CatjTextAccess& access, void* result) {
   Text pattern;
   RECT document, client;
   if (!content.document ||
@@ -457,7 +455,7 @@ void ReadVisible(IUIAutomation* uia, IUIAutomationTreeWalker* walker, HWND root,
 
   std::vector<VisibleLine> lines;
   POINT point{};
-  while (catj_scan_point(scan.get(), &point) && current()) {
+  while (catj_scan_point(scan.get(), &point) && access.current()) {
     Range line;
     if (FAILED(pattern->RangeFromPoint(point, &line)) || !line ||
         FAILED(line->ExpandToEnclosingUnit(TextUnit_Line))) continue;
@@ -470,13 +468,16 @@ void ReadVisible(IUIAutomation* uia, IUIAutomationTreeWalker* walker, HWND root,
       }
     }
   }
+  const CatjTextAccess body{
+      [&] { return access.current() && catj_scan_active(scan.get()); },
+      access.focused};
   std::size_t index = 0;
   while (const int limit = catj_scan_next(scan.get(), result, &index)) {
-    if (!current() || index >= lines.size()) break;
+    if (!body.current() || index >= lines.size()) break;
     const auto& line = lines[index];
-    if (!IsClearBodyLine(uia, walker, root, content, pattern, line) || !may_read()) continue;
+    if (!IsClearBodyLine(uia, walker, root, content, pattern, line)) continue;
     wil::unique_bstr text;
-    if (FAILED(line.range->GetText(limit, &text)) || !text) continue;
+    if (!body.Read(line.range.get(), limit, &text) || !text) continue;
     catj_capture_line(result, text.get(), SysStringLen(text.get()),
                       line.left_clipped, line.right_clipped);
   }
@@ -508,9 +509,9 @@ void CatjVisibleText::Reset() {
 }
 
 bool CatjVisibleText::Capture(const CatjCaptureTarget& target, uint64_t generation,
-                              bool new_target, void* result) {
+                              uint64_t epoch, bool new_target, void* result) {
   const auto current = [&] {
-    return catj_capture_current(generation) && CatjHasLease(target);
+    return CatjHasLease(target) && catj_capture_current(generation, epoch);
   };
   if (new_target) Reset();
   if (!current()) return false;
@@ -549,25 +550,24 @@ bool CatjVisibleText::Capture(const CatjCaptureTarget& target, uint64_t generati
 
   const auto caret = GetCaret(*content, target);
   if (caret) catj_capture_caret(result, *caret);
-  const auto same_window = [&] {
-    return current() && CatjForegroundRoot(target) == root;
+  const CatjTextAccess access{
+      [&] { return CatjForegroundRoot(target) == root && current(); },
+      [&] {
+        Element focused;
+        return SUCCEEDED(automation_->GetFocusedElement(&focused)) &&
+               SameElement(automation_.get(), focused, edit_) &&
+               !IsPassword(focused.get());
+      }
   };
-  const auto still_focused = [&] {
-    Element focused;
-    return same_window() &&
-           SUCCEEDED(automation_->GetFocusedElement(&focused)) &&
-           SameElement(automation_.get(), focused, edit_) &&
-           !IsPassword(focused.get());
-  };
-  ReadField(*content, still_focused, result);
-  if (target.include_visible && caret) {
-    ReadVisible(automation_.get(), walker.get(), root, *content, *caret,
-                same_window, still_focused, result);
+  ReadField(*content, access, result);
+  if (target.include_visible && caret && access.current()) {
+    ReadVisible(automation_.get(), walker.get(), root, *content, *caret, access, result);
   }
+  if (!access.current()) return false;
   const auto verified = FindFocusedContent(automation_.get(), walker.get(), root, target.process);
   if (!verified || !SameElement(automation_.get(), verified->edit, edit_) ||
       (document_ && !SameElement(automation_.get(), verified->document, document_)) ||
-      !still_focused()) return false;
+      !access.Verified()) return false;
   return true;
 }
 

@@ -328,7 +328,9 @@ impl Shared {
             state = self.lock();
             if clear_target > state.completed_clear {
                 state.completed_clear = clear_target;
-                state.clear_succeeded = deleted || saved;
+                // A post-clear save can be staged while the marker is locked.
+                // Only the deletion callback can acknowledge the clear.
+                state.clear_succeeded = deleted;
                 self.wake.notify_all();
             }
             if last {
@@ -437,11 +439,10 @@ unsafe extern "C" fn catj_history_record(
         if state.exited || state.clear_revision != generation {
             return false;
         }
-        if let Some(entry) = unsafe { correction::normalize_view(entry) } {
-            state.contents.record(entry);
-        } else if state.contents.corrections.is_empty() {
+        let Some(entry) = (unsafe { correction::normalize_view(entry) }) else {
             return false;
-        }
+        };
+        state.contents.record(entry);
         state.corrections_revision += 1;
         state.revision += 1;
         drop(state);

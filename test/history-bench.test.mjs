@@ -93,7 +93,7 @@ for (const root of roots) {
     const before = readdirSync(fixture, { recursive: true }).sort();
     assert.throws(() => prepare(fixture, fixture), /outside the source tree/);
     const { src, version, core } = prepare(fixture, tmp);
-    if (version.tag === '6383-rust') {
+    if (version.tag.endsWith('-rust')) {
       assert.match(core, /^[a-f0-9]{64}$/);
       assert.ok(readFileSync(join(src, 'session/catj_bench_build.h'), 'utf8').includes(core));
     }

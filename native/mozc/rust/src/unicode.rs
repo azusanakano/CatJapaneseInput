@@ -17,6 +17,13 @@ extern "C" {
         options: i32,
     ) -> isize;
     fn utf8proc_reencode(buf: *mut i32, len: isize, options: i32) -> isize;
+    fn utf8proc_decompose_char(
+        point: i32,
+        buf: *mut i32,
+        size: isize,
+        options: i32,
+        last_boundclass: *mut i32,
+    ) -> isize;
     fn catj_unicode_properties(point: i32) -> u32;
 }
 
@@ -117,13 +124,44 @@ pub(crate) fn bounded_feature(input: &[u8]) -> Option<Vec<u8>> {
     normalize(input, true).filter(|v| bounded(v))
 }
 
+fn count_marks(run: &mut usize, flags: u32) -> Option<()> {
+    *run = if flags & 1 == 0 { 0 } else { *run + 1 };
+    (*run <= 64).then_some(())
+}
+
+// Decompose one scalar without running the canonical ordering pass. The
+// full-string utf8proc_decompose would already have done the expensive work.
+fn count_decomposed_marks(run: &mut usize, c: char, flags: u32) -> Option<()> {
+    if flags & 2 == 0 {
+        // Algorithmic Hangul decomposition also consists entirely of starters.
+        return count_marks(run, flags);
+    }
+    let mut points = [0; 8];
+    let n = unsafe {
+        utf8proc_decompose_char(
+            c as i32,
+            points.as_mut_ptr(),
+            points.len() as isize,
+            STABLE | DECOMPOSE,
+            std::ptr::null_mut(),
+        )
+    };
+    for &point in points.get(..usize::try_from(n).ok()?)? {
+        count_marks(run, unsafe { catj_unicode_properties(point) })?;
+    }
+    Some(())
+}
+
 // Normalize only spans whose canonical form can change. An independent
 // starter belongs with any later combining marks. Merge nearby spans so
 // dense text does not cause repeated allocations.
 fn history(input: &[u8]) -> Option<Vec<u8>> {
+    if input.is_ascii() {
+        return Some(input.to_vec());
+    }
     let mut result = Vec::new();
     let (mut starter, mut copied, mut begin, mut end) = (0, 0, 0, 0);
-    let mut marks = 0;
+    let (mut marks, mut decomposed_marks) = (0, 0);
     let mut flush = |copied: usize, begin: usize, end: usize| {
         if result.is_empty() {
             result.reserve(input.len());
@@ -139,10 +177,8 @@ fn history(input: &[u8]) -> Option<Vec<u8>> {
             unsafe { catj_unicode_properties(c as i32) }
         };
         // Include marks of class zero in the canonical ordering work limit.
-        marks = if flags & 1 == 0 { 0 } else { marks + 1 };
-        if marks > 64 {
-            return None;
-        }
+        count_marks(&mut marks, flags)?;
+        count_decomposed_marks(&mut decomposed_marks, c, flags)?;
         // Hangul V/T jamo compose algorithmically outside the pair table.
         if flags & 14 == 0 && !matches!(c, '\u{1161}'..='\u{1175}' | '\u{11a8}'..='\u{11c2}') {
             starter = offset;
@@ -196,6 +232,22 @@ mod tests {
         assert!(bounded_feature(&[0xff]).is_none());
         assert!(bounded_feature(&[b'a'; 129]).is_none());
         assert!(bounded_feature("あ".repeat(128).as_bytes()).is_some());
+    }
+
+    #[test]
+    fn counts_marks_from_canonical_decomposition_before_ordering() {
+        let marks = "\u{0344}".repeat(32);
+        let stress = format!("x{marks}{}", "\u{0f73}".repeat(32)).repeat(203);
+        assert_eq!(stress.len(), 32683);
+        assert!(history(stress.as_bytes()).is_none());
+        assert!(history(format!("é{marks}").as_bytes()).is_none());
+        for text in [
+            format!("x{marks}"),
+            "か\u{3099}é\u{327}한글\u{09c7}\u{09be}\u{0f73}".into(),
+        ] {
+            let expected = normalize(text.as_bytes(), false).unwrap();
+            assert_eq!(history(text.as_bytes()).unwrap(), expected);
+        }
     }
 
     #[test]

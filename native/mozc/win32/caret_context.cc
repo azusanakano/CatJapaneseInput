@@ -24,7 +24,7 @@ struct Reader {
   void (*reset)(void*);
   bool (*foreground)(const Target*);
   bool (*leased)(const Target*);
-  bool (*read)(void*, const Target*, uint64_t, bool, void*);
+  bool (*read)(void*, const Target*, uint64_t, uint64_t, bool, void*);
 };
 enum class Field : uint8_t {
   kNormal, kPreceding, kCaretContext, kFollowing, kFirst, kSecond,
@@ -98,9 +98,9 @@ void RunWithCom() {
       [](const Target* target) { return CatjForegroundRoot(*target) != nullptr; },
       [](const Target* target) { return CatjHasLease(*target); },
       [](void* self, const Target* target, uint64_t generation,
-         bool new_target, void* result) {
+         uint64_t epoch, bool new_target, void* result) {
         return static_cast<CatjVisibleText*>(self)->Capture(
-            *target, generation, new_target, result);
+            *target, generation, epoch, new_target, result);
       }};
   catj_capture_run(&callbacks);
 }
@@ -137,6 +137,9 @@ void DiscardCatjCapture(uint64_t session) {
 
 void MergeCatjCapture(uint64_t session, int32_t focus_revision,
                       bool include_visible, commands::Context& context) {
+  if (context.catj_private_input() ||
+      (context.has_input_field_type() &&
+       context.input_field_type() != commands::Context::NORMAL)) return;
   const auto target = MakeTarget(session, focus_revision,
                                  context.catj_capture_anchor(), include_visible);
   const HWND root = CatjForegroundRoot(target);

@@ -59,7 +59,7 @@ function Initialize-CatjPatchTree {
         $components += 'brand', 'context-licenses', 'protocol', 'engine', 'session', 'tsf', 'settings', 'version'
         $updates = 'upgrade-6381', 'upgrade-6382', 'upgrade-6382-context', 'upgrade-6382-review',
                    'upgrade-6383', 'upgrade-6383-tracker', 'upgrade-6383-prediction', 'upgrade-6383-segments',
-                   'upgrade-6383-rust', 'upgrade-6383-scoring'
+                   'upgrade-6383-rust', 'upgrade-6383-scoring', 'upgrade-6384'
     }
     [string[]] $patches = foreach ($name in $components + $updates) { Join-Path $PSScriptRoot "catj-$name.patch" }
     git -C $scratch init --quiet

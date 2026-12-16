@@ -30,6 +30,18 @@ bool DeleteIfPresent(const std::filesystem::path& path) {
   return DeleteFileW(path.c_str()) || IsMissing(GetLastError());
 }
 
+bool Absent(const std::filesystem::path& path) {
+  return GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES &&
+         IsMissing(GetLastError());
+}
+
+void MarkForDeletion(const std::filesystem::path& marker) {
+  const wil::unique_hfile file(CreateFileW(
+      marker.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE,
+      nullptr, CREATE_NEW, FILE_FLAG_WRITE_THROUGH, nullptr));
+  if (file) FlushFileBuffers(file.get());
+}
+
 bool WriteAtomically(const std::filesystem::path& path,
                      const std::filesystem::path& temporary,
                      const DATA_BLOB& data) {
@@ -59,24 +71,48 @@ bool WriteAtomically(const std::filesystem::path& path,
 }  // namespace
 
 CatjHistoryStorage::CatjHistoryStorage(const std::filesystem::path& path)
-    : path_(path), temporary_(path), marker_(path) {
+    : path_(path), temporary_(path), marker_(path), pending_(path) {
   temporary_ += L".tmp";
   marker_ += L".cleared";
+  pending_ += L".pending";
+  pending_marker_ = pending_;
+  pending_marker_ += L".cleared";
 }
 
 CatjHistoryStorage::Callbacks CatjHistoryStorage::callbacks() const {
   return {this, Read, Expand, Write, Clear, Warn};
 }
 
+CatjHistoryStorage::Recovery CatjHistoryStorage::Recover() const noexcept {
+  // A marker targets the old primary only. A committed .pending file is
+  // already encrypted and belongs to the next generation, unlike .tmp.
+  // Another explicit clear may have targeted that generation as well.
+  if (GetFileAttributesW(pending_marker_.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    if (!DeleteIfPresent(pending_) || !DeleteIfPresent(pending_marker_)) {
+      return Recovery::kRetry;
+    }
+  } else if (!IsMissing(GetLastError())) {
+    return Recovery::kRetry;
+  }
+  if (GetFileAttributesW(marker_.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    if (!DeleteIfPresent(path_)) return Recovery::kRetry;
+    if (!DeleteIfPresent(marker_)) return Recovery::kMarkerLocked;
+  } else if (!IsMissing(GetLastError())) {
+    return Recovery::kRetry;
+  }
+  // Also resume a shutdown between removal of the marker and this rename.
+  if (!Absent(pending_) &&
+      !MoveFileExW(pending_.c_str(), path_.c_str(), MOVEFILE_WRITE_THROUGH)) {
+    return Recovery::kRetry;
+  }
+  return Recovery::kReady;
+}
+
 CatjHistoryStorage::Status CatjHistoryStorage::Read(
     const CatjHistoryStorage* storage, uint8_t* output, size_t capacity,
     size_t* size) noexcept {
   DeleteIfPresent(storage->temporary_);
-  if (GetFileAttributesW(storage->marker_.c_str()) != INVALID_FILE_ATTRIBUTES) {
-    Clear(storage);
-    return Status::kCleared;
-  }
-  if (!IsMissing(GetLastError())) return Status::kRetry;
+  if (storage->Recover() != Recovery::kReady) return Status::kRetry;
 
   const wil::unique_hfile file(CreateFileW(
       storage->path_.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
@@ -153,24 +189,27 @@ bool CatjHistoryStorage::Write(const CatjHistoryStorage* storage,
     return false;
   }
   const wil::unique_hlocal_ptr<BYTE> data(encrypted.pbData);
-  return data && encrypted.cbData <= capacity &&
-         WriteAtomically(storage->path_, storage->temporary_, encrypted) &&
-         DeleteIfPresent(storage->marker_);
+  if (!data || encrypted.cbData > capacity) return false;
+  // Never publish a new primary while it could be mistaken for the old one.
+  // The worker may save later input even if Clear() just reported failure.
+  const auto state = storage->Recover();
+  if (state == Recovery::kRetry) return false;
+  const auto& destination =
+      state == Recovery::kMarkerLocked ? storage->pending_ : storage->path_;
+  return WriteAtomically(destination, storage->temporary_, encrypted);
 }
 
 bool CatjHistoryStorage::Clear(const CatjHistoryStorage* storage) noexcept {
-  {
-    // Create the marker first so a locked history file cannot be restored.
-    const wil::unique_hfile file(CreateFileW(
-        storage->marker_.c_str(), GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
-        FILE_FLAG_WRITE_THROUGH, nullptr));
-    if (file) FlushFileBuffers(file.get());
-  }
+  // Record deletion before touching either file, even if it is locked.
+  if (!Absent(storage->pending_)) MarkForDeletion(storage->pending_marker_);
+  MarkForDeletion(storage->marker_);
   const bool deleted = DeleteIfPresent(storage->path_);
-  if (!DeleteIfPresent(storage->temporary_) || !deleted) return false;
-  DeleteIfPresent(storage->marker_);
-  return true;
+  const bool pending_deleted = DeleteIfPresent(storage->pending_) &&
+                               DeleteIfPresent(storage->pending_marker_);
+  if (!DeleteIfPresent(storage->temporary_) || !deleted || !pending_deleted) {
+    return false;
+  }
+  return DeleteIfPresent(storage->marker_);
 }
 
 void CatjHistoryStorage::Warn(Warning warning) noexcept {

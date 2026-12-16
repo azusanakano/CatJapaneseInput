@@ -90,6 +90,19 @@ test('keeps the right side and the nearby visible line in independent slots', ()
   }), [unavailable, unavailable, empty, empty, unavailable, present('が'), unavailable]);
 });
 
+test('a clipped CR or LF ends the previous right-hand line', () => {
+  for (const end of ['\r', '\n', '\r\n']) {
+    const prefix = 'X'.repeat(510 - end.length) + '\n紙' + end;
+    assert.equal(prefix.length, 512);
+    for (const options of [{ followingContext: prefix, rightClipped: true },
+      { followingContext: prefix + '\n続き' }]) {
+      assert.deepEqual(extractCaretContext(options)[4], present('紙'));
+    }
+    const lines = extractCaretContext({ followingContext: '紙' + end, rightClipped: true });
+    assert.deepEqual(lines.slice(3, 5), [present('紙'), cut]);
+  }
+});
+
 test('drops a possibly split grapheme at a clipped right edge', () => {
   const lines = extractCaretContext({
     followingContext: '箸😀文\ud800', rightClipped: true,

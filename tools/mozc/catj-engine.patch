@@ -203,7 +203,7 @@ index c81b037..7aa97c7 100644
 
  }  // namespace mozc
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
-index 0c322b8..06418fc 100644
+index 0c322b8..a35618e 100644
 --- a/src/engine/engine_converter.cc
 +++ b/src/engine/engine_converter.cc
 @@ -32,13 +32,18 @@
@@ -341,7 +341,7 @@ index 0c322b8..06418fc 100644
    segment_index_ = 0;
    state_ = CONVERSION;
    // If TalkBack is enabled, the candidate list should be always visible to
-@@ -181,6 +273,185 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+@@ -181,6 +273,181 @@ bool EngineConverter::Convert(const composer::Composer& composer,
    return true;
  }
 
@@ -478,17 +478,13 @@ index 0c322b8..06418fc 100644
 +                if (history.empty()) {
 +                  return std::numeric_limits<double>::quiet_NaN();
 +                }
-+                auto surface = catj::NormalizeNfc(candidate.candidate_value);
-+                if (!surface) return std::numeric_limits<double>::quiet_NaN();
-+                const double score = history_context
-+                    ? catj_context_model_->ScoreInputHistory(
-+                          mode, candidate, *history_context, *surface)
-+                    : 0.0;
-+                bool matched = false;
-+                const double adjusted = catj::ScoreRecurrence(
-+                    history, *surface, score, history_context != nullptr, matched);
-+                if (matched && !history_context && preferences.catj_context_preview) {
-+                  history_matches.emplace_back(index, std::move(*surface));
++                std::string match;
++                const double adjusted = catj::ScoreHistoryCandidate(
++                    *retained, catj_context_model_.get(), history_context.get(),
++                    mode, candidate, !history_context && preferences.catj_context_preview
++                                         ? &match : nullptr);
++                if (!match.empty()) {
++                  history_matches.emplace_back(index, std::move(match));
 +                }
 +                return adjusted;
 +              },
@@ -527,7 +523,7 @@ index 0c322b8..06418fc 100644
  bool EngineConverter::GetReadingText(absl::string_view source_text,
                                       std::string* reading) {
    DCHECK(reading);
-@@ -587,6 +858,13 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+@@ -587,6 +854,13 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
    }
    DCHECK_EQ(segments_.conversion_segments_size(), 1);
 
@@ -541,7 +537,7 @@ index 0c322b8..06418fc 100644
    // Copy current suggestions so that we can merge
    // prediction/suggestions later
    previous_suggestions_ = segments_.conversion_segment(0);
-@@ -658,6 +936,14 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -658,6 +932,14 @@ bool EngineConverter::Predict(const composer::Composer& composer,
                                    &segments_);
    }
 
@@ -556,7 +552,7 @@ index 0c322b8..06418fc 100644
    segment_index_ = 0;
    state_ = PREDICTION;
    UpdateCandidateList();
-@@ -726,6 +1012,9 @@ void EngineConverter::Commit(const composer::Composer& composer,
+@@ -726,6 +1008,9 @@ void EngineConverter::Commit(const composer::Composer& composer,
      return;
    }
 
@@ -566,7 +562,7 @@ index 0c322b8..06418fc 100644
    for (size_t i = 0; i < segments_.conversion_segments_size();
         i += GetSegmentSpan(i)) {
      const int cand_idx = GetCandidateIndexForConverter(i);
-@@ -891,6 +1180,13 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -891,6 +1176,13 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
      return;
    }
 
@@ -580,7 +576,7 @@ index 0c322b8..06418fc 100644
    for (size_t i = 0; i < segments_to_commit; ++i) {
      // Accumulate the size of i-th segment's key.
      // The caller will remove corresponding characters from the composer.
-@@ -1095,6 +1391,9 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
+@@ -1095,6 +1387,9 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
                                   offset_length)) {
      return;
    }
@@ -590,7 +586,7 @@ index 0c322b8..06418fc 100644
 
    UpdateCandidateList();
    // Clears selected index of a focused segment and trailing segments.
-@@ -1336,9 +1635,17 @@ EngineConverter* EngineConverter::Clone() const {
+@@ -1336,9 +1631,17 @@ EngineConverter* EngineConverter::Clone() const {
    return engine_converter;
  }
 
@@ -609,7 +605,7 @@ index 0c322b8..06418fc 100644
    state_ = COMPOSITION;
    segment_index_ = 0;
    previous_suggestions_.clear();
-@@ -1359,6 +1666,9 @@ void EngineConverter::SegmentFocus() {
+@@ -1359,6 +1662,9 @@ void EngineConverter::SegmentFocus() {
 
  void EngineConverter::SegmentFix() {
    DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
@@ -619,7 +615,7 @@ index 0c322b8..06418fc 100644
    if (!converter_->CommitSegmentValue(
            &segments_, segment_index_,
            GetCandidateIndexForConverter(segment_index_))) {
-@@ -1852,6 +2162,10 @@ void EngineConverter::OnStartComposition(const commands::Context& context) {
+@@ -1852,6 +2158,10 @@ void EngineConverter::OnStartComposition(const commands::Context& context) {
      revision_changed = (context.revision() != client_revision_);
      client_revision_ = context.revision();
    }

@@ -1,6 +1,6 @@
 //! Decide whether a history is eligible before reading its contents.
 //! Keep time budgets and recurrence weights identical to the Mozc adapter.
-use crate::{guard, Bytes};
+use crate::Bytes;
 use std::ffi::c_void;
 
 const MAX_HISTORY: usize = 32 * 1024;
@@ -36,30 +36,14 @@ extern "C" fn catj_budget_micros(original_size: usize) -> i64 {
 }
 
 #[no_mangle]
-unsafe extern "C" fn catj_recurrence(
-    history: Bytes,
-    surface: Bytes,
-    score: f64,
-    prepared: bool,
-    matched: &mut bool,
-) -> f64 {
-    *matched = false;
-    guard(f64::NAN, || {
-        let text = history.as_slice();
-        let term = surface.as_slice();
-        // Match exact NFC surfaces, including embedded zeroes.
-        let (Ok(text), Ok(term)) = (std::str::from_utf8(text), std::str::from_utf8(term)) else {
-            return f64::NAN;
-        };
-        *matched = text.contains(term);
-        if !*matched {
-            score
-        } else if prepared {
-            score + 0.25
-        } else {
-            score + 1.0
-        }
-    })
+extern "C" fn catj_recurrence(score: f64, prepared: bool, matched: bool) -> f64 {
+    if !matched {
+        score
+    } else if prepared {
+        score + 0.25
+    } else {
+        score + 1.0
+    }
 }
 
 #[no_mangle]
@@ -111,16 +95,10 @@ mod tests {
         assert_eq!(catj_budget_micros(MAX_HISTORY), 8000);
     }
     #[test]
-    fn recurrence_uses_exact_surface() {
-        let mut found = false;
-        let text = "白い紙\0に書く".as_bytes().into();
-        for (term, prepared, expected) in
-            [("紙", true, 0.75), ("紙\0", false, 1.5), ("神", true, 0.5)]
-        {
-            let score =
-                unsafe { catj_recurrence(text, term.as_bytes().into(), 0.5, prepared, &mut found) };
-            assert_eq!(score, expected);
-            assert_eq!(found, term != "神");
-        }
+    fn recurrence_weights_depend_on_model_availability() {
+        assert_eq!(catj_recurrence(0.5, true, true), 0.75);
+        assert_eq!(catj_recurrence(0.5, false, true), 1.5);
+        assert_eq!(catj_recurrence(0.5, true, false), 0.5);
+        assert_eq!(catj_recurrence(0.5, false, false), 0.5);
     }
 }

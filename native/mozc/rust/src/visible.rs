@@ -12,6 +12,8 @@ const LEASE_GRACE: Duration = Duration::from_millis(240);
 const LEASE_RETRY: Duration = Duration::from_millis(30);
 const SNAPSHOT_TTL: Duration = Duration::from_secs(1);
 const SCAN_BUDGET: Duration = Duration::from_millis(160);
+// Leave the second half for hit testing, rechecking focus and reading text.
+const READ_RESERVE: Duration = Duration::from_millis(80);
 const TEXT_LIMIT: usize = 256;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -157,6 +159,10 @@ impl Worker {
         self.generation.load(Ordering::SeqCst) == generation
     }
 
+    fn current_capture(&self, generation: u64, epoch: u64) -> bool {
+        self.current(generation) && self.events.load(Ordering::SeqCst) == epoch
+    }
+
     fn merge(&self, target: &Target, dpi: u32, accept: impl FnOnce(&Capture)) {
         // A blocked provider must not stall the key processing thread.
         let Ok(state) = self.state.try_lock() else {
@@ -234,6 +240,7 @@ impl Worker {
                 reader.object,
                 target,
                 request.generation,
+                epoch,
                 last_target != request.generation,
                 (&mut capture as *mut Capture).cast(),
             );
@@ -268,7 +275,7 @@ struct Reader {
     reset: extern "C" fn(*mut c_void),
     foreground: extern "C" fn(&Target) -> bool,
     leased: extern "C" fn(&Target) -> bool,
-    read: extern "C" fn(*mut c_void, &Target, u64, bool, *mut c_void) -> bool,
+    read: extern "C" fn(*mut c_void, &Target, u64, u64, bool, *mut c_void) -> bool,
 }
 
 static WORKER: Worker = Worker::new();
@@ -289,13 +296,13 @@ extern "C" fn catj_capture_run(reader: &Reader) {
 }
 
 #[no_mangle]
-extern "C" fn catj_capture_current(generation: u64) -> bool {
-    WORKER.current(generation)
+extern "C" fn catj_capture_current(generation: u64, epoch: u64) -> bool {
+    WORKER.current_capture(generation, epoch)
 }
 
 #[no_mangle]
 extern "C" fn catj_capture_invalidate() {
-    WORKER.events.fetch_add(1, Ordering::Relaxed);
+    WORKER.events.fetch_add(1, Ordering::SeqCst);
 }
 
 #[repr(u8)]
@@ -620,8 +627,11 @@ impl Scan {
         }
     }
 
-    fn point(&mut self) -> Option<Point> {
-        while self.sample < X.len() * Y.len() && Instant::now() < self.deadline {
+    fn point(&mut self, now: Instant) -> Option<Point> {
+        if self.reading || now + READ_RESERVE >= self.deadline {
+            return None;
+        }
+        while self.sample < X.len() * Y.len() {
             let i = self.sample;
             self.sample += 1;
             let p = offset(self.caret, X[i / Y.len()], Y[i % Y.len()], self.dpi)?;
@@ -674,13 +684,21 @@ unsafe extern "C" fn catj_scan_end(handle: *mut c_void) {
 #[no_mangle]
 unsafe extern "C" fn catj_scan_point(handle: *mut c_void, out: &mut Point) -> bool {
     guard(false, || {
-        assign(out, unsafe { &mut *handle.cast::<Scan>() }.point())
+        assign(
+            out,
+            unsafe { &mut *handle.cast::<Scan>() }.point(Instant::now()),
+        )
     })
 }
 
 #[no_mangle]
 unsafe extern "C" fn catj_scan_add(handle: *mut c_void, bounds: Rect) -> bool {
     guard(false, || unsafe { &mut *handle.cast::<Scan>() }.add(bounds))
+}
+
+#[no_mangle]
+unsafe extern "C" fn catj_scan_active(handle: *const c_void) -> bool {
+    Instant::now() < unsafe { &*handle.cast::<Scan>() }.deadline
 }
 
 #[no_mangle]
@@ -792,6 +810,19 @@ mod tests {
         worker.schedule(initial);
         worker.discard(0);
         assert!(worker.state.lock().unwrap().pending.is_none());
+    }
+
+    #[test]
+    fn a_read_is_cancelled_by_either_an_event_or_a_discard() {
+        let worker = Worker::new();
+        worker.schedule(target());
+        let generation = worker.state.lock().unwrap().pending.unwrap().generation;
+        assert!(worker.current_capture(generation, 0));
+        worker.events.fetch_add(1, Ordering::SeqCst);
+        assert!(!worker.current_capture(generation, 0));
+        assert!(worker.current_capture(generation, 1));
+        worker.discard(0);
+        assert!(!worker.current_capture(generation, 1));
     }
 
     #[test]
@@ -932,6 +963,24 @@ mod tests {
     }
 
     #[test]
+    fn slow_sampling_leaves_time_to_read_the_closest_line() {
+        let area = rect(-360, -250, 360, 96);
+        let mut scan = Scan::new(area, Rect::default(), Point::default(), 96);
+        // Keep the real clock used by next() outside the simulated interval.
+        scan.deadline += Duration::from_secs(60);
+        let mut now = scan.deadline - SCAN_BUDGET;
+        while let Some(p) = scan.point(now) {
+            assert!(scan.add(rect(p.x, p.y, p.x + 10, p.y + 10)));
+            now += Duration::from_millis(3);
+        }
+        assert!(scan.sample < X.len() * Y.len());
+        assert!(now + Duration::from_millis(75) < scan.deadline);
+        assert_eq!(scan.next(), Some(0));
+        scan.deadline = Instant::now();
+        assert_eq!(scan.next(), None);
+    }
+
+    #[test]
     fn samples_inside_viewport_excluding_the_edit_and_orders_nearest_first() {
         let caret = Point::default();
         let document = rect(-600, -300, 500, 100);
@@ -942,8 +991,8 @@ mod tests {
         let edit = rect(-10, -20, 10, 10);
         let mut scan = Scan::new(area, edit, caret, 96);
         scan.deadline += Duration::from_secs(60);
-        assert_eq!(scan.point(), Some(Point { x: 0, y: -32 }));
-        while let Some(p) = scan.point() {
+        assert_eq!(scan.point(Instant::now()), Some(Point { x: 0, y: -32 }));
+        while let Some(p) = scan.point(Instant::now()) {
             assert!(area.contains(p) && !edit.contains(p));
         }
         assert!(!scan.add(rect(0, -300, 10, -250)));
@@ -957,6 +1006,6 @@ mod tests {
         assert_eq!(scan.next(), Some(2));
         scan.deadline = Instant::now();
         assert_eq!(scan.next(), None);
-        assert_eq!(scan.point(), None);
+        assert_eq!(scan.point(Instant::now()), None);
     }
 }

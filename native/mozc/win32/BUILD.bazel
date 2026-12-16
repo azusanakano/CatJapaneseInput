@@ -74,3 +74,10 @@ mozc_cc_library(
         "@com_microsoft_wil//:wil",
     ],
 )
+
+mozc_cc_test(
+    name = "visible_text_test",
+    srcs = ["visible_text_test.cc"],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [":caret_context"],
+)

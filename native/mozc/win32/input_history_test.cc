@@ -129,6 +129,54 @@ TEST_F(CatjInputHistoryTest, TextAndCorrectionSnapshotsChangeIndependently) {
   EXPECT_EQ(second->entries()[0].accepted, "端");
 }
 
+TEST_F(CatjInputHistoryTest, InvalidCorrectionDoesNotInvalidateOrRewriteHistory) {
+  catj::CorrectionHistory corrections;
+  corrections.Record({"はし", "橋", "箸", "", ""});
+  WriteStoredHistory(path_, "入力", &corrections);
+  const auto ciphertext = [&] {
+    std::ifstream file(path_, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(file), {});
+  };
+  const auto original = ciphertext();
+  ASSERT_FALSE(original.empty());
+  // Watch the isolated directory through worker shutdown. This catches
+  // temporary writes and renames as well as replacement of the main file.
+  const wil::unique_hfind_change writes(FindFirstChangeNotificationW(
+      path_.parent_path().c_str(), FALSE,
+      FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE));
+  ASSERT_TRUE(writes);
+  {
+    CatjInputHistory history(path_);
+    ExpectRestored(history, "入力");
+    const auto generation = history.CorrectionGeneration();
+    const auto saved = history.CorrectionSnapshot();
+    const auto text = history.ScoringSnapshot();
+    ASSERT_TRUE(saved);
+    history.RecordCorrection({"はし", "箸", "箸", "", ""}, generation);
+    EXPECT_EQ(history.CorrectionGeneration(), generation);
+    EXPECT_EQ(history.CorrectionSnapshot(), saved);
+    EXPECT_EQ(history.ScoringSnapshot(), text);
+  }
+  EXPECT_EQ(WaitForSingleObject(writes.get(), 0), WAIT_TIMEOUT);
+  EXPECT_EQ(ciphertext(), original);
+}
+
+TEST_F(CatjInputHistoryTest, SkippingExpensiveNfcPreservesStoredInput) {
+  std::string input = "x";
+  for (int i = 0; i < 32; ++i) input += "\u0344";
+  for (int i = 0; i < 32; ++i) input += "\u0f73";
+  {
+    CatjInputHistory history(path_);
+    ASSERT_TRUE(history.Append(input, true));
+    const auto snapshot = history.ScoringSnapshot();
+    ASSERT_TRUE(snapshot);
+    EXPECT_TRUE(snapshot->normalized().empty());
+    EXPECT_EQ(history.Snapshot(), input);
+  }
+  CatjInputHistory restored(path_);
+  ExpectRestored(restored, input);
+}
+
 TEST_F(CatjInputHistoryTest, KeepsAndRestoresNewest32KiB) {
   const std::string full(kHistoryBytes, 'x');
   const std::string expected = full.substr(4) + "\n終";
@@ -328,6 +376,59 @@ TEST_F(CatjInputHistoryTest, ClearPreventsRestoreWhenTheFileIsLocked) {
   }
   CatjInputHistory history(path_);
   ExpectRestored(history, "消去後の入力");
+}
+
+TEST_F(CatjInputHistoryTest, LockedClearMarkerCannotEraseNewerHistory) {
+  WriteStoredHistory(path_, "before");
+  auto marker = path_;
+  marker += L".cleared";
+  wil::unique_hfile marker_lock;
+  {
+    CatjInputHistory history(path_);
+    ExpectRestored(history, "before");
+    wil::unique_hfile file(CreateFileW(path_.c_str(), GENERIC_READ,
+                                      FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+    ASSERT_TRUE(file);
+    EXPECT_FALSE(history.Clear());
+    marker_lock.reset(CreateFileW(marker.c_str(), GENERIC_READ,
+                                  FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+    ASSERT_TRUE(marker_lock);
+    file.reset();
+    EXPECT_FALSE(history.Clear());
+    EXPECT_FALSE(std::filesystem::exists(path_));
+    ASSERT_TRUE(history.Append("after", true));
+    history.RecordCorrection({"はし", "橋", "箸", "", ""}, history.CorrectionGeneration());
+  }
+  EXPECT_TRUE(std::filesystem::exists(marker));
+  EXPECT_FALSE(std::filesystem::exists(path_));
+  marker_lock.reset();
+  for (int restart = 0; restart < 2; ++restart) {
+    CatjInputHistory restored(path_);
+    ExpectRestored(restored, "after");
+    ASSERT_TRUE(restored.CorrectionSnapshot());
+    EXPECT_FALSE(std::filesystem::exists(marker));
+    EXPECT_TRUE(std::filesystem::exists(path_));
+  }
+}
+
+TEST_F(CatjInputHistoryTest, AnotherClearAlsoCoversLockedPostClearInput) {
+  auto pending = path_;
+  pending += L".pending";
+  WriteStoredHistory(pending, "after first clear");
+  {
+    const wil::unique_hfile lock(CreateFileW(pending.c_str(), GENERIC_READ,
+                                            FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+    ASSERT_TRUE(lock);
+    CatjInputHistory history(path_);
+    EXPECT_FALSE(history.Clear());
+  }
+  {
+    CatjInputHistory history(path_);
+    ASSERT_TRUE(history.Append("after second clear", true));
+  }
+  CatjInputHistory restored(path_);
+  ExpectRestored(restored, "after second clear");
+  EXPECT_FALSE(std::filesystem::exists(pending));
 }
 
 // Observing two cleanups proves the first read failed before unlocking.

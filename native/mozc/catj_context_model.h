@@ -41,6 +41,9 @@ using CaretContextLines = std::array<ContextLine, kCaretLineCount>;
 using ContextEmbedding = std::array<double, 32>;
 
 class PreparedInputHistory final {
+ public:
+  bool Contains(std::string_view nfc_surface) const;
+
  private:
   friend class ContextModel;
   std::shared_ptr<const rust::History> history_;

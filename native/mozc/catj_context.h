@@ -27,8 +27,13 @@ struct HistoryRequest {
 };
 extern "C" bool catj_use_history(const HistoryRequest*);
 extern "C" std::int64_t catj_budget_micros(std::size_t original_size);
-double ScoreRecurrence(std::string_view history, std::string_view surface,
-                       double score, bool prepared, bool& matched);
+// The snapshot validates history once. If prepared is non-null, model must
+// be the one that prepared it. A match returns the NFC surface for preview.
+double ScoreHistoryCandidate(const InputHistorySnapshot& snapshot,
+                             const ContextModel* model,
+                             const PreparedInputHistory* prepared, Mode mode,
+                             const CandidateFeatures& candidate,
+                             std::string* match = nullptr);
 enum class UnusedContext : std::uint8_t {
   kUnavailable, kModel, kTimeout, kNoText, kNoCandidates,
 };

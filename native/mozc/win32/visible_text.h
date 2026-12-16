@@ -6,6 +6,7 @@
 #include <wil/com.h>
 
 #include <cstdint>
+#include <functional>
 
 namespace mozc::win32 {
 
@@ -23,13 +24,27 @@ static_assert(sizeof(POINT) == 8 && sizeof(RECT) == 16);
 HWND CatjForegroundRoot(const CatjCaptureTarget& target);
 bool CatjHasLease(const CatjCaptureTarget& target);
 
+// Focus and password checks call the provider, which may re-enter the IME or
+// deliver an invalidation. Always check the cheap local conditions again.
+struct CatjTextAccess {
+  std::function<bool()> current;
+  std::function<bool()> focused;
+
+  bool Verified() const { return current() && focused() && current(); }
+
+  template <class Range>
+  bool Read(Range* range, int limit, BSTR* text) const {
+    return Verified() && SUCCEEDED(range->GetText(limit, text));
+  }
+};
+
 // The Rust reader passes a borrowed output handle for this call. All UIA
 // objects, including the event registrations, stay on the COM apartment.
 class CatjVisibleText {
  public:
   explicit CatjVisibleText(IUIAutomation* automation);
   ~CatjVisibleText();
-  bool Capture(const CatjCaptureTarget& target, uint64_t generation,
+  bool Capture(const CatjCaptureTarget& target, uint64_t generation, uint64_t epoch,
                bool new_target, void* result);
   void Reset();
 

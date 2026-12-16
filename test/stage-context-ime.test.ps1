@@ -86,6 +86,9 @@ try {
     Copy-Item -LiteralPath (Join-Path $repo 'native/mozc/catj_commit_tracker.cc') -Destination $copy
     & $stage -MozcCheckout $checkout -ModelPath $model
     if ([IO.File]::ReadAllText($version).Contains("`r")) { throw 'Mozc line endings changed.' }
+    if ([IO.File]::ReadAllText($version) -notmatch '(?m)^BUILD_OSS = 6384$') {
+        throw 'Expected a new build number for the 6383 upgrade.'
+    }
     foreach ($file in 'catj/catj_commit_tracker.cc', 'catj/catj_core.lib',
              'win32/catj/catj_tip_x86.lib', 'win32/catj/catj_tip_x64.lib',
              'catj/catj_rust.h', 'catj/catj_rust.cc', 'win32/catj/history_storage.cc',
@@ -108,7 +111,7 @@ try {
     Invoke-TestGit diff --exit-code --stat
 
     # Recreate earlier stages, starting with cached history and copied commit text.
-    $rollbacks = '6383-scoring', '6383-rust', '6383-segments', '6383-prediction', '6383-tracker', '6383',
+    $rollbacks = '6384', '6383-scoring', '6383-rust', '6383-segments', '6383-prediction', '6383-tracker', '6383',
                  '6382-review', '6382-context', '6382', '6381'
     for ($i = 0; $i -lt $rollbacks.Count; $i++) {
         foreach ($delta in $rollbacks[0..$i]) {

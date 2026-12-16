@@ -1,5 +1,5 @@
 diff --git a/src/version.bzl b/src/version.bzl
-index 2a6c21d..7a9b7f9 100644
+index 2a6c21d..66617d3 100644
 --- a/src/version.bzl
 +++ b/src/version.bzl
 @@ -32,7 +32,7 @@ MAJOR = 3
@@ -7,7 +7,7 @@ index 2a6c21d..7a9b7f9 100644
 
  # BUILD number used for the OSS version.
 -BUILD_OSS = 6354
-+BUILD_OSS = 6383
++BUILD_OSS = 6384
 
  # Number to be increased. This value may be replaced by other tools.
  BUILD = BUILD_OSS

@@ -4,6 +4,8 @@ CatJapaneseInput は、Windows 11 向けの日本語入力ソフトです。前�
 
 ## ダウンロード
 
+> 下記の配布版 3.35.6383.100 では、入力欄がプライベートに切り替わった直後に、以前の通常欄の判定で入力履歴を参照する可能性があります。修正を反映した [検証用 MSI 3.35.6384.100](dist/CatJapaneseInput-3.35.6384.100/CatJapaneseInput-3.35.6384.100-Windows-x64-unsigned.msi) は、新規インストールと上書き更新の比較が未実施です。[SHA-256](dist/CatJapaneseInput-3.35.6384.100/CatJapaneseInput-3.35.6384.100-Windows-x64-unsigned.msi.sha256)・[レビューへの対応と検証状況](reviews/response-2026-12-16.md)
+
 **[Windows 11（x64）版をダウンロードする](https://github.com/azusanakano/CatJapaneseInput/raw/refs/heads/main/dist/CatJapaneseInput-3.35.6383.100/CatJapaneseInput-3.35.6383.100-Windows-x64-unsigned.msi)**
 
 バージョンは **3.35.6383.100** です。拡張子が `.msi` のインストール用ファイルがダウンロードされます。ダウンロードが始まらない場合は、ファイルページを開き、右上のダウンロードアイコンを押してください。 [GitHub のファイルページ](https://github.com/azusanakano/CatJapaneseInput/blob/main/dist/CatJapaneseInput-3.35.6383.100/CatJapaneseInput-3.35.6383.100-Windows-x64-unsigned.msi)・[SHA-256 チェックサム](dist/CatJapaneseInput-3.35.6383.100/CatJapaneseInput-3.35.6383.100-Windows-x64-unsigned.msi.sha256)
@@ -177,11 +179,17 @@ node tools/mozc/export-model.mjs smoke-model.json catj-model.bin
 pwsh -NoProfile -File .\tools\mozc\verify-context-ime.ps1 -MozcCheckout $mozcCheckout -ModelPath .\catj-model.bin -BaselineCheckout $baselineCheckout -BuildMsi
 ```
 
-検証スクリプトは Rust の単体テストを行い、パッケージ用チェックアウトに変更を2回適用します。辞書とモデルの SHA-256 の対応、C++ と Rust の結合、Node.js のテスト、`test/fixtures/mozc-*.tsv` の変換結果を確認します。各 TSV には別々の一時プロファイルを使います。`-BaselineCheckout` は未改修の変換器を使う採取テスト用です。`-BuildMsi` を付けると最後に MSI を作成し、製品名、バージョン、x64 の指定を確認して SHA-256 を表示します。インストールは行いません。
+検証スクリプトは Rust の単体テストを行い、パッケージ用チェックアウトに変更を2回適用します。辞書とモデルの SHA-256 の対応、C++ と Rust の結合、Node.js のテスト、`test/fixtures/mozc-*.tsv` の変換結果を確認します。各 TSV には別々の一時プロファイルを使います。`-BaselineCheckout` は未改修の変換器を使う採取テスト用です。`-BuildMsi` を付けると最後に MSI を作成し、製品名、製品バージョン、x64 の指定、サーバーと両 DLL のファイル名とバージョンを確認して MSI の SHA-256 を表示します。インストールは行いません。
+
+配布前には、隔離した Windows 環境を2つ用意します。一方には新しい MSI を新規インストールし、もう一方には 3.35.6383.100 を入れてから同じ新しい MSI で上書き更新します。要求された再起動を済ませ、各環境に配置された `catj_server.exe`、`mozc_tip32.dll`、`mozc_tip64.dll` をそれぞれ別のフォルダーにコピーします。次のコマンドで、3ファイルの版番号と新規・更新後の SHA-256 の一致を確認します。
+
+```powershell
+pwsh -NoProfile -File .\test\compare-installed-ime.ps1 -FreshDirectory .\fresh -UpgradedDirectory .\upgraded -ExpectedVersion 3.35.6384.100
+```
 
 Windows の `session_handler_main --test` では、ビルド中の CPU 負荷に左右されず候補順位を検証できるよう、文脈・入力履歴・訂正履歴による採点の時間制限を外します。期限切れ時に元の候補順を保つ動作は C++ のテストで検証します。通常の実行と製品版では従来の時間制限が有効です。
 
-Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381 または 6382 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、6381・6382 からの更新を試します。
+Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381・6382・6383 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、旧版からの更新を試します。
 
 ### 変換サーバーと入力モジュールの Rust コード
 

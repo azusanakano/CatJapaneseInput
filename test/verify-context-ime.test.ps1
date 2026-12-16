@@ -95,7 +95,7 @@ class Tool {
     & $scriptPath @options | Out-Null
     $log = Get-Content -LiteralPath (Join-Path $root 'log') -Raw
     foreach ($expected in '//catj:commit_tracker_test', '//catj:correction_history_test', '//win32/catj:input_history_test',
-                          '//win32/tip:tip_input_mode_manager_test', '//rewriter:version_rewriter_test',
+                          '//win32/catj:visible_text_test', '//win32/tip:tip_input_mode_manager_test', '//rewriter:version_rewriter_test',
                           '//client:client_test', '//session:session_handler_test',
                           '//session:session_test', '//engine:engine_converter_test', '//catj:context_model_probe',
                           'cargo test --locked --offline', 'node --test', 'mozc-context-smoke.tsv', 'mozc-retyped-correction.tsv') {
@@ -137,6 +137,24 @@ class Tool {
         !(Select-String -LiteralPath (Join-Path $root 'log') -SimpleMatch '//:package' -Quiet)) {
         throw 'MSI build or digest missing.'
     }
+    # Simulate a stale DLL in the temporary MSI copy without touching ProductVersion.
+    # Copy-Item preserves the read-only attribute of a Bazel build output.
+    (Get-Item -LiteralPath $msi).IsReadOnly = $false
+    $installer = $db = $view = $null
+    try {
+        $installer = New-Object -ComObject WindowsInstaller.Installer
+        $db = $installer.OpenDatabase($msi, 1)
+        $view = $db.OpenView("UPDATE File SET Version='0.0.0.0' WHERE File='mozc_tip32.dll'")
+        $view.Execute()
+        $view.Close()
+        $db.Commit()
+    } finally {
+        foreach ($item in $view, $db, $installer) {
+            if ($null -ne $item) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($item) }
+        }
+    }
+    Assert-VerificationFailure 'mozc_tip32\.dll'
+    Copy-Item -LiteralPath $sample.FullName -Destination $msi -Force
     (Get-Content -LiteralPath $versionFile) -replace '^BUILD_OSS = .*', 'BUILD_OSS = 0' | Set-Content -LiteralPath $versionFile
     Assert-VerificationFailure 'MSI'
     [IO.File]::WriteAllText($dictionary, 'different dictionary')

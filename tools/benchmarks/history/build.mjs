@@ -34,13 +34,18 @@ const cachedHistory = {...optimizedRust, ref:'032c032 + cached history',
    history:'66eb2b524104af6bc78ebbc128df50544e78339ef7715f732ce9269b40e67c66'};
 const optimizedHistory = {...cachedHistory, ref:'032c032 + optimized history and commits',
    modelSource:'91d473c057b2f5a4a9b829a694e5336034bcf9140d5cb588af32995e5f78ba50'};
-const versions = [
-  {...optimizedHistory, ref:'032c032 + Rust context, ranking and history',
+const rustContext = {...optimizedHistory, ref:'032c032 + Rust context, ranking and history',
    converter:'ebbe306658d3a6b189fbaf6c1ee6a8ebfaf7fc59f0a2bf7c5fbf641363f55e95',
    session:'6fe2e8ca8b707090f834c6a2d6c03b65e200c02d9db9c98e9c1f5a9dc09c66d9',
    modelSource:'c791bf451aada2ea40bddba448bed9995efa19162efa30f19dae454b53c06f9b',
    history:'e52235d1e22a4108ae16aae3a413b70f816cf8f8ad158024ce0f882ca416cfd5',
-   reranker:'9ad68b59a407a971031ddb8db907ab14a992c7d5b9b34b98508565f101a7f824'},
+   reranker:'9ad68b59a407a971031ddb8db907ab14a992c7d5b9b34b98508565f101a7f824'};
+const versions = [
+  {...rustContext, tag:'6384-rust', ref:'60ed404 + review-2026-12-16',
+   modelSource:'4720479b335229a7ec5fbf10edddfbd8461a937459ea9b3e0cec29ada1b22111',
+   converter:'ef6bf2c9c0723fab98806c9320872740070131e771f150aa5cc786a82439bd3a',
+   session:'3096db637c27fc918f7600a28284a2b64d2a99748cfd3a16dcfb6c518d12ffcd'},
+  rustContext,
   {...optimizedHistory, ref:'032c032 + segment tracking',
    session:'72177366fd6de0ec6cbde0d01af0bf96d403d4f2f11f1bd6be0aab77e4627291'},
   optimizedHistory,
@@ -90,7 +95,7 @@ export function inspect(src) {
     throw Error('A CATJINT8 model trained for BOTH prediction and conversion is required.');
   // The compiler and build path can affect .lib bytes. Record the actual
   // linked artifact and ensure the private copy is identical.
-  const core = version.tag === '6383-rust' ? sha(fs.readFileSync(path.join(src, 'catj/catj_core.lib'))) : null;
+  const core = version.tag.endsWith('-rust') ? sha(fs.readFileSync(path.join(src, 'catj/catj_core.lib'))) : null;
   return {version, model:sha(b), dictionary, core};
 }
 

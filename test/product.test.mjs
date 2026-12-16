@@ -59,6 +59,12 @@ test('history declines excessive mark runs before NFC without changing ordinary 
   assert.equal(read(text), text.normalize('NFC'));
   assert.equal(read(marks + '\u3099'), '');
   assert.equal(read(marks.repeat(256)), '');
+  const expanded = '\u0344'.repeat(32);
+  assert.equal(read('x' + expanded), ('x' + expanded).normalize('NFC'));
+  assert.equal(read('é' + expanded), ''); // One more mark from the starter.
+  assert.equal(read(('x' + expanded + '\u0f73'.repeat(32)).repeat(203)), '');
+  const multilingual = 'か\u3099é\u0327한글\u09c7\u09be\u0f73';
+  assert.equal(read(multilingual), multilingual.normalize('NFC'));
 });
 
 test('product conversion prefers live and neighboring composition text before history', () => {

@@ -39,9 +39,14 @@ class CatjHistoryStorage {
   static bool Clear(const CatjHistoryStorage*) noexcept;
   static void Warn(Warning) noexcept;
 
+  enum class Recovery { kReady, kMarkerLocked, kRetry };
+  Recovery Recover() const noexcept;
+
   std::filesystem::path path_;
   std::filesystem::path temporary_;
   std::filesystem::path marker_;
+  std::filesystem::path pending_;
+  std::filesystem::path pending_marker_;
 };
 
 }  // namespace mozc::win32

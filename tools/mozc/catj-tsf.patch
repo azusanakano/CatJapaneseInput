@@ -520,7 +520,7 @@ index 39b7c6d..549edff 100644
    EXPECT_EQ(input_mode_manager.GetEffectiveConversionMode(),
              commands::HIRAGANA);
 diff --git a/src/win32/tip/tip_keyevent_handler.cc b/src/win32/tip/tip_keyevent_handler.cc
-index 618c232..f38184f 100644
+index 618c232..8fad3a0 100644
 --- a/src/win32/tip/tip_keyevent_handler.cc
 +++ b/src/win32/tip/tip_keyevent_handler.cc
 @@ -34,12 +34,12 @@
@@ -608,7 +608,7 @@ index 618c232..f38184f 100644
      *eaten = FALSE;
      return S_OK;
    }
-@@ -277,18 +283,87 @@ HRESULT OnTestKey(TipTextService* text_service, ITfContext* context,
+@@ -277,18 +283,94 @@ HRESULT OnTestKey(TipTextService* text_service, ITfContext* context,
    return S_OK;
  }
 
@@ -652,12 +652,18 @@ index 618c232..f38184f 100644
 -    mozc_context->set_preceding_text(WideToUtf8(info.preceding_text));
 +
 +  const bool composing = thread->IsCatjComposing(context);
-+  if (candidate_key) mozc_context->set_catj_preview_requested(true);
 +  if (composing && (candidate_key || text_entry_key)) {
-+    const auto field = candidate_key
++    const auto read = candidate_key
 +        ? TipSurroundingText::GetCatjFieldText(
 +              text_service, context, *private_context.GetClient())
-+        : TipSurroundingText::GetCatjPredictionText(*thread, context, window);
++        : CatjFieldRead{TipSurroundingText::GetCatjPredictionText(*thread, context, window)};
++    if (read.denied) {
++      mozc_context->set_catj_private_input(true);
++      return;
++    }
++    if (thread != text_service->GetThreadContext() ||
++        thread->GetFocusRevision() != mozc_context->revision()) return;
++    const auto& field = read.text;
 +    if (field) {
 +      static_assert(sizeof(wchar_t) == 2);
 +      if (field->before) {
@@ -683,6 +689,7 @@ index 618c232..f38184f 100644
 +    }
 +  }
 +
++  if (candidate_key) mozc_context->set_catj_preview_requested(true);
 +  if (!candidate_key && thread->IsCatjHistoryFieldVerified(window, context)) {
 +    mozc_context->set_input_field_type(Context::NORMAL);
    }
@@ -704,7 +711,7 @@ index 618c232..f38184f 100644
    }
  }
 
-@@ -296,6 +371,9 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+@@ -296,6 +378,9 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
                bool is_key_down, WPARAM wparam, LPARAM lparam, BOOL* eaten) {
    DCHECK(text_service);
    DCHECK(eaten);
@@ -714,7 +721,7 @@ index 618c232..f38184f 100644
    TipPrivateContext* private_context = text_service->GetPrivateContext(context);
    if (private_context == nullptr) {
      *eaten = FALSE;
-@@ -328,6 +406,7 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+@@ -328,6 +413,7 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
    // *deletion_range* rule.
    bool use_pending_output = false;
    bool ignore_this_keyevent = false;
@@ -722,7 +729,7 @@ index 618c232..f38184f 100644
    if (open) {
      switch (vk_back_action) {
        case ClientAction::DO_DEFAULT_ACTION:
-@@ -390,7 +469,8 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+@@ -390,7 +476,8 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
      // Handle PrevPage button on the on-screen keyboard.
      SessionCommand command;
      command.set_type(SessionCommand::CONVERT_PREV_PAGE);
@@ -732,7 +739,7 @@ index 618c232..f38184f 100644
        *eaten = FALSE;
        return E_FAIL;
      }
-@@ -400,7 +480,8 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+@@ -400,7 +487,8 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
      // Handle NextPage button on the on-screen keyboard.
      SessionCommand command;
      command.set_type(SessionCommand::CONVERT_NEXT_PAGE);
@@ -742,7 +749,7 @@ index 618c232..f38184f 100644
        *eaten = FALSE;
        return E_FAIL;
      }
-@@ -425,14 +506,57 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+@@ -425,14 +513,57 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
          Win32KeyboardInterface::CreateDefault());
 
      Context mozc_context;
@@ -801,7 +808,7 @@ index 618c232..f38184f 100644
      if (!result.succeeded) {
        // no message generated.
        *eaten = FALSE;
-@@ -454,12 +578,22 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+@@ -454,12 +585,22 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
        return S_OK;
      }
 
@@ -1047,7 +1054,7 @@ index 8fae434..d951606 100644
    // Retrieves whether the specified |range| is for vertical writing or not.
    // Returns the general result code.
 diff --git a/src/win32/tip/tip_surrounding_text.cc b/src/win32/tip/tip_surrounding_text.cc
-index af47533..cea134e 100644
+index af47533..1b265d9 100644
 --- a/src/win32/tip/tip_surrounding_text.cc
 +++ b/src/win32/tip/tip_surrounding_text.cc
 @@ -32,21 +32,33 @@
@@ -1084,7 +1091,7 @@ index af47533..cea134e 100644
  #include "win32/tip/tip_transitory_extension.h"
 
  namespace mozc {
-@@ -56,6 +68,423 @@ namespace {
+@@ -56,6 +68,454 @@ namespace {
 
  constexpr int kMaxSurroundingLength = 20;
  constexpr int kMaxCharacterLength = 1024 * 1024;
@@ -1289,6 +1296,19 @@ index af47533..cea134e 100644
 +                     [](InputScope scope) { return scope != IS_DEFAULT; });
 +}
 +
++// No further COM calls are needed to honor a denial. A reentrant focus
++// switch must not change the new field's input mode.
++void RevokeCatjScopeIfCurrent(TipTextService* service, TipThreadContext* thread,
++                              ITfContext* context, HWND editor, int32_t revision,
++                              std::span<const InputScope> scopes) {
++  if (thread && thread == service->GetThreadContext() &&
++      thread->GetFocusRevision() == revision &&
++      (thread->IsCatjNormalField(editor, context) ||
++       thread->MatchesCatjLease(editor, context))) {
++    TipSurroundingTextUtil::ApplyCatjScopeDenial(*thread, scopes);
++  }
++}
++
 +bool IsExplicitCatjNormalScope(HRESULT status,
 +                               std::span<const InputScope> scopes) {
 +  return status == S_OK && !scopes.empty() && !HasCatjNonNormalScope(scopes);
@@ -1333,6 +1353,7 @@ index af47533..cea134e 100644
 +  }
 +
 +  bool verified() const { return verified_; }
++  std::span<const InputScope> denied_scopes() const { return denied_scopes_; }
 +
 + private:
 +  STDMETHODIMP DoEditSession(TfEditCookie cookie) override {
@@ -1348,6 +1369,10 @@ index af47533..cea134e 100644
 +    InputScopeFailure failure = InputScopeFailure::kNone;
 +    const HRESULT status =
 +        TipRangeUtil::GetInputScopes(selection.get(), cookie, &scopes, &failure);
++    if (HasCatjNonNormalScope(scopes)) {
++      denied_scopes_ = std::move(scopes);
++      return S_FALSE;
++    }
 +    verified_ = IsNormalCatjField(backing_.get(), editor_, status, scopes, failure) &&
 +                StillFocused();
 +    return verified_ ? S_OK : S_FALSE;
@@ -1358,6 +1383,7 @@ index af47533..cea134e 100644
 +  wil::com_ptr_nothrow<ITfContext> backing_;
 +  HWND editor_;
 +  int32_t revision_;
++  std::vector<InputScope> denied_scopes_;
 +  bool verified_ = false;
 +};
 +
@@ -1378,10 +1404,16 @@ index af47533..cea134e 100644
 +
 +  // The original write was confirmed, but its cookie cannot validate the
 +  // backing store. Attempt one synchronous scope-only read and never queue it.
++  auto* thread = service->GetThreadContext();
 +  HRESULT session_result = E_FAIL;
 +  const HRESULT request_result = backing->RequestEditSession(
 +      service->GetClientID(), reader.get(), TF_ES_SYNC | TF_ES_READ,
 +      &session_result);
++  if (!reader->denied_scopes().empty()) {
++    RevokeCatjScopeIfCurrent(service, thread, original, editor, revision,
++                             reader->denied_scopes());
++    return false;
++  }
 +  return TipSurroundingTextUtil::CanRecordCatjBackingCommit(
 +             original_scopes, request_result, session_result,
 +             reader->verified()) &&
@@ -1446,6 +1478,7 @@ index af47533..cea134e 100644
 +
 +  std::optional<CatjFieldText> TakeText() { return std::move(text_); }
 +  bool entered() const { return entered_; }
++  std::span<const InputScope> denied_scopes() const { return denied_scopes_; }
 +
 + private:
 +  STDMETHODIMP DoEditSession(TfEditCookie cookie) override {
@@ -1462,6 +1495,10 @@ index af47533..cea134e 100644
 +    std::vector<InputScope> scopes;
 +    InputScopeFailure failure = InputScopeFailure::kNone;
 +    const HRESULT status = TipRangeUtil::GetInputScopes(range.get(), cookie, &scopes, &failure);
++    if (HasCatjNonNormalScope(scopes)) {
++      denied_scopes_ = std::move(scopes);
++      return S_FALSE;
++    }
 +    const bool readable =
 +        IsNormalCatjField(full_context_.get(), editor_, status, scopes, failure);
 +    if ((!readable && !IsExplicitCatjNormalScope(status, scopes)) ||
@@ -1503,12 +1540,13 @@ index af47533..cea134e 100644
 +  HWND editor_;
 +  int32_t focus_revision_;
 +  std::optional<CatjFieldText> text_;
++  std::vector<InputScope> denied_scopes_;
 +  bool entered_ = false;
 +};
 
  class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
   public:
-@@ -249,8 +678,35 @@ bool GetSurroundingTextImm32(ITfContext* context,
+@@ -249,8 +709,35 @@ bool GetSurroundingTextImm32(ITfContext* context,
    return true;
  }
 
@@ -1544,20 +1582,32 @@ index af47533..cea134e 100644
  bool TipSurroundingText::Get(TipTextService* text_service, ITfContext* context,
                               TipSurroundingTextInfo* info) {
    if (info == nullptr) {
-@@ -290,6 +746,424 @@ bool TipSurroundingText::Get(TipTextService* text_service, ITfContext* context,
+@@ -290,6 +777,445 @@ bool TipSurroundingText::Get(TipTextService* text_service, ITfContext* context,
    return true;
  }
 
-+std::optional<CatjFieldText> TipSurroundingText::GetCatjFieldText(
++bool TipSurroundingTextUtil::ApplyCatjScopeDenial(
++    TipThreadContext& thread, std::span<const InputScope> scopes) {
++  if (!HasCatjNonNormalScope(scopes)) return false;
++  // A range can report a credential before the selection notification.
++  thread.GetInputModeManager()->OnChangeInputScope({scopes.data(), scopes.size()});
++  thread.SetCatjNormalField(nullptr, nullptr);
++  thread.EndCatjComposition();
++  thread.ClearCatjPredictionContext();
++  thread.CancelCatjContextPreview();
++  return true;
++}
++
++CatjFieldRead TipSurroundingText::GetCatjFieldText(
 +    TipTextService* text_service, ITfContext* context,
 +    client::ClientInterface& client) {
 +  const HWND editor = GetCatjContextPreviewAnchor(text_service);
 +  if (!editor || !IsFocusedContext(text_service, context)) {
-+    return std::nullopt;
++    return {};
 +  }
 +  auto full_context = TipTransitoryExtension::AsFullContext(context);
 +  if (!full_context || !IsEditorContext(full_context.get(), editor)) {
-+    return std::nullopt;
++    return {};
 +  }
 +  const auto reader = MakeComPtr<CatjFieldTextReader>(
 +      text_service, context, full_context, editor);
@@ -1566,22 +1616,28 @@ index af47533..cea134e 100644
 +      config.catj_context_scope() == config::Config::CATJ_CONTEXT_OFF ||
 +      !reader->StillFocused()) {
 +    if (auto* thread = text_service->GetThreadContext()) thread->catj_commits().Clear();
-+    return std::nullopt;
++    return {};
 +  }
 +  // This request is made from the real conversion key callback. When a read
 +  // lock is unavailable, fall back immediately without queuing a stale read.
++  auto* thread = text_service->GetThreadContext();
++  const auto revision = thread->GetFocusRevision();
 +  HRESULT session_result = E_FAIL;
 +  const auto started = std::chrono::steady_clock::now();
 +  const HRESULT hr = full_context->RequestEditSession(
 +      text_service->GetClientID(), reader.get(), TF_ES_SYNC | TF_ES_READ,
 +      &session_result);
 +  const auto elapsed = std::chrono::steady_clock::now() - started;
-+  if (!reader->StillFocused()) return std::nullopt;
-+  auto* thread = text_service->GetThreadContext();
++  if (!reader->denied_scopes().empty()) {
++    RevokeCatjScopeIfCurrent(text_service, thread, context, editor, revision,
++                             reader->denied_scopes());
++    return {.text = std::nullopt, .denied = true};
++  }
++  if (!reader->StillFocused() || thread != text_service->GetThreadContext()) return {};
 +  thread->catj_read_window().Record(
 +      std::chrono::duration_cast<std::chrono::microseconds>(elapsed));
 +  if (hr == S_OK && session_result == S_OK) {
-+    return reader->TakeText();
++    return {.text = reader->TakeText()};
 +  }
 +  // Only a refused synchronous lock can use the previously checked preedit.
 +  // A reader that ran and rejected the field supersedes that earlier check.
@@ -1593,16 +1649,16 @@ index af47533..cea134e 100644
 +      if (!text.empty()) {
 +        CatjFieldText field;
 +        field.committed = CatjTextSide{Utf8ToWide(text), thread->catj_commits().clipped()};
-+        return field;
++        return {.text = std::move(field)};
 +      }
 +    }
 +    if (reader->StillFocused() && text_service->GetThreadContext() == thread &&
 +        thread->IsCatjHistoryFieldVerified(editor, context)) {
-+      return CatjFieldText{};
++      return {.text = CatjFieldText{}};
 +    }
 +  }
 +  if (auto* current = text_service->GetThreadContext()) current->catj_commits().Clear();
-+  return std::nullopt;
++  return {};
 +}
 +
 +std::optional<CatjFieldText> TipSurroundingText::GetCatjPredictionText(
@@ -1682,6 +1738,7 @@ index af47533..cea134e 100644
 +  if (!normal) {
 +    thread->ClearCatjPredictionContext();
 +    thread->EndCatjComposition();
++    thread->CancelCatjContextPreview();
 +  }
 +  return true;
 +}
@@ -1720,9 +1777,12 @@ index af47533..cea134e 100644
 +  std::vector<InputScope> scopes;
 +  InputScopeFailure failure = InputScopeFailure::kNone;
 +  const HRESULT scope_result = TipRangeUtil::GetInputScopes(range.get(), cookie, &scopes, &failure);
-+  const bool non_normal_scope = HasCatjNonNormalScope(scopes);
++  if (HasCatjNonNormalScope(scopes)) {
++    RevokeCatjScopeIfCurrent(service, thread, context, window, revision, scopes);
++    return;
++  }
 +  const auto* data = service->GetPrivateContext(context);
-+  const bool verified = !non_normal_scope && data && data->has_text_edit_sink() &&
++  const bool verified = data && data->has_text_edit_sink() &&
 +      IsCatjHistoryField(context, window, scope_result, scopes, failure);
 +  const auto preedit_start =
 +      verified && has_commits && CanTrackCatjCommits(service, context)
@@ -1731,11 +1791,6 @@ index af47533..cea134e 100644
 +      !IsFocusedContext(service, context) ||
 +      service->GetThreadContext() != thread ||
 +      thread->GetFocusRevision() != revision) {
-+    return;
-+  }
-+  if (non_normal_scope) {
-+    thread->ClearCatjPredictionContext();
-+    thread->EndCatjComposition();
 +    return;
 +  }
 +  thread->ActivateCatjLease(window, context);
@@ -1769,6 +1824,10 @@ index af47533..cea134e 100644
 +  InputScopeFailure failure = InputScopeFailure::kNone;
 +  const HRESULT status =
 +      TipRangeUtil::GetInputScopes(committed_range, cookie, &scopes, &failure);
++  if (HasCatjNonNormalScope(scopes)) {
++    RevokeCatjScopeIfCurrent(service, thread, context, editor, revision, scopes);
++    return;
++  }
 +  const bool verified =
 +      IsCatjHistoryField(context, editor, status, scopes, failure) ||
 +      VerifyCatjBackingScopeForCommit(service, context, editor, revision, scopes);
@@ -1970,7 +2029,7 @@ index af47533..cea134e 100644
                                 ITfContext* context,
                                 TipSurroundingTextInfo* info) {
 diff --git a/src/win32/tip/tip_surrounding_text.h b/src/win32/tip/tip_surrounding_text.h
-index a03c33f..80e030b 100644
+index a03c33f..75e970d 100644
 --- a/src/win32/tip/tip_surrounding_text.h
 +++ b/src/win32/tip/tip_surrounding_text.h
 @@ -30,15 +30,24 @@
@@ -1998,7 +2057,7 @@ index a03c33f..80e030b 100644
  namespace win32 {
  namespace tsf {
 
-@@ -52,6 +61,17 @@ struct TipSurroundingTextInfo {
+@@ -52,6 +61,23 @@ struct TipSurroundingTextInfo {
    bool in_composition = false;  // context has a composition owned by Mozc.
  };
 
@@ -2013,16 +2072,22 @@ index a03c33f..80e030b 100644
 +  std::optional<CatjTextSide> committed;
 +};
 +
++// An unavailable read can still use UIA. An explicit denial cannot.
++struct CatjFieldRead {
++  std::optional<CatjFieldText> text;
++  bool denied = false;
++};
++
  class TipSurroundingText {
   public:
    TipSurroundingText() = delete;
-@@ -68,6 +88,46 @@ class TipSurroundingText {
+@@ -68,6 +94,46 @@ class TipSurroundingText {
    static bool Get(TipTextService* text_service, ITfContext* context,
                    TipSurroundingTextInfo* info);
 
 +  // Read the live field on a conversion key. A verified adjacent Mozc
 +  // commit can supply the left side when its text cannot be read.
-+  static std::optional<CatjFieldText> GetCatjFieldText(
++  static CatjFieldRead GetCatjFieldText(
 +      TipTextService* text_service, ITfContext* context,
 +      client::ClientInterface& client);
 +
@@ -2063,10 +2128,12 @@ index a03c33f..80e030b 100644
    // A variant of TipSurroundingText::Get. One difference is that this method
    // moves the anchor position of the selection at the end of the range.
    // Another difference is that this method uses IMM32 message when fails to
-@@ -97,6 +157,20 @@ class TipSurroundingText {
+@@ -97,6 +163,22 @@ class TipSurroundingText {
 
  class TipSurroundingTextUtil {
   public:
++  static bool ApplyCatjScopeDenial(TipThreadContext& thread,
++                                   std::span<const InputScope> scopes);
 +  static bool CanReadCatjContext(bool editor_verified, HRESULT scope_result,
 +                                 std::span<const InputScope> scopes,
 +                                 InputScopeFailure failure = InputScopeFailure::kNone,
@@ -2085,10 +2152,10 @@ index a03c33f..80e030b 100644
    // When succeeds, the last |*characters_in_utf16| characters in |text|
    // can be measured as |characters_in_codepoint| in the unit of UCS4.
 diff --git a/src/win32/tip/tip_surrounding_text_test.cc b/src/win32/tip/tip_surrounding_text_test.cc
-index 0239085..4487972 100644
+index 0239085..33a7b35 100644
 --- a/src/win32/tip/tip_surrounding_text_test.cc
 +++ b/src/win32/tip/tip_surrounding_text_test.cc
-@@ -34,12 +34,131 @@
+@@ -34,12 +34,165 @@
 
  #include "base/win32/wide_char.h"
  #include "testing/gunit.h"
@@ -2108,6 +2175,40 @@ index 0239085..4487972 100644
 +  ASSERT_EQ(items.size(), 1);
 +  EXPECT_EQ(items.front().value, "確定");
 +  EXPECT_EQ(items.front().correction_commit_id, 1);
++}
++
++TEST(TipSurroundingTextUtilTest, RangeDenialInvalidatesTheSameFieldUntilReverified) {
++  TipThreadContext thread;
++  // Opaque identities only. No COM calls or activation of a window property.
++  const auto window = reinterpret_cast<HWND>(&thread);
++  auto* context = reinterpret_cast<ITfContext*>(&thread);
++  const InputScope normal[] = {IS_DEFAULT};
++  thread.SetCatjNormalField(window, context);
++  const auto old = thread.PrepareCatjLease(window, context);
++  thread.SetCatjPredictionContextAllowed(true);
++  const auto preview = thread.catj_context_preview_generation();
++  ASSERT_TRUE(thread.CanSendCatjPredictionContext(window, context));
++  ASSERT_FALSE(TipSurroundingTextUtil::ApplyCatjScopeDenial(thread, {}));
++  EXPECT_EQ(thread.catj_lease(), old);
++  const InputScope denied[] = {IS_DEFAULT, IS_PRIVATE};
++  ASSERT_TRUE(TipSurroundingTextUtil::ApplyCatjScopeDenial(thread, denied));
++  EXPECT_FALSE(thread.IsCatjNormalField(window, context));
++  EXPECT_FALSE(thread.IsCatjHistoryFieldVerified(window, context));
++  EXPECT_FALSE(thread.CanSendCatjPredictionContext(window, context));
++  EXPECT_EQ(thread.catj_lease(), 0);
++  EXPECT_FALSE(thread.QueueCatjContextPreview(preview, nullptr, window, {}, "old"));
++  EXPECT_FALSE(thread.TakeCatjContextPreview());
++  EXPECT_TRUE(thread.GetInputModeManager()->HasPrivateInputScope());
++  EXPECT_FALSE(thread.GetInputModeManager()->HasCredentialInputScope());
++  thread.GetInputModeManager()->OnChangeInputScope(normal);
++  EXPECT_FALSE(thread.IsCatjNormalField(window, context));
++  thread.SetCatjNormalField(window, context);
++  EXPECT_TRUE(thread.IsCatjNormalField(window, context));
++  EXPECT_NE(thread.PrepareCatjLease(window, context), old);
++  const InputScope password[] = {IS_PRIVATE, IS_PASSWORD};
++  ASSERT_TRUE(TipSurroundingTextUtil::ApplyCatjScopeDenial(thread, password));
++  EXPECT_TRUE(thread.GetInputModeManager()->HasCredentialInputScope());
++  EXPECT_EQ(thread.catj_lease(), 0);
 +}
 +
 +TEST(TipSurroundingTextUtilTest, CatjGateRequiresTrustedEditorAndValidScope) {

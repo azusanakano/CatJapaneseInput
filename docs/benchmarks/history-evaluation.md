@@ -20,7 +20,7 @@ node tools/benchmarks/history/build.mjs C:\src\mozc-catj --jobs=2
 
 ### 2　測定対象の PC で実行
 
-Rust 移行後のツリーでは `CatjHistoryBench-6383-rust.exe` を使います。準備時に `catj_core.lib` の SHA-256 を測定用ビルド情報に含め、コピー先との一致を確認します。Rust のコードを変えた場合は、モデル付きのステージングからやり直します。
+6384 版のツリーでは `CatjHistoryBench-6384-rust.exe` を使います。6383 版の実行ファイル名は `CatjHistoryBench-6383-rust.exe` です。準備時に `catj_core.lib` の SHA-256 を測定用ビルド情報に含め、コピー先との一致を確認します。Rust のコードを変えた場合は、モデル付きのステージングからやり直します。
 
 [文脈と候補順位の Rust 移行](rust-native-6383.md)後も、候補の採点時に実際に使われた時計の判定と得点を記録します。訂正照合の期限判定とは区別します。同梱の utf8proc は Cargo でビルドされ、変換サーバー用のライブラリに含まれます。
 

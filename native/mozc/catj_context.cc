@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
+#include <utility>
 #include <vector>
 
 #include "catj_rust.h"
@@ -29,7 +31,7 @@ static_assert(kBeforeLineCount == 3 && kAfterLineCount == 2 &&
               kVisibleLineCount == 2 && kCaretLineCount == 7);
 
 extern "C" {
-double catj_recurrence(Bytes, Bytes, double, bool, bool*);
+double catj_recurrence(double score, bool prepared, bool matched);
 void catj_unused_preview(UnusedContext, void*, Emit);
 void catj_extract_context(const Source*, void*,
                           void (*)(void*, const LineView*) noexcept);
@@ -118,9 +120,24 @@ std::string JoinCompositionLine(ContextLine& line, std::string_view composition,
   return text;
 }
 
-double ScoreRecurrence(std::string_view history, std::string_view surface,
-                       double score, bool prepared, bool& matched) {
-  return catj_recurrence(history, surface, score, prepared, &matched);
+double ScoreHistoryCandidate(const InputHistorySnapshot& snapshot,
+                             const ContextModel* model,
+                             const PreparedInputHistory* prepared, Mode mode,
+                             const CandidateFeatures& candidate,
+                             std::string* match) {
+  if (match) match->clear();
+  const auto history = snapshot.normalized();
+  auto surface = NormalizeNfc(candidate.candidate_value);
+  if (history.empty() || !surface || (prepared && !model)) {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+  const double score = prepared
+      ? model->ScoreInputHistory(mode, candidate, *prepared, *surface) : 0.0;
+  // Both strings are validated NFC. Length-aware byte search includes NULs.
+  const bool found = prepared ? prepared->Contains(*surface)
+                              : history.find(*surface) != std::string_view::npos;
+  if (found && match) *match = std::move(*surface);
+  return catj_recurrence(score, prepared != nullptr, found);
 }
 
 std::string FormatUnusedContext(UnusedContext reason) {

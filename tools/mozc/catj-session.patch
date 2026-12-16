@@ -48,7 +48,7 @@ index 3b384c0..c310164 100644
 
  mozc_cc_binary(
 diff --git a/src/session/session.cc b/src/session/session.cc
-index 1cde892..1ce89c6 100644
+index 1cde892..5198732 100644
 --- a/src/session/session.cc
 +++ b/src/session/session.cc
 @@ -32,10 +32,12 @@
@@ -76,7 +76,7 @@ index 1cde892..1ce89c6 100644
  #ifdef __APPLE__
  #include <TargetConditionals.h>  // for TARGET_OS_IPHONE
  #endif                           // __APPLE__
-@@ -120,20 +127,76 @@ bool IsPureModifierKeyEvent(const commands::KeyEvent& key) {
+@@ -120,20 +127,77 @@ bool IsPureModifierKeyEvent(const commands::KeyEvent& key) {
    return true;
  }
 
@@ -100,14 +100,15 @@ index 1cde892..1ce89c6 100644
 +
 +bool AllowsCatjContext(const ImeContext& session, const commands::Context& field) {
 +  const auto& config = session.GetConfig();
-+  return !config.incognito_mode() && !session.GetRequest().is_incognito_mode() &&
++  return !field.catj_private_input() && !config.incognito_mode() &&
++         !session.GetRequest().is_incognito_mode() &&
 +         config.catj_context_scope() != config::Config::CATJ_CONTEXT_OFF &&
 +         session.composer().GetInputFieldType() == commands::Context::NORMAL &&
 +         (!field.has_input_field_type() || field.input_field_type() == commands::Context::NORMAL);
 +}
 +
 +bool IsVerifiedCatjField(const commands::Context& field) {
-+  return field.has_input_field_type() &&
++  return !field.catj_private_input() && field.has_input_field_type() &&
 +         field.input_field_type() == commands::Context::NORMAL;
 +}
 +
@@ -163,7 +164,7 @@ index 1cde892..1ce89c6 100644
  }
 
  // Set session state to the given state and also update related status.
-@@ -219,8 +282,62 @@ ImeContext::State GetEffectiveStateForTestSendKey(const commands::KeyEvent& key,
+@@ -219,8 +283,62 @@ ImeContext::State GetEffectiveStateForTestSendKey(const commands::KeyEvent& key,
 
  }  // namespace
 
@@ -226,7 +227,7 @@ index 1cde892..1ce89c6 100644
 
  std::unique_ptr<ImeContext> Session::CreateContext(
      const EngineInterface& engine) const {
-@@ -280,6 +397,43 @@ void Session::EnsureIMEIsOn() {
+@@ -280,6 +398,43 @@ void Session::EnsureIMEIsOn() {
  }
 
  bool Session::SendCommand(commands::Command* command) {
@@ -270,7 +271,7 @@ index 1cde892..1ce89c6 100644
    UpdateTime();
    UpdatePreferences(command);
    if (!command->input().has_command()) {
-@@ -403,10 +557,20 @@ bool Session::SendCommand(commands::Command* command) {
+@@ -403,10 +558,20 @@ bool Session::SendCommand(commands::Command* command) {
        break;
      }
      default:
@@ -292,7 +293,7 @@ index 1cde892..1ce89c6 100644
    MaybeSetUndoStatus(command);
    return result;
  }
-@@ -510,6 +674,14 @@ bool Session::TestSendKey(commands::Command* command) {
+@@ -510,6 +675,14 @@ bool Session::TestSendKey(commands::Command* command) {
  bool Session::SendKey(commands::Command* command) {
    UpdateTime();
    UpdatePreferences(command);
@@ -307,7 +308,7 @@ index 1cde892..1ce89c6 100644
    TransformInput(command->mutable_input());
    // To support indirect IME on/off by using KeyEvent::activated, use effective
    // state instead of directly using context_->state().
-@@ -538,6 +710,29 @@ bool Session::SendKey(commands::Command* command) {
+@@ -538,6 +711,29 @@ bool Session::SendKey(commands::Command* command) {
        break;
    }
 
@@ -337,7 +338,7 @@ index 1cde892..1ce89c6 100644
    MaybeSetUndoStatus(command);
    return result;
  }
-@@ -631,7 +826,10 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
+@@ -631,7 +827,10 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
    // context is updated only here. In other words, we will stop updating the
    // client context once a conversion starts (mainly for performance reasons).
    if (command->has_input() && command->input().has_context()) {
@@ -349,7 +350,7 @@ index 1cde892..1ce89c6 100644
    } else {
      context_->mutable_client_context()->Clear();
    }
-@@ -997,6 +1195,28 @@ bool Session::SendKeyConversionState(commands::Command* command) {
+@@ -997,6 +1196,28 @@ bool Session::SendKeyConversionState(commands::Command* command) {
 
  void Session::UpdatePreferences(commands::Command* command) {
    DCHECK(command);
@@ -378,7 +379,7 @@ index 1cde892..1ce89c6 100644
    const config::Config& config = command->input().config();
    if (command->input().has_capability()) {
      *context_->mutable_client_capability() = command->input().capability();
-@@ -1178,12 +1398,30 @@ void Session::SetTable(std::shared_ptr<const composer::Table> table) {
+@@ -1178,12 +1399,30 @@ void Session::SetTable(std::shared_ptr<const composer::Table> table) {
 
  void Session::SetConfig(std::shared_ptr<const config::Config> config) {
    DCHECK(config);
@@ -409,7 +410,7 @@ index 1cde892..1ce89c6 100644
    ClearUndoContext();
    context_->SetRequest(std::move(request));
  }
-@@ -1476,7 +1714,7 @@ absl::Time Session::last_command_time() const {
+@@ -1476,7 +1715,7 @@ absl::Time Session::last_command_time() const {
 
  bool Session::InsertCharacter(commands::Command* command) {
    if (!command->input().has_key()) {
@@ -418,7 +419,7 @@ index 1cde892..1ce89c6 100644
      return false;
    }
 
-@@ -1779,12 +2017,17 @@ bool Session::CommitInternal(commands::Command* command,
+@@ -1779,12 +2018,17 @@ bool Session::CommitInternal(commands::Command* command,
 
    PushUndoContext();
 
@@ -440,7 +441,7 @@ index 1cde892..1ce89c6 100644
    }
 
    SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
-@@ -1987,13 +2230,45 @@ bool Session::Suggest(const commands::Input& input) {
+@@ -1987,13 +2231,45 @@ bool Session::Suggest(const commands::Input& input) {
    // cases).
    //
    // TODO(komatsu): Move the logic into EngineConverter.
@@ -491,7 +492,7 @@ index 1cde892..1ce89c6 100644
    }
 
    return context_->mutable_converter()->Suggest(context_->composer(),
-@@ -2370,8 +2645,51 @@ bool Session::Convert(commands::Command* command) {
+@@ -2370,8 +2646,52 @@ bool Session::Convert(commands::Command* command) {
      }
    }
 
@@ -512,6 +513,7 @@ index 1cde892..1ce89c6 100644
 +       IsUnmodifiedSpecialKey(input.key(), commands::KeyEvent::HENKAN)) &&
 +      input.has_context() &&
 +      input.context().revision() == context_->client_context().revision() &&
++      !input.context().catj_private_input() &&
 +      !config.incognito_mode() && !context_->GetRequest().is_incognito_mode() &&
 +      context_->composer().GetInputFieldType() == commands::Context::NORMAL &&
 +      (!input.context().has_input_field_type() ||
@@ -545,7 +547,7 @@ index 1cde892..1ce89c6 100644
      LOG(ERROR) << "Conversion failed for some reasons.";
      OutputComposition(command);
      return true;
-@@ -2379,6 +2697,10 @@ bool Session::Convert(commands::Command* command) {
+@@ -2379,6 +2699,10 @@ bool Session::Convert(commands::Command* command) {
 
    SetSessionState(ImeContext::CONVERSION, context_.get());
    Output(command);
@@ -556,7 +558,7 @@ index 1cde892..1ce89c6 100644
    return true;
  }
 
-@@ -2690,8 +3012,27 @@ bool Session::PredictAndConvert(commands::Command* command) {
+@@ -2690,8 +3014,27 @@ bool Session::PredictAndConvert(commands::Command* command) {
    }
 
    command->mutable_output()->set_consumed(true);
@@ -586,7 +588,7 @@ index 1cde892..1ce89c6 100644
      SetSessionState(ImeContext::CONVERSION, context_.get());
      Output(command);
    } else {
-@@ -2710,8 +3051,13 @@ void Session::OutputFromState(commands::Command* command) {
+@@ -2710,8 +3053,13 @@ void Session::OutputFromState(commands::Command* command) {
 
  void Session::Output(commands::Command* command) {
    OutputMode(command);
@@ -838,7 +840,7 @@ index 0f989ee..f2245d9 100644
    return true;
  }
 diff --git a/src/session/session_test.cc b/src/session/session_test.cc
-index 8bd9dbc..1ce82a2 100644
+index 8bd9dbc..8075e16 100644
 --- a/src/session/session_test.cc
 +++ b/src/session/session_test.cc
 @@ -75,6 +75,13 @@
@@ -855,7 +857,7 @@ index 8bd9dbc..1ce82a2 100644
  namespace mozc {
 
  namespace session {
-@@ -769,6 +776,337 @@ TEST_F(SessionTest, TestOfTestForSetup) {
+@@ -769,6 +776,352 @@ TEST_F(SessionTest, TestOfTestForSetup) {
    }
  }
 
@@ -880,6 +882,21 @@ index 8bd9dbc..1ce82a2 100644
 +  ASSERT_TRUE(session.SendKey(&key));
 +  EXPECT_FALSE(key.output().has_catj_correction_commit_id());
 +  EXPECT_TRUE(session.context().GetRequest().is_incognito_mode());
++
++  // Even a stale NORMAL field and preview request cannot override privacy.
++  commands::Command convert;
++  auto* input = convert.mutable_input();
++  input->set_type(commands::Input::SEND_KEY);
++  input->mutable_key()->set_special_key(commands::KeyEvent::SPACE);
++  auto* field = input->mutable_context();
++  field->set_catj_private_input(true);
++  field->set_input_field_type(commands::Context::NORMAL);
++  field->set_catj_preview_requested(true);
++  field->mutable_catj_capture_anchor()->set_document_generation(23);
++  ASSERT_TRUE(session.SendKey(&convert));
++  EXPECT_FALSE(convert.output().has_catj_conversion_context());
++  EXPECT_FALSE(convert.output().catj_allow_prediction_context());
++  EXPECT_FALSE(convert.output().has_catj_correction_commit_id());
 +
 +  test.mutable_input()->mutable_context()->set_catj_private_input(false);
 +  ASSERT_TRUE(session.TestSendKey(&test));

@@ -455,6 +455,14 @@ unsafe extern "C" fn catj_model_prepare(model: *const Model, text: Bytes) -> *mu
 }
 
 #[no_mangle]
+unsafe extern "C" fn catj_model_history_contains(history: &History, surface: Bytes) -> bool {
+    // Preparation already validated and copied the full history into a Box<str>.
+    guard(false, || unsafe {
+        decode(&surface).is_some_and(|term| history.text.contains(term))
+    })
+}
+
+#[no_mangle]
 unsafe extern "C" fn catj_model_history_free(history: *mut History) {
     if !history.is_null() {
         drop(Box::from_raw(history));
@@ -553,6 +561,17 @@ mod tests {
             scale.copy_from_slice(&1.0_f64.to_le_bytes());
         }
         bytes
+    }
+
+    #[test]
+    fn prepared_recurrence_keeps_nuls_and_rejects_invalid_surfaces() {
+        let model = Model::load(&fixture(CARET), &HASH).unwrap();
+        let history = model.prepare("白い紙\0が").unwrap();
+        let found = |term: &[u8]| unsafe { catj_model_history_contains(&history, term.into()) };
+        assert!(found("紙\0が".as_bytes()));
+        assert!(!found("紙\0か".as_bytes()));
+        assert!(!found("紙が".as_bytes()));
+        assert!(!found(&[0x81]));
     }
 
     #[test]

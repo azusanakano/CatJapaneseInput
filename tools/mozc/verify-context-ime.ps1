@@ -122,6 +122,22 @@ function Test-CatjMsi([string] $BinaryDirectory) {
             $expected = if ($property -eq 'ProductName') { 'CatJapaneseInput' } else { $version }
             if ($value -cne $expected) { throw "Expected $property $expected, found $value." }
         }
+        foreach ($name in 'catj_server.exe', 'mozc_tip32.dll', 'mozc_tip64.dll') {
+            $view = $db.OpenView("SELECT FileName, Version FROM File WHERE File='$name'")
+            $record = $null
+            try {
+                $view.Execute()
+                $record = $view.Fetch()
+                if (!$record -or ($record.StringData(1) -split '\|')[-1] -cne $name -or
+                    $record.StringData(2) -cne $version) {
+                    throw "Expected $name at version $version in the MSI File table."
+                }
+            } finally {
+                if ($record) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($record) }
+                $view.Close()
+                [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+            }
+        }
     } catch {
         throw "MSI verification failed for $($msi.FullName). $($_.Exception.Message)"
     } finally {
@@ -147,7 +163,8 @@ $bin = Invoke-CatjBazel info 'bazel-bin' | Select-Object -Last 1
 Test-CatjModelDictionary $bin
 Invoke-CatjBazel test @(
     '//catj:context_test', '//catj:correction_history_test', '//catj:commit_tracker_test',
-    '//win32/catj:field_context_test', '//win32/catj:input_history_test', '//win32/tip:tip_surrounding_text_test',
+    '//win32/catj:field_context_test', '//win32/catj:visible_text_test', '//win32/catj:input_history_test',
+    '//win32/tip:tip_surrounding_text_test',
     '//win32/tip:tip_input_mode_manager_test', '//rewriter:version_rewriter_test',
     '//engine:catj_reranker_test', '//engine:engine_converter_test',
     '//client:client_test', '//session:session_handler_test', '//session:session_test'

@@ -38,6 +38,7 @@ Model* catj_model_load(Bytes binary, Bytes dictionary_sha256,
                        std::size_t* line_count, std::uint8_t* trained_modes);
 void catj_model_free(Model* model);
 History* catj_model_prepare(const Model* model, Bytes history);
+bool catj_model_history_contains(const History* history, Bytes surface);
 void catj_model_history_free(History* history);
 double catj_model_score(const Model* model, std::uint8_t mode,
                         const ModelFeatures* candidate, const ModelLine* lines,
@@ -115,6 +116,10 @@ std::optional<PreparedInputHistory> ContextModel::PrepareInputHistory(
   PreparedInputHistory result;
   result.history_.reset(handle, rust::catj_model_history_free);
   return result;
+}
+
+bool PreparedInputHistory::Contains(std::string_view nfc_surface) const {
+  return history_ && rust::catj_model_history_contains(history_.get(), nfc_surface);
 }
 
 std::string_view InputHistorySnapshot::normalized() const {
