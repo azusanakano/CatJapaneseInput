@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { boundedFeature } from '../lib/candidate.mjs';
 import { extractCaretContext, extractContext, normalizeReading } from '../lib/context.mjs';
+
+test('feature bounds count scalars before and after kana folding', () => {
+  for (const unit of ['字', '𠮷']) {
+    assert.equal(boundedFeature(unit.repeat(128)), unit.repeat(128));
+    assert.equal(boundedFeature(unit.repeat(129)), '');
+  }
+  assert.equal(boundedFeature('か'.repeat(126) + 'ヷ'), 'か'.repeat(126) + 'わ\u3099');
+  assert.equal(boundedFeature('か'.repeat(127) + 'ヷ'), '');
+  assert.equal(boundedFeature('か'.repeat(127) + 'ｶﾞ'), '');
+  assert.equal(boundedFeature('あ\ud800'), '');
+});
 
 const unavailable = {
   state: 'unavailable', text: '', readTruncated: false, retentionTruncated: false,

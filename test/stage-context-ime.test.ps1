@@ -93,8 +93,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $repo 'native/mozc/catj_commit_tracker.cc') -Destination $copy
     & $stage -MozcCheckout $checkout -ModelPath $model
     if ([IO.File]::ReadAllText($version).Contains("`r")) { throw 'Mozc line endings changed.' }
-    if ([IO.File]::ReadAllText($version) -notmatch '(?m)^BUILD_OSS = 6384$') {
-        throw 'Expected a new build number for the 6383 upgrade.'
+    if ([IO.File]::ReadAllText($version) -notmatch '(?m)^BUILD_OSS = 6385$') {
+        throw 'Expected BUILD_OSS = 6385 after staging.'
     }
     foreach ($file in 'catj/catj_commit_tracker.cc', 'catj/catj_core.lib',
              'win32/catj/catj_tip_x86.lib', 'win32/catj/catj_tip_x64.lib',
@@ -125,7 +125,7 @@ try {
         & $stage -MozcCheckout $checkout -ModelPath $model
         Invoke-TestGit diff --exit-code --stat
     }
-    Write-Output 'Dictionary, full, repeated and 6381/6382/6383 upgrade stages passed.'
+    Write-Output 'Dictionary, full, repeated and 6381/6382/6383/6384 upgrade stages passed.'
 } finally {
     if ($work.Parent.FullName -eq $temp -and $work.Name -match '^catj-stage-[0-9a-f]{32}$') {
         Remove-Item -LiteralPath $work.FullName -Recurse -Force

@@ -98,13 +98,19 @@ class ContextModel final {
   double ScoreInputHistory(Mode mode, const CandidateFeatures& candidate,
                            const PreparedInputHistory& history,
                            std::optional<std::string_view> nfc_surface = std::nullopt) const;
+  // Also report whether the NFC surface occurs anywhere in the retained text,
+  // including across line breaks, independently of the model score.
+  double ScoreInputHistoryWithMatch(Mode mode, const CandidateFeatures& candidate,
+                                    const PreparedInputHistory& history,
+                                    std::string_view nfc_surface, bool& matched) const;
 
  private:
   ContextModel() = default;
   double ScoreImpl(Mode mode, const CandidateFeatures& candidate,
                    std::span<const ContextLine> lines,
                    const rust::History* history,
-                   std::optional<std::string_view> nfc_surface = std::nullopt) const;
+                   std::optional<std::string_view> nfc_surface = std::nullopt,
+                   bool* matched = nullptr) const;
   std::shared_ptr<const rust::Model> model_;
   std::size_t line_count_ = kBeforeLineCount;
   std::uint8_t trained_modes_ = 0;

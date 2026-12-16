@@ -40,11 +40,16 @@ const rustContext = {...optimizedHistory, ref:'032c032 + Rust context, ranking a
    modelSource:'c791bf451aada2ea40bddba448bed9995efa19162efa30f19dae454b53c06f9b',
    history:'e52235d1e22a4108ae16aae3a413b70f816cf8f8ad158024ce0f882ca416cfd5',
    reranker:'9ad68b59a407a971031ddb8db907ab14a992c7d5b9b34b98508565f101a7f824'};
-const versions = [
-  {...rustContext, tag:'6384-rust', ref:'60ed404 + review-2026-12-16',
+const reviewed6384 = {...rustContext, tag:'6384-rust', ref:'60ed404 + review-2026-12-16',
    modelSource:'4720479b335229a7ec5fbf10edddfbd8461a937459ea9b3e0cec29ada1b22111',
    converter:'ef6bf2c9c0723fab98806c9320872740070131e771f150aa5cc786a82439bd3a',
-   session:'3096db637c27fc918f7600a28284a2b64d2a99748cfd3a16dcfb6c518d12ffcd'},
+   session:'3096db637c27fc918f7600a28284a2b64d2a99748cfd3a16dcfb6c518d12ffcd'};
+const optimized6384 = {...reviewed6384, ref:'0d1bea7 + review-2026-12-17',
+   modelSource:'be980cba7833da33f016a4be7696fc211c73b2ee0296c8f4e161302b49d1e1a7'};
+const release6385 = {...optimized6384, tag:'6385-rust', ref:'3.35.6385.100'};
+const versions = [
+  optimized6384,
+  reviewed6384,
   rustContext,
   {...optimizedHistory, ref:'032c032 + segment tracking',
    session:'72177366fd6de0ec6cbde0d01af0bf96d403d4f2f11f1bd6be0aab77e4627291'},
@@ -76,8 +81,12 @@ export function inspect(src) {
   const digest = hash('engine/engine_converter.cc');
   const modelSource = hash('catj/catj_context_model.cc');
   const session = hash('session/session.cc');
-  const version = versions.find(v => v.converter === digest && v.modelSource === modelSource && v.session === session);
+  let version = versions.find(v => v.converter === digest && v.modelSource === modelSource && v.session === session);
   if (!version) throw Error('Unsupported engine_converter.cc, catj_context_model.cc and session.cc combination. See docs/benchmarks/history-evaluation.md.');
+  // The optimized 6384 and 6385 builds share the same instrumented sources.
+  if (version === optimized6384 && /^BUILD_OSS = 6385$/m.test(read(path.join(src, 'version.bzl')))) {
+    version = release6385;
+  }
   const expected = {
     'win32/catj/input_history.cc':version.history,
     'session/session_handler.cc':version.handler ?? '7eef655c44a2915b4a90579a03af2073891cff85c1277f5e15bae172b126936c',
@@ -90,7 +99,7 @@ export function inspect(src) {
   const dictionary = b.subarray(16,80).toString('latin1');
   const layoutOk = (b.length===1072752 && b.readUInt32LE(8)===1) ||
                    (b.length===1082224 && b.readUInt32LE(8)===2);
-  if (b.subarray(0,8).toString('ascii') !== 'CATJINT8' ||
+  if (b.subarray(0,8).toString('latin1') !== 'CATJINT8' ||
       !layoutOk || b.readUInt32LE(12)!==0x00110000 || !/^[0-9a-f]{64}$/.test(dictionary) || b[80] !== 3)
     throw Error('A CATJINT8 model trained for BOTH prediction and conversion is required.');
   // The compiler and build path can affect .lib bytes. Record the actual

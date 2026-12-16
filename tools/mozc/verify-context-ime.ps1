@@ -93,7 +93,7 @@ function Invoke-CatjSmokeTests([string] $BinaryDirectory) {
 }
 
 function Read-CatjMsiRow($Database, [string] $Query, [int] $ColumnCount) {
-    # The caller selects a single row by primary key. Return plain strings
+    # The caller selects a single row. Return plain strings
     # so no record or view has to outlive the query.
     $view = $Database.OpenView($Query)
     $record = $null
@@ -129,7 +129,23 @@ function Test-CatjMsi([string] $BinaryDirectory) {
             $expected = if ($property -eq 'ProductName') { 'CatJapaneseInput' } else { $version }
             if ($value -cne $expected) { throw "Expected $property $expected, found $value." }
         }
-        foreach ($name in 'catj_server.exe', 'mozc_tip32.dll', 'mozc_tip64.dll') {
+        # The UpgradeCode is shared with the 6383 and 6384 x64 packages.
+        $family = Read-CatjMsiRow $db "SELECT Value FROM Property WHERE Property='UpgradeCode'" 1
+        $rule = "SELECT UpgradeCode, VersionMin, VersionMax, Attributes FROM Upgrade WHERE ActionProperty='UPGRADING'"
+        $code, $min, $max, $flags = Read-CatjMsiRow $db $rule 4
+        if ($family -ne '{14DD2EDC-A59A-48B3-B176-F9EED6F26772}' -or $code -ne $family -or
+            $min -ne '0.0.0.0' -or $max -ne $version -or ([int] $flags -band 2)) {
+            throw 'Expected an UPGRADING rule that replaces earlier CatJapaneseInput versions.'
+        }
+        $previous = 0
+        foreach ($action in 'FindRelatedProducts', 'InstallExecute', 'RemoveExistingProducts', 'InstallFinalize') {
+            $sql = "SELECT Sequence FROM InstallExecuteSequence WHERE Action='$action'"
+            $sequence = [int] (Read-CatjMsiRow $db $sql 1)
+            if ($sequence -le $previous) { throw "Unexpected MSI upgrade action order at $action." }
+            $previous = $sequence
+        }
+        foreach ($name in 'catj_server.exe', 'mozc_tip32.dll', 'mozc_tip64.dll',
+                          'catj_broker.exe', 'catj_cache_service.exe', 'catj_renderer.exe', 'catj_tool.exe') {
             $fileName, $fileVersion = Read-CatjMsiRow $db "SELECT FileName, Version FROM File WHERE File='$name'" 2
             if (($fileName -split '\|')[-1] -cne $name -or $fileVersion -cne $version) {
                 throw "Expected $name at version $version in the MSI File table."

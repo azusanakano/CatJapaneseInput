@@ -74,12 +74,32 @@ fn map(input: &[u8], options: i32) -> Option<Vec<u8>> {
     Some(unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), n) }.to_vec())
 }
 
+// These NFC starters cannot compose with each other. Check the entire
+// string so a trailing mark (e.g. U+3099) can still modify its starter.
+fn unchanged(c: char, reading: bool) -> bool {
+    matches!(
+        c,
+        '\0'..='\x7f' | '、' | '。' | '々' | 'ぁ'..='ゖ' | '・' | 'ー' | '\u{4e00}'..='\u{9fff}'
+    ) || (!reading && matches!(c, 'ァ'..='ヶ'))
+}
+
 pub(crate) fn normalize(input: &[u8], reading: bool) -> Option<Vec<u8>> {
-    if !reading || input.is_ascii() {
+    if input.is_ascii() {
+        return Some(input.to_vec());
+    }
+    let text = str::from_utf8(input).ok()?;
+    if text.chars().all(|c| unchanged(c, reading)) {
+        return Some(input.to_vec());
+    }
+    normalize_with_utf8proc(text, reading)
+}
+
+fn normalize_with_utf8proc(text: &str, reading: bool) -> Option<Vec<u8>> {
+    let input = text.as_bytes();
+    if !reading {
         return map(input, COMPOSE);
     }
     // Compatibility folding is restricted to runs of half-width kana.
-    let text = str::from_utf8(input).ok()?;
     let mut wide = Vec::new();
     let mut copied = 0;
     let mut chars = text.char_indices().peekable();
@@ -223,6 +243,45 @@ unsafe extern "C" fn catj_normalize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unchanged_scalars_match_utf8proc() {
+        for reading in [false, true] {
+            let mut buf = [0; 4];
+            for c in '\0'..=char::MAX {
+                if unchanged(c, reading) {
+                    let text = c.encode_utf8(&mut buf);
+                    assert_eq!(
+                        normalize(text.as_bytes(), reading),
+                        normalize_with_utf8proc(text, reading),
+                        "U+{:04X}, reading={reading}",
+                        c as u32
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_normalization_matches_utf8proc() {
+        for reading in [false, true] {
+            for text in [
+                "ABC\0日本語、時々ぱーてぃー。",
+                "ぁゖァヶ\u{4e00}\u{9fff}",
+                "か\u{3099}は\u{309a}カ\u{3099}",
+                "\u{3099}が\u{0327}\u{309a}漢",
+                "A\u{030a}あｶﾞヷヾー",
+                "字\u{f900}\u{1100}\u{1161}\u{11a8}字",
+            ] {
+                assert_eq!(
+                    normalize(text.as_bytes(), reading),
+                    normalize_with_utf8proc(text, reading),
+                    "{text:?}, reading={reading}"
+                );
+            }
+            assert!(normalize(&[b'A', 0xe3, 0x81], reading).is_none());
+        }
+    }
 
     #[test]
     fn reading_and_surface_are_distinct() {

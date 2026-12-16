@@ -131,11 +131,14 @@ double ScoreHistoryCandidate(const InputHistorySnapshot& snapshot,
   if (history.empty() || !surface || (prepared && !model)) {
     return std::numeric_limits<double>::quiet_NaN();
   }
-  const double score = prepared
-      ? model->ScoreInputHistory(mode, candidate, *prepared, *surface) : 0.0;
-  // Both strings are validated NFC. Length-aware byte search includes NULs.
-  const bool found = prepared ? prepared->Contains(*surface)
-                              : history.find(*surface) != std::string_view::npos;
+  double score = 0.0;
+  bool found;
+  if (prepared) {
+    score = model->ScoreInputHistoryWithMatch(mode, candidate, *prepared,
+                                              *surface, found);
+  } else {
+    found = history.find(*surface) != std::string_view::npos;
+  }
   if (found && match) *match = std::move(*surface);
   return catj_recurrence(score, prepared != nullptr, found);
 }

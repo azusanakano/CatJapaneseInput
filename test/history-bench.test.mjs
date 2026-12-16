@@ -72,7 +72,7 @@ test('history traces, report and independent CSV verification', {
 const checked = ['engine/engine_converter.cc', 'engine/catj_reranker.cc', 'session/session.cc',
   'session/session_handler.cc', 'catj/catj_context_model.cc', 'win32/catj/input_history.cc'];
 const model = 'catj/catj-model.bin';
-const inputs = [...checked, 'engine/BUILD.bazel', 'session/BUILD.bazel', model];
+const inputs = [...checked, 'engine/BUILD.bazel', 'session/BUILD.bazel', 'version.bzl', model];
 
 for (const root of roots) {
   test(`history adapter isolates and validates the staged tree at ${root}`, t => {
@@ -93,6 +93,9 @@ for (const root of roots) {
     const before = readdirSync(fixture, { recursive: true }).sort();
     assert.throws(() => prepare(fixture, fixture), /outside the source tree/);
     const { src, version, core } = prepare(fixture, tmp);
+    if (/^BUILD_OSS = 6385$/m.test(readFileSync(copy('version.bzl'), 'utf8'))) {
+      assert.equal(version.tag, '6385-rust');
+    }
     if (version.tag.endsWith('-rust')) {
       assert.match(core, /^[a-f0-9]{64}$/);
       assert.ok(readFileSync(join(src, 'session/catj_bench_build.h'), 'utf8').includes(core));
@@ -118,6 +121,10 @@ for (const root of roots) {
       copyFileSync(original(file), copy(file));
     }
     const bytes = readFileSync(copy(model));
+    const corrupt = Buffer.from(bytes);
+    corrupt[0] |= 0x80;
+    writeFileSync(copy(model), corrupt);
+    assert.throws(() => prepare(fixture, tmp), /CATJINT8/);
     for (const mode of [1, 2]) { // conversion only, prediction only
       bytes[80] = mode;
       writeFileSync(copy(model), bytes);

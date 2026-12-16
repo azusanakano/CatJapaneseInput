@@ -81,6 +81,13 @@ function Initialize-CatjPatchTree {
         Copy-Item -LiteralPath (Join-Path $checkout $path) -Destination $copy
         $original[$path] = (Get-FileHash -LiteralPath $copy).Hash
     }
+    # Check all current components together on repeat runs. Older or partial
+    # stages still need the ordered upgrades and individual patch diagnostics.
+    if ($updates.Count -gt 0) {
+        $componentPatches = $patches[0..($components.Count - 1)]
+        git -C $scratch apply --check --reverse @componentPatches 2>$null
+        if ($LASTEXITCODE -eq 0) { return }
+    }
     foreach ($update in $updates) {
         $patch = Join-Path $PSScriptRoot "catj-$update.patch"
         git -C $scratch apply --check --whitespace=error $patch 2>$null

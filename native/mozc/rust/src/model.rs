@@ -308,9 +308,15 @@ impl Model {
         Some(sum.finish(self.embedding.scale))
     }
 
-    fn score(&self, mode: u8, candidate: &Candidate, lines: &[Line], earlier: &str) -> Option<f64> {
+    fn score(
+        &self,
+        mode: u8,
+        candidate: &Candidate,
+        lines: &[Line],
+        earlier: &str,
+    ) -> Option<(f64, bool)> {
         if self.modes & mode == 0 {
-            return Some(0.0);
+            return Some((0.0, false));
         }
         let head = match mode {
             CONVERSION => &self.conversion,
@@ -335,6 +341,7 @@ impl Model {
             input[offset..offset + EMBEDDING].copy_from_slice(&self.embed(field)?);
         }
         let earlier_match = earlier.contains(candidate.surface);
+        let mut any_match = earlier_match;
         let flag = |value: bool| f64::from(u8::from(value));
         for (i, line) in lines.iter().take(self.line_count).enumerate() {
             let out = &mut input[i * EMBEDDING..(i + 1) * EMBEDDING];
@@ -345,6 +352,7 @@ impl Model {
             let matched = line.has_text
                 && ((earlier_match && i + 1 < lines.len())
                     || line.text.contains(candidate.surface));
+            any_match |= matched;
             let start = flags + i * 5;
             input[start..start + 5].copy_from_slice(&[
                 flag(line.has_text),
@@ -373,7 +381,7 @@ impl Model {
         ]);
         let first = self.first.apply(input, &self.first_bias);
         let second = self.second.apply(&first, &self.second_bias);
-        Some(head.scale * dot(&second, &head.values))
+        Some((head.scale * dot(&second, &head.values), any_match))
     }
 }
 
@@ -470,13 +478,14 @@ unsafe extern "C" fn catj_model_history_free(history: *mut History) {
 }
 
 #[no_mangle]
-unsafe extern "C" fn catj_model_score(
+unsafe extern "C" fn catj_model_score_with_match(
     model: *const Model,
     mode: u8,
     candidate: *const ModelFeatures,
     lines: *const ModelLine,
     count: usize,
     history: *const History,
+    matched: *mut bool,
 ) -> f64 {
     guard(None, || {
         let model = model.as_ref()?;
@@ -519,7 +528,14 @@ unsafe extern "C" fn catj_model_score(
         };
         if let Some(history) = history.as_ref() {
             let earlier = &history.text[..history.earlier_end];
-            return model.score(mode, &candidate, &history.lines(), earlier);
+            let (score, found) = model.score(mode, &candidate, &history.lines(), earlier)?;
+            if let Some(matched) = matched.as_mut() {
+                // Earlier text and the three slots cover everything except
+                // their separators. Only a multiline surface can span one.
+                *matched =
+                    found || (surface.contains(line_break) && history.text.contains(surface));
+            }
+            return Some(score);
         }
         if count > model.line_count {
             return None;
@@ -539,7 +555,9 @@ unsafe extern "C" fn catj_model_score(
                 cached: None,
             };
         }
-        model.score(mode, &candidate, &live[..count], "")
+        model
+            .score(mode, &candidate, &live[..count], "")
+            .map(|s| s.0)
     })
     .unwrap_or(f64::NAN)
 }
@@ -736,16 +754,21 @@ mod tests {
             };
             assert_eq!(
                 model.score(CONVERSION, &candidate, &history.lines(), earlier),
-                Some(3.0)
+                Some((3.0, true))
             );
             assert_eq!(
                 model.score(PREDICTION, &candidate, &history.lines(), earlier),
-                Some(-3.0)
+                Some((-3.0, true))
             );
             candidate.surface = "果物";
             assert_eq!(
                 model.score(CONVERSION, &candidate, &history.lines(), earlier),
-                Some(4.0)
+                Some((4.0, true))
+            );
+            candidate.surface = "米";
+            assert_eq!(
+                model.score(CONVERSION, &candidate, &history.lines(), earlier),
+                Some((0.0, false))
             );
             candidate.costs = Some((f64::NAN, 0.0));
             assert!(model

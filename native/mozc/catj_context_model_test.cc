@@ -20,6 +20,7 @@ using mozc::catj::CandidateFeatures;
 using mozc::catj::ContextModel;
 using mozc::catj::ContextText;
 using mozc::catj::ExtractCaretContext;
+using mozc::catj::InputHistorySnapshot;
 using mozc::catj::Mode;
 using mozc::catj::NormalizeNfc;
 using mozc::catj::NormalizeReading;
@@ -126,6 +127,41 @@ void CheckInputHistory(const ContextModel& model) {
   }
 }
 
+void CheckPreparedRecurrence(const std::shared_ptr<const ContextModel>& model) {
+  for (const auto* separator : {"\r", "\n", "\r\n", "\u0085", "\u2028", "\u2029"}) {
+    const std::string across = std::string("前") + separator + "後";
+    const InputHistorySnapshot snapshot(across + "\n魚\n" + std::string("紙\0が", 7));
+    const auto prepared = snapshot.Prepare(model);
+    Check(prepared != nullptr, "cannot prepare recurrence fixture");
+    CandidateFeatures candidate = {.segment_reading = "が", .candidate_reading = "が"};
+    std::string match;
+    for (const std::string_view term : std::array<std::string_view, 8>{
+             "前", "後", "魚", across, "魚\n紙", std::string_view("紙\0か\u3099", 10),
+             std::string_view("紙\0神", 7), "米"}) {
+      candidate.candidate_value = term;
+      const auto nfc = NormalizeNfc(term);
+      Check(nfc.has_value(), "invalid recurrence fixture");
+      const bool found = snapshot.normalized().find(*nfc) != std::string_view::npos;
+      for (const auto mode : {Mode::kConversion, Mode::kPrediction}) {
+        const double score = model->ScoreInputHistory(mode, candidate, *prepared);
+        const double actual = ScoreHistoryCandidate(
+            snapshot, model.get(), prepared.get(), mode, candidate, &match);
+        Check(actual == score + (found ? 0.25 : 0.0) &&
+                  match == (found ? *nfc : std::string()),
+              "prepared recurrence disagrees with full NFC search");
+      }
+    }
+    candidate.candidate_value = "魚";
+    candidate.segment_reading = {};
+    Check(std::isnan(ScoreHistoryCandidate(snapshot, model.get(), prepared.get(),
+                                           Mode::kConversion, candidate, &match)) &&
+              match == "魚", "invalid feature changed the recurrence match");
+    Check(std::isnan(ScoreHistoryCandidate(snapshot, nullptr, prepared.get(),
+                                           Mode::kConversion, candidate, &match)) &&
+              match.empty(), "prepared history accepted a missing model");
+  }
+}
+
 int Run(const std::filesystem::path& path) {
   std::ifstream input(path, std::ios::binary);
   Check(input.is_open(), "cannot open model fixture");
@@ -143,7 +179,7 @@ int Run(const std::filesystem::path& path) {
             model->Trained(Mode::kPrediction),
         "valid blob rejected");
   CheckInputHistory(*model);
-  using mozc::catj::InputHistorySnapshot;
+  CheckPreparedRecurrence(model);
   const InputHistorySnapshot snapshot("魚\nか\u3099");
   Check(snapshot.normalized() == "魚\nが", "snapshot must normalize NFC");
   const auto first = snapshot.Prepare(model);
@@ -182,6 +218,11 @@ int Run(const std::filesystem::path& path) {
   Check(!ContextModel::Load(std::string_view(bytes).substr(1), hash),
         "truncated blob accepted");
   auto corrupt = bytes;
+  corrupt[80] = 1;
+  const std::shared_ptr<const ContextModel> conversion = ContextModel::Load(corrupt, hash);
+  Check(conversion && !conversion->Trained(Mode::kPrediction),
+        "prediction head should be untrained");
+  CheckPreparedRecurrence(conversion);
   corrupt[80] = 4;
   Check(!ContextModel::Load(corrupt, hash), "unknown head accepted");
   corrupt[80] = 3;

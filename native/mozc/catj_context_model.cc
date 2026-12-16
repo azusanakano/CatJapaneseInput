@@ -1,6 +1,7 @@
 #include "catj_context_model.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <span>
 #include <utility>
@@ -40,9 +41,10 @@ void catj_model_free(Model* model);
 History* catj_model_prepare(const Model* model, Bytes history);
 bool catj_model_history_contains(const History* history, Bytes surface);
 void catj_model_history_free(History* history);
-double catj_model_score(const Model* model, std::uint8_t mode,
-                        const ModelFeatures* candidate, const ModelLine* lines,
-                        std::size_t count, const History* history);
+double catj_model_score_with_match(
+    const Model* model, std::uint8_t mode, const ModelFeatures* candidate,
+    const ModelLine* lines, std::size_t count, const History* history,
+    bool* matched);
 }
 
 }  // namespace rust
@@ -149,10 +151,23 @@ double ContextModel::ScoreInputHistory(
   return ScoreImpl(mode, candidate, {}, history.history_.get(), nfc_surface);
 }
 
+double ContextModel::ScoreInputHistoryWithMatch(
+    Mode mode, const CandidateFeatures& candidate,
+    const PreparedInputHistory& history, std::string_view nfc_surface,
+    bool& matched) const {
+  matched = false;
+  const double score = ScoreImpl(mode, candidate, {}, history.history_.get(),
+                                 nfc_surface, &matched);
+  // An untrained head or invalid feature can skip the model's line searches.
+  if (!Trained(mode) || std::isnan(score)) matched = history.Contains(nfc_surface);
+  return score;
+}
+
 double ContextModel::ScoreImpl(Mode mode, const CandidateFeatures& candidate,
                                std::span<const ContextLine> lines,
                                const rust::History* history,
-                               std::optional<std::string_view> nfc_surface) const {
+                               std::optional<std::string_view> nfc_surface,
+                               bool* matched) const {
   if (!Trained(mode)) return 0;
   rust::ModelFeatures features{};
   features.fields[0] = candidate.segment_reading;
@@ -180,8 +195,9 @@ double ContextModel::ScoreImpl(Mode mode, const CandidateFeatures& candidate,
                   line.state == LineState::kEmpty, line.read_truncated,
                   line.retention_truncated};
   }
-  return rust::catj_model_score(model_.get(), ModeBit(mode), &features,
-                                context.data(), count, history);
+  return rust::catj_model_score_with_match(
+      model_.get(), ModeBit(mode), &features, context.data(), count, history,
+      matched);
 }
 
 }  // namespace mozc::catj

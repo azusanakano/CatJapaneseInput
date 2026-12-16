@@ -334,8 +334,15 @@ fn rank(
             continue;
         }
         considered += 1;
-        let Some(reading) = bounded_feature(unsafe { segment.key.as_slice() }) else {
+        let segment_key = unsafe { segment.key.as_slice() };
+        let Some(reading) = bounded_feature(segment_key) else {
             continue;
+        };
+        // The segment key is already valid and its normalized reading is
+        // necessarily a prefix of itself.
+        let eligible_key = |key: &[u8]| {
+            key == segment_key
+                || bounded_feature(key).is_some_and(|k| !prediction || k.starts_with(&reading))
         };
         let mut result = Promotion {
             segment: index,
@@ -348,10 +355,9 @@ fn rank(
                 return compared;
             }
             let candidate = source.candidate(index, slot);
-            let key = bounded_feature(unsafe { candidate.key.as_slice() });
             if !candidate.single
                 || candidate.partial
-                || !key.is_some_and(|key| !prediction || key.starts_with(&reading))
+                || !eligible_key(unsafe { candidate.key.as_slice() })
                 || bounded_feature(unsafe { candidate.value.as_slice() }).is_none()
             {
                 if slot == normal[0] {

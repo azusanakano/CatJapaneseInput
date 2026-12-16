@@ -4,19 +4,19 @@ CatJapaneseInput は、Windows 11 向けの日本語入力ソフトです。前�
 
 ## ダウンロード
 
-> 下記の配布版 3.35.6383.100 では、入力欄がプライベートに切り替わった直後に、以前の通常欄の判定で入力履歴を参照する可能性があります。修正を反映した [検証用 MSI 3.35.6384.100](dist/CatJapaneseInput-3.35.6384.100/CatJapaneseInput-3.35.6384.100-Windows-x64-unsigned.msi) は、新規インストールと上書き更新の比較が未実施です。[SHA-256](dist/CatJapaneseInput-3.35.6384.100/CatJapaneseInput-3.35.6384.100-Windows-x64-unsigned.msi.sha256)・[レビューへの対応と検証状況](reviews/response-2026-12-16.md)
+> 3.35.6383.100 では、入力欄がプライベートに切り替わった直後に、以前の通常欄の判定で入力履歴を参照する可能性があります。3.35.6385.100 には [6384 の修正](reviews/response-2026-12-16.md)と[候補採点の最適化](reviews/2026-12-17/performance.md)が含まれます。
 
-**[Windows 11（x64）版をダウンロードする](https://github.com/azusanakano/CatJapaneseInput/raw/refs/heads/main/dist/CatJapaneseInput-3.35.6383.100/CatJapaneseInput-3.35.6383.100-Windows-x64-unsigned.msi)**
+**[Windows 11（x64）版 3.35.6385.100 の検証用 MSI](dist/CatJapaneseInput-3.35.6385.100/CatJapaneseInput-3.35.6385.100-Windows-x64-unsigned.msi)** ・ [SHA-256](dist/CatJapaneseInput-3.35.6385.100/CatJapaneseInput-3.35.6385.100-Windows-x64-unsigned.msi.sha256)
 
-バージョンは **3.35.6383.100** です。拡張子が `.msi` のインストール用ファイルがダウンロードされます。ダウンロードが始まらない場合は、ファイルページを開き、右上のダウンロードアイコンを押してください。 [GitHub のファイルページ](https://github.com/azusanakano/CatJapaneseInput/blob/main/dist/CatJapaneseInput-3.35.6383.100/CatJapaneseInput-3.35.6383.100-Windows-x64-unsigned.msi)・[SHA-256 チェックサム](dist/CatJapaneseInput-3.35.6383.100/CatJapaneseInput-3.35.6383.100-Windows-x64-unsigned.msi.sha256)
+GitHub のファイルページが開いた場合は、ダウンロードアイコンを押してください。3.35.6383.100 と 3.35.6384.100 が上書き更新の対象です。MSI の更新設定は確認済みです。実機での新規インストールと上書き更新の比較は未実施です。
 
 お使いの PC が対象か確認するには、スタートメニューから［設定］→［システム］→［バージョン情報］を開きます。［Windows の仕様］に「Windows 11」、［システムの種類］に「x64 ベース プロセッサ」と表示されていれば対象です。 [Microsoft の確認手順](https://support.microsoft.com/ja-jp/windows/experience/find-information-about-your-windows-device)
 
-## インストールする
+## インストール・上書き更新する
 
-1. エクスプローラーを開き、左側の［ダウンロード］をクリックします。
-2. ダウンロードした `CatJapaneseInput-3.35.6383.100-Windows-x64-unsigned.msi` をダブルクリックします。
-3. インストーラーの画面の案内に沿って進め、完了したら閉じます。
+1. 作業中の文書を保存してアプリを閉じます。旧版を先にアンインストールする必要はありません。
+2. ダウンロードした `CatJapaneseInput-3.35.6385.100-Windows-x64-unsigned.msi` をダブルクリックします。
+3. インストーラーの案内に沿って進めます。再起動を求められた場合は Windows を再起動してください。
 
 インストールには管理者権限が必要です。このファイルは未署名のため、Windows に「発行元を確認できません」などと表示される場合があります。
 
@@ -179,17 +179,17 @@ node tools/mozc/export-model.mjs smoke-model.json catj-model.bin
 pwsh -NoProfile -File .\tools\mozc\verify-context-ime.ps1 -MozcCheckout $mozcCheckout -ModelPath .\catj-model.bin -BaselineCheckout $baselineCheckout -BuildMsi
 ```
 
-検証スクリプトは Rust の単体テストを行い、パッケージ用チェックアウトに変更を2回適用します。辞書とモデルの SHA-256 の対応、C++ と Rust の結合、Node.js のテスト、`test/fixtures/mozc-*.tsv` の変換結果を確認します。各 TSV には別々の一時プロファイルを使います。`-BaselineCheckout` は未改修の変換器を使う採取テスト用です。`-BuildMsi` を付けると最後に MSI を作成し、製品名、製品バージョン、x64 の指定、サーバーと両 DLL のファイル名とバージョンを確認して MSI の SHA-256 を表示します。インストールは行いません。
+検証スクリプトは Rust の単体テストを行い、パッケージ用チェックアウトに変更を2回適用します。辞書とモデルの SHA-256 の対応、C++ と Rust の結合、Node.js のテスト、`test/fixtures/mozc-*.tsv` の変換結果を確認します。各 TSV には別々の一時プロファイルを使います。`-BaselineCheckout` は未改修の変換器を使う採取テスト用です。`-BuildMsi` を付けると最後に MSI を作成し、製品名、製品バージョン、x64 の指定、製品の7ファイルの名前とバージョン、旧版の検出範囲と削除の実行順序を確認して MSI の SHA-256 を表示します。インストールは行いません。
 
-配布前には、隔離した Windows 環境を2つ用意します。一方には新しい MSI を新規インストールし、もう一方には 3.35.6383.100 を入れてから同じ新しい MSI で上書き更新します。要求された再起動を済ませ、各環境に配置された `catj_server.exe`、`mozc_tip32.dll`、`mozc_tip64.dll` をそれぞれ別のフォルダーにコピーします。次のコマンドで、3ファイルの版番号と新規・更新後の SHA-256 の一致を確認します。
+配布前には、隔離した Windows 環境で、新規インストールと 3.35.6383.100、3.35.6384.100 からの上書き更新をそれぞれ試します。要求された再起動を済ませ、各環境に配置された `catj_server.exe`、`mozc_tip32.dll`、`mozc_tip64.dll` をそれぞれ別のフォルダーにコピーします。更新元の版ごとに次のコマンドで、3ファイルの版番号と新規・更新後の SHA-256 の一致を確認します。
 
 ```powershell
-pwsh -NoProfile -File .\test\compare-installed-ime.ps1 -FreshDirectory .\fresh -UpgradedDirectory .\upgraded -ExpectedVersion 3.35.6384.100
+pwsh -NoProfile -File .\test\compare-installed-ime.ps1 -FreshDirectory .\fresh -UpgradedDirectory .\upgraded -ExpectedVersion 3.35.6385.100
 ```
 
 Windows の `session_handler_main --test` では、ビルド中の CPU 負荷に左右されず候補順位を検証できるよう、文脈・入力履歴・訂正履歴による採点の時間制限を外します。期限切れ時に元の候補順を保つ動作は C++ のテストで検証します。通常の実行と製品版では従来の時間制限が有効です。
 
-Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381・6382・6383 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、旧版からの更新を試します。
+Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381・6382・6383・6384 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、旧版からの更新を試します。
 
 ### 変換サーバーと入力モジュールの Rust コード
 

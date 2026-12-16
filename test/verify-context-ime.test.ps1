@@ -28,7 +28,7 @@ function Test-InstalledComparison([string] $Tool, [string] $Root) {
             Copy-Item -LiteralPath $Tool -Destination (Join-Path $folder $name)
         }
     }
-    $version = '3.35.6384.100'
+    $version = '3.35.6385.100'
     $results = @(& $compare -FreshDirectory $fresh -UpgradedDirectory $upgraded -ExpectedVersion $version)
     if ($results.Count -ne 3) { throw 'Expected three matching installed files.' }
 
@@ -41,7 +41,7 @@ function Test-InstalledComparison([string] $Tool, [string] $Root) {
         throw "Expected comparison failure matching $Pattern"
     }
     Assert-ComparisonFailure $fresh $version 'distinct'
-    Assert-ComparisonFailure $upgraded '3.35.6383.100' 'version'
+    Assert-ComparisonFailure $upgraded '3.35.6384.100' 'version'
     $dll = Join-Path $upgraded 'mozc_tip32.dll'
     [IO.File]::AppendAllText($dll, 'different bytes, same version')
     Assert-ComparisonFailure $upgraded $version 'SHA-256.*mozc_tip32\.dll'
@@ -86,7 +86,7 @@ Add-Content -LiteralPath (Join-Path $MozcCheckout 'staged') -Value $ModelPath
     [IO.File]::WriteAllText($source, @'
 using System;
 using System.IO;
-[assembly: System.Reflection.AssemblyFileVersion("3.35.6384.100")]
+[assembly: System.Reflection.AssemblyFileVersion("3.35.6385.100")]
 class Tool {
     static int Main(string[] args) {
         string exe = Environment.GetCommandLineArgs()[0];
@@ -170,24 +170,28 @@ class Tool {
         !(Select-String -LiteralPath (Join-Path $root 'log') -SimpleMatch '//:package' -Quiet)) {
         throw 'MSI build or digest missing.'
     }
-    # Simulate a stale DLL in the temporary MSI copy without touching ProductVersion.
-    # Copy-Item preserves the read-only attribute of a Bazel build output.
-    (Get-Item -LiteralPath $msi).IsReadOnly = $false
-    $installer = $db = $view = $null
-    try {
-        $installer = New-Object -ComObject WindowsInstaller.Installer
-        $db = $installer.OpenDatabase($msi, 1)
-        $view = $db.OpenView("UPDATE File SET Version='0.0.0.0' WHERE File='mozc_tip32.dll'")
-        $view.Execute()
-        $view.Close()
-        $db.Commit()
-    } finally {
-        foreach ($item in $view, $db, $installer) {
-            if ($null -ne $item) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($item) }
+    # Change only the temporary MSI copy. Keep ProductVersion intact.
+    function Assert-MsiMutationFails([string] $Sql, [string] $Pattern) {
+        # Copy-Item preserves the read-only attribute of a Bazel build output.
+        (Get-Item -LiteralPath $msi).IsReadOnly = $false
+        $installer = $db = $view = $null
+        try {
+            $installer = New-Object -ComObject WindowsInstaller.Installer
+            $db = $installer.OpenDatabase($msi, 1)
+            $view = $db.OpenView($Sql)
+            $view.Execute()
+            $view.Close()
+            $db.Commit()
+        } finally {
+            foreach ($item in $view, $db, $installer) {
+                if ($null -ne $item) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($item) }
+            }
         }
+        Assert-VerificationFailure $Pattern
+        Copy-Item -LiteralPath $sample.FullName -Destination $msi -Force
     }
-    Assert-VerificationFailure 'mozc_tip32\.dll'
-    Copy-Item -LiteralPath $sample.FullName -Destination $msi -Force
+    Assert-MsiMutationFails "UPDATE File SET Version='0.0.0.0' WHERE File='mozc_tip32.dll'" 'mozc_tip32\.dll'
+    Assert-MsiMutationFails "DELETE FROM Upgrade WHERE ActionProperty='UPGRADING'" 'UPGRADING'
     (Get-Content -LiteralPath $versionFile) -replace '^BUILD_OSS = .*', 'BUILD_OSS = 0' | Set-Content -LiteralPath $versionFile
     Assert-VerificationFailure 'MSI'
     [IO.File]::WriteAllText($dictionary, 'different dictionary')
