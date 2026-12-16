@@ -111,3 +111,18 @@ test('drops a possibly split grapheme at a clipped right edge', () => {
   assert.deepEqual(lines[3], present('箸😀', { readTruncated: true }));
   assert.deepEqual(lines[5], present('猫', { readTruncated: true }));
 });
+
+test('visible lines validate only the acquired 256 UTF-16 units, as in the IME', () => {
+  const edge = '😀'.repeat(128);
+  const lines = extractCaretContext({ visibleContext: [
+    edge + '\n次の行',
+    { text: '猫\n犬', leftClipped: true, rightClipped: true },
+  ] });
+  assert.deepEqual(lines.slice(5), [
+    present('😀'.repeat(127), { readTruncated: true }), unavailable,
+  ]);
+  for (const end of ['\r', '\n', '\u2028', '\u2029']) {
+    const fragment = '猫'.repeat(255) + end + '犬';
+    assert.deepEqual(extractCaretContext({ visibleContext: [fragment] })[5], unavailable);
+  }
+});

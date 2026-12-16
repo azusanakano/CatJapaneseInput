@@ -57,15 +57,28 @@ impl From<&[u8]> for Bytes {
     }
 }
 
-// Keep each owned record and its flat FFI view in the same field order.
+// Use the same fields for owned bytes, borrowed slices and flat C ABI views.
 macro_rules! record {
     ($name:ident, $view:ident, $($field:ident),+) => {
         #[derive(Clone, Debug, Default, PartialEq, Eq)]
-        struct $name { $( $field: Vec<u8> ),+ }
+        struct $name<T = Vec<u8>> { $( $field: T ),+ }
+
+        impl<'a> From<&'a $name> for $name<&'a [u8]> {
+            fn from(value: &'a $name) -> Self {
+                Self { $( $field: value.$field.as_slice() ),+ }
+            }
+        }
 
         #[derive(Clone, Copy)]
         #[repr(C)]
         struct $view { $( $field: Bytes ),+ }
+
+        impl $view {
+            // The caller keeps every nonempty field live for this borrow.
+            unsafe fn borrowed(&self) -> $name<&[u8]> {
+                $name { $( $field: unsafe { self.$field.as_slice() } ),+ }
+            }
+        }
 
         impl From<&$name> for $view {
             fn from(value: &$name) -> Self {
@@ -76,15 +89,6 @@ macro_rules! record {
 }
 
 record!(Segment, SegmentView, reading, value);
-
-impl SegmentView {
-    unsafe fn to_owned_data(&self) -> Segment {
-        Segment {
-            reading: unsafe { self.reading.as_slice() }.to_vec(),
-            value: unsafe { self.value.as_slice() }.to_vec(),
-        }
-    }
-}
 
 record!(
     Correction,

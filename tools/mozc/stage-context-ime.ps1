@@ -57,11 +57,14 @@ function Initialize-CatjPatchTree {
     $updates = @()
     if ($null -ne $model) {
         $components += 'brand', 'context-licenses', 'protocol', 'engine', 'session', 'tsf', 'settings', 'version'
-        $updates = 'upgrade-6381', 'upgrade-6382', 'upgrade-6382-context', 'upgrade-6382-review',
-                   'upgrade-6383', 'upgrade-6383-tracker', 'upgrade-6383-prediction', 'upgrade-6383-segments',
-                   'upgrade-6383-rust', 'upgrade-6383-scoring', 'upgrade-6384'
+        # Upgrades depend on earlier steps within the same build number.
+        $updates = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'catj-upgrades.txt')
     }
-    [string[]] $patches = foreach ($name in $components + $updates) { Join-Path $PSScriptRoot "catj-$name.patch" }
+    [string[]] $patches = foreach ($name in $components + $updates) {
+        $patch = Join-Path $PSScriptRoot "catj-$name.patch"
+        if (!(Test-Path -LiteralPath $patch -PathType Leaf)) { throw "Missing required Mozc patch: $patch" }
+        $patch
+    }
     git -C $scratch init --quiet
     if ($LASTEXITCODE) { throw 'Cannot initialize patch preflight.' }
     Copy-Item -LiteralPath (Join-Path $checkout '.gitattributes') -Destination $scratch

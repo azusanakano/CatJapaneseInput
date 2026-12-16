@@ -18,6 +18,37 @@ function Assert-VerificationFailure([string] $pattern) {
     throw "Expected verification failure matching $pattern"
 }
 
+function Test-InstalledComparison([string] $Tool, [string] $Root) {
+    $compare = Join-Path $PSScriptRoot 'compare-installed-ime.ps1'
+    $fresh = Join-Path $Root 'fresh'
+    $upgraded = Join-Path $Root 'upgraded'
+    foreach ($folder in $fresh, $upgraded) {
+        [void] [IO.Directory]::CreateDirectory($folder)
+        foreach ($name in 'catj_server.exe', 'mozc_tip32.dll', 'mozc_tip64.dll') {
+            Copy-Item -LiteralPath $Tool -Destination (Join-Path $folder $name)
+        }
+    }
+    $version = '3.35.6384.100'
+    $results = @(& $compare -FreshDirectory $fresh -UpgradedDirectory $upgraded -ExpectedVersion $version)
+    if ($results.Count -ne 3) { throw 'Expected three matching installed files.' }
+
+    function Assert-ComparisonFailure([string] $Path, [string] $Expected, [string] $Pattern) {
+        try { & $compare -FreshDirectory $fresh -UpgradedDirectory $Path -ExpectedVersion $Expected | Out-Null }
+        catch {
+            if ($_.Exception.Message -notmatch $Pattern) { throw }
+            return
+        }
+        throw "Expected comparison failure matching $Pattern"
+    }
+    Assert-ComparisonFailure $fresh $version 'distinct'
+    Assert-ComparisonFailure $upgraded '3.35.6383.100' 'version'
+    $dll = Join-Path $upgraded 'mozc_tip32.dll'
+    [IO.File]::AppendAllText($dll, 'different bytes, same version')
+    Assert-ComparisonFailure $upgraded $version 'SHA-256.*mozc_tip32\.dll'
+    Remove-Item -LiteralPath $dll
+    Assert-ComparisonFailure $upgraded $version 'mozc_tip32\.dll'
+}
+
 try {
     $root = $sandbox.FullName
     foreach ($dir in 'tools/mozc', 'test/fixtures', '入力 作業/src/catj', 'baseline',
@@ -55,6 +86,7 @@ Add-Content -LiteralPath (Join-Path $MozcCheckout 'staged') -Value $ModelPath
     [IO.File]::WriteAllText($source, @'
 using System;
 using System.IO;
+[assembly: System.Reflection.AssemblyFileVersion("3.35.6384.100")]
 class Tool {
     static int Main(string[] args) {
         string exe = Environment.GetCommandLineArgs()[0];
@@ -86,6 +118,7 @@ class Tool {
     $tool = Join-Path $root 'bazelisk.exe'
     & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe "/out:$tool" $source
     if ($LASTEXITCODE -ne 0) { throw 'Fixture tool compilation failed.' }
+    Test-InstalledComparison $tool $root
     foreach ($name in 'cargo.exe', 'node.exe', 'out/session/session_handler_main.exe', 'out/catj/context_model_probe.exe') {
         Copy-Item -LiteralPath $tool -Destination (Join-Path $root $name)
     }

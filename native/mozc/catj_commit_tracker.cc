@@ -63,11 +63,13 @@ struct CommitTracker::Storage {
     previous.emplace<0>();
   }
 
-  uint64_t Prepare(uint64_t generation, int32_t revision) {
+  Slot& Prepare(uint64_t generation, int32_t revision, uint64_t& id) {
     bool reset = false;
-    const auto id = rust::catj_tracker_prepare(&tracker, generation, revision, &reset);
+    id = rust::catj_tracker_prepare(&tracker, generation, revision, &reset);
     if (reset) Clear();
-    return id;
+    auto& slot = Get(id);
+    slot.record.generation = generation;
+    return slot;
   }
 };
 
@@ -82,13 +84,15 @@ CommitTracker& CommitTracker::operator=(CommitTracker other) noexcept {
   return *this;
 }
 
+CommitTracker::Storage& CommitTracker::EnsureStorage() {
+  if (!storage_) storage_ = std::make_unique<Storage>();
+  return *storage_;
+}
+
 CommitTracker::Confirmed& CommitTracker::Reserve(
     uint64_t generation, int32_t revision,
     std::vector<CommittedSegment>& segments, uint64_t& id) {
-  if (!storage_) storage_ = std::make_unique<Storage>();
-  id = storage_->Prepare(generation, revision);
-  auto& slot = storage_->Get(id);
-  slot.record.generation = generation;
+  auto& slot = EnsureStorage().Prepare(generation, revision, id);
   slot.parts = std::move(segments);
   return slot.record;
 }
@@ -97,10 +101,8 @@ uint64_t CommitTracker::Prepare(
     uint64_t generation, int32_t revision, std::string_view text,
     std::vector<Correction> corrections,
     std::initializer_list<CommittedSegment> segments) {
-  if (!storage_) storage_ = std::make_unique<Storage>();
-  const auto id = storage_->Prepare(generation, revision);
-  auto& slot = storage_->Get(id);
-  slot.record.generation = generation;
+  uint64_t id;
+  auto& slot = EnsureStorage().Prepare(generation, revision, id);
   slot.record.text.assign(text);
   slot.record.corrections = std::move(corrections);
   if (segments.size() == 1) {

@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { extractCaretContext } from '../lib/context.mjs';
 import { evaluateCases } from '../lib/evaluate.mjs';
+import { candidateFeatures, trainingFeatures } from '../lib/model-features.mjs';
 import { loadModel, trainModel } from '../lib/model.mjs';
 
 const dictionarySha256 = 'a'.repeat(64);
@@ -26,6 +27,17 @@ function scores(scorer, sample) {
   return segment.candidates.map((candidate, candidateIndex) =>
     scorer({ sample, segment, segmentIndex: 0, candidate, candidateIndex }, context));
 }
+
+test('grouped training preserves inference features in candidate order', () => {
+  const sample = { ...example('回答を準備する', '回答'), followingContext: '。', visibleContext: ['解凍'] };
+  const segment = sample.segments[0];
+  const lines = extractCaretContext(sample);
+  const candidateIndices = [1, 0];
+  const features = trainingFeatures(sample, { segmentIndex: 0, candidateIndices }, lines);
+  assert.deepEqual(features, candidateIndices.map(candidateIndex => candidateFeatures({
+    sample, segment, segmentIndex: 0, candidate: segment.candidates[candidateIndex], candidateIndex,
+  }, lines)));
+});
 
 test('an INT8 round trip retains the opposite rankings learned from two lines back', () => {
   const surveys = example('アンケートを書いた。\n明日は作業する。\n', '回答');

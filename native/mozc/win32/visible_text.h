@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 
 namespace mozc::win32 {
 
@@ -23,6 +24,8 @@ static_assert(sizeof(POINT) == 8 && sizeof(RECT) == 16);
 
 HWND CatjForegroundRoot(const CatjCaptureTarget& target);
 bool CatjHasLease(const CatjCaptureTarget& target);
+// Borrow a provider's UIA array. Only a single rectangle is usable.
+std::optional<RECT> CatjBoundingRectangle(SAFEARRAY* coordinates);
 
 // Focus and password checks call the provider, which may re-enter the IME or
 // deliver an invalidation. Always check the cheap local conditions again.

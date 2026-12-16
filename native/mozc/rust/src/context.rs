@@ -546,6 +546,23 @@ mod tests {
     }
 
     #[test]
+    fn visible_line_breaks_are_checked_inside_the_utf16_window() {
+        let utf16 = |text: &str| {
+            text.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        let line = visible(&utf16(&("😀".repeat(128) + "\n次の行")), false, false);
+        assert_eq!(line.text, "😀".repeat(127).as_bytes());
+        assert!(line.read_truncated && !line.retention_truncated);
+        for end in ["\r", "\n", "\u{2028}", "\u{2029}"] {
+            let text = "猫".repeat(255) + end + "犬";
+            let invalid = visible(&utf16(&text), true, true);
+            assert!(invalid.text.is_empty() && !invalid.empty && !invalid.read_truncated);
+        }
+    }
+
+    #[test]
     fn malformed_visible_text_does_not_create_an_empty_line() {
         for bytes in [&b"a"[..], b"\n\0", b"\0\xd8"] {
             let line = visible(bytes, false, false);

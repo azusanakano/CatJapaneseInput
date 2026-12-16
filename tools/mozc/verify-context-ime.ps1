@@ -92,6 +92,23 @@ function Invoke-CatjSmokeTests([string] $BinaryDirectory) {
     }
 }
 
+function Read-CatjMsiRow($Database, [string] $Query, [int] $ColumnCount) {
+    # The caller selects a single row by primary key. Return plain strings
+    # so no record or view has to outlive the query.
+    $view = $Database.OpenView($Query)
+    $record = $null
+    try {
+        [void] $view.Execute()
+        $record = $view.Fetch()
+        if (!$record) { throw "Missing MSI row for $Query." }
+        for ($i = 1; $i -le $ColumnCount; ++$i) { $record.StringData($i) }
+    } finally {
+        if ($record) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($record) }
+        try { [void] $view.Close() }
+        finally { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($view) }
+    }
+}
+
 function Test-CatjMsi([string] $BinaryDirectory) {
     $msi = Get-Item -LiteralPath (Join-Path $BinaryDirectory 'win32/installer/CatJapaneseInput64.msi')
     $versionFile = Get-Content -LiteralPath (Join-Path $source 'version.bzl') -Raw
@@ -108,34 +125,14 @@ function Test-CatjMsi([string] $BinaryDirectory) {
         $summary = $db.SummaryInformation(0)
         if ($summary.Property(7) -notlike 'x64;*') { throw 'Expected an x64 package.' }
         foreach ($property in 'ProductName', 'ProductVersion') {
-            $view = $db.OpenView("SELECT Value FROM Property WHERE Property='$property'")
-            $record = $null
-            try {
-                $view.Execute()
-                $record = $view.Fetch()
-                $value = $record.StringData(1)
-            } finally {
-                if ($record) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($record) }
-                $view.Close()
-                [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
-            }
+            $value = Read-CatjMsiRow $db "SELECT Value FROM Property WHERE Property='$property'" 1
             $expected = if ($property -eq 'ProductName') { 'CatJapaneseInput' } else { $version }
             if ($value -cne $expected) { throw "Expected $property $expected, found $value." }
         }
         foreach ($name in 'catj_server.exe', 'mozc_tip32.dll', 'mozc_tip64.dll') {
-            $view = $db.OpenView("SELECT FileName, Version FROM File WHERE File='$name'")
-            $record = $null
-            try {
-                $view.Execute()
-                $record = $view.Fetch()
-                if (!$record -or ($record.StringData(1) -split '\|')[-1] -cne $name -or
-                    $record.StringData(2) -cne $version) {
-                    throw "Expected $name at version $version in the MSI File table."
-                }
-            } finally {
-                if ($record) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($record) }
-                $view.Close()
-                [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+            $fileName, $fileVersion = Read-CatjMsiRow $db "SELECT FileName, Version FROM File WHERE File='$name'" 2
+            if (($fileName -split '\|')[-1] -cne $name -or $fileVersion -cne $version) {
+                throw "Expected $name at version $version in the MSI File table."
             }
         }
     } catch {

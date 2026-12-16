@@ -154,22 +154,10 @@ std::optional<FocusedContent> FindFocusedContent(
 std::optional<RECT> SingleRectangle(const Range& range) {
   SAFEARRAY* raw = nullptr;
   const HRESULT result = range->GetBoundingRectangles(&raw);
-  const auto destroy = [](SAFEARRAY* array) { if (array) SafeArrayDestroy(array); };
-  std::unique_ptr<SAFEARRAY, decltype(destroy)> rectangles(raw, destroy);
-  LONG lower = 0, upper = 0;
-  if (FAILED(result) || !raw || SafeArrayGetDim(raw) != 1 ||
-      FAILED(SafeArrayGetLBound(raw, 1, &lower)) ||
-      FAILED(SafeArrayGetUBound(raw, 1, &upper)) || static_cast<int64_t>(upper) - lower != 3) {
-    return std::nullopt;
-  }
-  std::array<double, 4> values{};
-  for (LONG i = 0; i < 4; ++i) {
-    LONG index = lower + i;
-    if (FAILED(SafeArrayGetElement(raw, &index, &values[i]))) return std::nullopt;
-  }
-  RECT bounds{};
-  if (!catj_visible_rectangle(values.data(), &bounds)) return std::nullopt;
-  return bounds;
+  std::unique_ptr<SAFEARRAY, decltype(&SafeArrayDestroy)> rectangles(
+      raw, SafeArrayDestroy);
+  if (FAILED(result)) return std::nullopt;
+  return CatjBoundingRectangle(rectangles.get());
 }
 
 std::optional<POINT> GetCaret(const FocusedContent& content,
@@ -484,6 +472,30 @@ void ReadVisible(IUIAutomation* uia, IUIAutomationTreeWalker* walker, HWND root,
 }
 
 }  // namespace
+
+std::optional<RECT> CatjBoundingRectangle(SAFEARRAY* coordinates) {
+  // SafeArrayGetElement copies the provider's element size into the destination.
+  VARTYPE type = VT_EMPTY;
+  LONG lower = 0, upper = 0;
+  if (!coordinates || SafeArrayGetDim(coordinates) != 1 ||
+      SafeArrayGetElemsize(coordinates) != sizeof(double) ||
+      FAILED(SafeArrayGetVartype(coordinates, &type)) || type != VT_R8 ||
+      FAILED(SafeArrayGetLBound(coordinates, 1, &lower)) ||
+      FAILED(SafeArrayGetUBound(coordinates, 1, &upper)) ||
+      static_cast<int64_t>(upper) - lower != 3) {
+    return std::nullopt;
+  }
+  std::array<double, 4> values{};
+  for (LONG i = 0; i < 4; ++i) {
+    LONG index = lower + i;
+    if (FAILED(SafeArrayGetElement(coordinates, &index, &values[i]))) {
+      return std::nullopt;
+    }
+  }
+  RECT bounds{};
+  if (!catj_visible_rectangle(values.data(), &bounds)) return std::nullopt;
+  return bounds;
+}
 
 HWND CatjForegroundRoot(const CatjCaptureTarget& target) {
   if (!target.window ||

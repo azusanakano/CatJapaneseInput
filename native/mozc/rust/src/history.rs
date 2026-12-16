@@ -50,9 +50,7 @@ impl Contents {
 
     fn record(&mut self, entry: Correction) {
         let entries = Arc::make_mut(&mut self.corrections);
-        // Views borrow the immutable slice up to, but not through, the edit.
-        let index =
-            unsafe { correction::evict_index(entries.iter().map(CorrectionView::from), &entry) };
+        let index = correction::evict_index(entries.iter().map(Correction::from), &entry);
         if index < entries.len() {
             entries.remove(index);
         }
@@ -84,9 +82,8 @@ impl Contents {
 
     fn encode(&self) -> Vec<u8> {
         // V2 has a little-endian byte count and the same CATJC1 suffix as
-        // the synchronous CorrectionHistory adapter. All views stay live.
-        let entries =
-            unsafe { correction::serialize(self.corrections.iter().map(CorrectionView::from)) };
+        // the synchronous CorrectionHistory adapter.
+        let entries = correction::serialize(self.corrections.iter().map(Correction::from));
         let mut payload = Vec::with_capacity(4 + self.text.len() + entries.len());
         payload.extend_from_slice(&(self.text.len() as u32).to_le_bytes());
         payload.extend_from_slice(self.text.as_bytes());
@@ -439,7 +436,7 @@ unsafe extern "C" fn catj_history_record(
         if state.exited || state.clear_revision != generation {
             return false;
         }
-        let Some(entry) = (unsafe { correction::normalize_view(entry) }) else {
+        let Some(entry) = correction::normalized(unsafe { entry.borrowed() }) else {
             return false;
         };
         state.contents.record(entry);
@@ -526,6 +523,25 @@ mod tests {
             accepted: accepted.to_vec(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn full_history_replaces_the_matching_key_before_evicting_the_oldest() {
+        let mut contents = Contents::default();
+        let entry = |n: usize, accepted: &[u8]| Correction {
+            preceding_reading: n.to_string().into_bytes(),
+            ..change(accepted)
+        };
+        for i in 0..correction::MAX_ENTRIES {
+            contents.record(entry(i, b"B"));
+        }
+        contents.record(entry(1, b"C"));
+        assert_eq!(contents.corrections.len(), correction::MAX_ENTRIES);
+        assert_eq!(contents.corrections[0], entry(0, b"B"));
+        assert_eq!(contents.corrections.last(), Some(&entry(1, b"C")));
+        contents.record(entry(correction::MAX_ENTRIES, b"D"));
+        assert_eq!(contents.corrections.len(), correction::MAX_ENTRIES);
+        assert_eq!(contents.corrections[0], entry(2, b"B"));
     }
 
     #[test]

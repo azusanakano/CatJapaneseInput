@@ -5,7 +5,14 @@ param([Parameter(Mandatory)][string] $MozcCheckout)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$stage = Join-Path $repo 'tools/mozc/stage-context-ime.ps1'
+$tools = Join-Path $repo 'tools/mozc'
+$stage = Join-Path $tools 'stage-context-ime.ps1'
+[string[]] $rollbacks = Get-Content -LiteralPath (Join-Path $tools 'catj-upgrades.txt')
+$registered = foreach ($name in $rollbacks) { "catj-$name.patch" }
+$available = Get-ChildItem -LiteralPath $tools -File -Filter 'catj-upgrade-*.patch' -Name
+$mismatch = Compare-Object $registered $available -CaseSensitive
+if ($mismatch) { throw "Upgrade list and patch files disagree: $($mismatch.InputObject -join ', ')" }
+[array]::Reverse($rollbacks)
 $temp = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())
 $work = New-Item -ItemType Directory -Path (Join-Path $temp ('catj-stage-' + [guid]::NewGuid().ToString('N')))
 $checkout = Join-Path $work.FullName 'mozc'
@@ -110,12 +117,10 @@ try {
     & $stage -MozcCheckout $checkout -ModelPath $model
     Invoke-TestGit diff --exit-code --stat
 
-    # Recreate earlier stages, starting with cached history and copied commit text.
-    $rollbacks = '6384', '6383-scoring', '6383-rust', '6383-segments', '6383-prediction', '6383-tracker', '6383',
-                 '6382-review', '6382-context', '6382', '6381'
+    # Recreate every earlier stage by undoing the production sequence in reverse.
     for ($i = 0; $i -lt $rollbacks.Count; $i++) {
         foreach ($delta in $rollbacks[0..$i]) {
-            Invoke-TestGit apply --reverse (Join-Path $repo "tools/mozc/catj-upgrade-$delta.patch")
+            Invoke-TestGit apply --reverse (Join-Path $tools "catj-$delta.patch")
         }
         & $stage -MozcCheckout $checkout -ModelPath $model
         Invoke-TestGit diff --exit-code --stat

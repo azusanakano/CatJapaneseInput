@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { isProtectedCandidate } from '../../../lib/candidate.mjs';
+import { isPartialCandidate, isProtectedCandidate } from '../../../lib/candidate.mjs';
 
 const native = resolve(import.meta.dirname, '../../../native/mozc');
 const windows = process.platform === 'win32';
@@ -52,8 +52,7 @@ function encode({ segments, focus }) {
   for (const segment of segments) {
     fields.push(segment.reading, Number(!!segment.fixed), segment.candidates.length);
     for (const c of segment.candidates) {
-      const partial = c.consumption === 'partial' || c.attributes?.includes('PARTIALLY_KEY_CONSUMED');
-      fields.push(c.reading, c.value, Number(isProtectedCandidate(c)), Number(!!partial),
+      fields.push(c.reading, c.value, Number(isProtectedCandidate(c)), Number(isPartialCandidate(c)),
         c.convertedSegmentCount ?? 0);
     }
   }

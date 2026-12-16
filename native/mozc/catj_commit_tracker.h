@@ -111,9 +111,10 @@ class CommitTracker {
   void Reset();
 
  private:
+  struct Storage;
+  Storage& EnsureStorage();
   Confirmed& Reserve(uint64_t generation, int32_t revision,
                      std::vector<CommittedSegment>& segments, uint64_t& id);
-  struct Storage;
   std::unique_ptr<Storage> storage_;
 };
 

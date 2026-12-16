@@ -53,23 +53,30 @@ pub(crate) fn context(reading: &[u8], preceding: &[u8], following: &[u8]) -> Opt
     })
 }
 
-fn normalized(
-    reading: &[u8],
-    rejected: &[u8],
-    accepted: &[u8],
-    preceding: &[u8],
-    following: &[u8],
-    original_head: &[u8],
-) -> Option<Correction> {
-    let mut result = context(reading, preceding, following)?;
-    result.rejected = field(rejected, false)?;
-    result.accepted = field(accepted, false)?;
+impl<T: AsRef<[u8]>> Correction<T> {
+    fn key(&self) -> [&[u8]; 3] {
+        [
+            self.reading.as_ref(),
+            self.preceding_reading.as_ref(),
+            self.following_reading.as_ref(),
+        ]
+    }
+}
+
+pub(crate) fn normalized(entry: Correction<&[u8]>) -> Option<Correction> {
+    let mut result = context(
+        entry.reading,
+        entry.preceding_reading,
+        entry.following_reading,
+    )?;
+    result.rejected = field(entry.rejected, false)?;
+    result.accepted = field(entry.accepted, false)?;
     if result.rejected == result.accepted {
         return None;
     }
-    if !original_head.is_empty() {
+    if !entry.original_head.is_empty() {
         // A → B → C should apply to A. Reverting to A instead records B → A.
-        let original = field(original_head, false)?;
+        let original = field(entry.original_head, false)?;
         if original != result.accepted {
             result.rejected = original;
         }
@@ -77,9 +84,9 @@ fn normalized(
     Some(result)
 }
 
-pub(crate) fn find_retyped_correction(
-    original: &[Segment],
-    replacement: &[Segment],
+fn find_retyped_correction(
+    original: &[Segment<&[u8]>],
+    replacement: &[Segment<&[u8]>],
     mut offset_utf16: usize,
 ) -> Option<Correction> {
     if replacement.is_empty() {
@@ -87,7 +94,7 @@ pub(crate) fn find_retyped_correction(
     }
     let start = original.len().checked_sub(replacement.len())?;
     for part in &original[..start] {
-        let value = str::from_utf8(&part.value).ok()?;
+        let value = str::from_utf8(part.value).ok()?;
         offset_utf16 = offset_utf16.checked_sub(value.encode_utf16().count())?;
     }
     if offset_utf16 != 0 {
@@ -98,12 +105,12 @@ pub(crate) fn find_retyped_correction(
     for (i, after) in replacement.iter().enumerate() {
         let index = start + i;
         let before = &original[index];
-        let reading = field(&before.reading, true)?;
-        if field(&after.reading, true)? != reading {
+        let reading = field(before.reading, true)?;
+        if field(after.reading, true)? != reading {
             return None;
         }
-        let rejected = field(&before.value, false)?;
-        let accepted = field(&after.value, false)?;
+        let rejected = field(before.value, false)?;
+        let accepted = field(after.value, false)?;
         if rejected == accepted {
             continue;
         }
@@ -116,11 +123,11 @@ pub(crate) fn find_retyped_correction(
             accepted,
             preceding_reading: original[..index]
                 .last()
-                .map(|s| s.reading.clone())
+                .map(|s| s.reading.to_vec())
                 .unwrap_or_default(),
             following_reading: original
                 .get(index + 1)
-                .map(|s| s.reading.clone())
+                .map(|s| s.reading.to_vec())
                 .unwrap_or_default(),
             ..Correction::default()
         });
@@ -252,19 +259,18 @@ pub(crate) fn deserialize(bytes: &[u8]) -> Option<Vec<Correction>> {
     }
     let mut entries = Vec::with_capacity(count);
     for _ in 0..count {
-        let entry = normalized(
-            read_field(&mut bytes, MAX_FIELD)?,
-            read_field(&mut bytes, MAX_FIELD)?,
-            read_field(&mut bytes, MAX_FIELD)?,
-            read_field(&mut bytes, MAX_ANCHOR)?,
-            read_field(&mut bytes, MAX_ANCHOR)?,
-            &[],
-        )?;
-        if entries.iter().any(|saved: &Correction| {
-            saved.reading == entry.reading
-                && saved.preceding_reading == entry.preceding_reading
-                && saved.following_reading == entry.following_reading
-        }) {
+        let entry = normalized(Correction {
+            reading: read_field(&mut bytes, MAX_FIELD)?,
+            rejected: read_field(&mut bytes, MAX_FIELD)?,
+            accepted: read_field(&mut bytes, MAX_FIELD)?,
+            preceding_reading: read_field(&mut bytes, MAX_ANCHOR)?,
+            following_reading: read_field(&mut bytes, MAX_ANCHOR)?,
+            original_head: &[],
+        })?;
+        if entries
+            .iter()
+            .any(|saved: &Correction| saved.key() == entry.key())
+        {
             return None;
         }
         entries.push(entry);
@@ -273,35 +279,20 @@ pub(crate) fn deserialize(bytes: &[u8]) -> Option<Vec<Correction>> {
 }
 
 // Keep the profile worker and the synchronous Mozc adapter on one record
-// format and replacement policy. Views are valid for the duration of the call.
-pub(crate) unsafe fn normalize_view(entry: CorrectionView) -> Option<Correction> {
-    unsafe {
-        normalized(
-            entry.reading.as_slice(),
-            entry.rejected.as_slice(),
-            entry.accepted.as_slice(),
-            entry.preceding_reading.as_slice(),
-            entry.following_reading.as_slice(),
-            entry.original_head.as_slice(),
-        )
-    }
-}
-
-pub(crate) unsafe fn evict_index(
-    mut entries: impl ExactSizeIterator<Item = CorrectionView>,
+// format and replacement policy, regardless of which side owns the strings.
+pub(crate) fn evict_index<'a>(
+    mut entries: impl ExactSizeIterator<Item = Correction<&'a [u8]>>,
     entry: &Correction,
 ) -> usize {
     let len = entries.len();
     entries
-        .position(|saved| unsafe {
-            saved.reading.as_slice() == entry.reading
-                && saved.preceding_reading.as_slice() == entry.preceding_reading
-                && saved.following_reading.as_slice() == entry.following_reading
-        })
+        .position(|saved| saved.key() == entry.key())
         .unwrap_or(if len == MAX_ENTRIES { 0 } else { len })
 }
 
-pub(crate) unsafe fn serialize(entries: impl ExactSizeIterator<Item = CorrectionView>) -> Vec<u8> {
+pub(crate) fn serialize<'a>(
+    entries: impl ExactSizeIterator<Item = Correction<&'a [u8]>>,
+) -> Vec<u8> {
     let mut bytes = FORMAT.to_vec();
     bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
     for entry in entries {
@@ -312,7 +303,6 @@ pub(crate) unsafe fn serialize(entries: impl ExactSizeIterator<Item = Correction
             entry.preceding_reading,
             entry.following_reading,
         ] {
-            let value = unsafe { value.as_slice() };
             bytes.extend_from_slice(&(value.len() as u16).to_le_bytes());
             bytes.extend_from_slice(value);
         }
@@ -333,10 +323,13 @@ unsafe extern "C" fn catj_correction_record(
     emit: Emit,
 ) -> usize {
     guard(len, || unsafe {
-        let Some(entry) = normalize_view(entry) else {
+        let Some(entry) = normalized(entry.borrowed()) else {
             return len;
         };
-        let evict = evict_index(slice(entries, len).iter().copied(), &entry);
+        let evict = evict_index(
+            slice(entries, len).iter().map(|item| item.borrowed()),
+            &entry,
+        );
         emit(output, (&entry).into());
         evict
     })
@@ -350,7 +343,7 @@ unsafe extern "C" fn catj_correction_serialize(
     emit: extern "C" fn(*mut c_void, Bytes),
 ) {
     guard((), || unsafe {
-        let bytes = serialize(slice(entries, len).iter().copied());
+        let bytes = serialize(slice(entries, len).iter().map(|item| item.borrowed()));
         emit(output, bytes.as_slice().into());
     });
 }
@@ -386,7 +379,7 @@ unsafe extern "C" fn catj_correction_retyped(
         let collect = |data, len| {
             slice::<SegmentView>(data, len)
                 .iter()
-                .map(|part| part.to_owned_data())
+                .map(|part| part.borrowed())
                 .collect::<Vec<_>>()
         };
         if let Some(change) = find_retyped_correction(
@@ -459,9 +452,40 @@ mod tests {
         assert_eq!(entry.accepted, b"B");
         assert_eq!(entry.preceding_reading, b"xy");
         assert_eq!(entry.following_reading, b"z");
+        assert_eq!(serialize(entries.iter().map(Correction::from)), bytes);
         for end in 0..bytes.len() {
             assert!(deserialize(&bytes[..end]).is_none());
         }
+    }
+
+    #[test]
+    fn catjc1_rejects_keys_that_collide_after_normalization() {
+        let first = Correction {
+            reading: "カナ".as_bytes().to_vec(),
+            rejected: b"A".to_vec(),
+            accepted: b"B".to_vec(),
+            preceding_reading: "ｶﾞ".as_bytes().to_vec(),
+            following_reading: "ヨ".as_bytes().to_vec(),
+            ..Default::default()
+        };
+        let mut second = Correction {
+            reading: "かな".as_bytes().to_vec(),
+            rejected: b"B".to_vec(),
+            accepted: b"C".to_vec(),
+            preceding_reading: "が".as_bytes().to_vec(),
+            following_reading: "よ".as_bytes().to_vec(),
+            ..Default::default()
+        };
+        let decode = |other: &Correction| {
+            let bytes = serialize([&first, other].into_iter().map(Correction::from));
+            deserialize(&bytes)
+        };
+        assert!(decode(&second).is_none());
+        second.following_reading.clear();
+        assert_eq!(decode(&second).unwrap().len(), 2);
+        second.following_reading = "よ".as_bytes().to_vec();
+        second.preceding_reading.clear();
+        assert_eq!(decode(&second).unwrap().len(), 2);
     }
 
     #[test]
@@ -579,17 +603,17 @@ mod tests {
     fn suffix_alignment_counts_utf16_code_units() {
         let original = [
             Segment {
-                reading: b"cat".to_vec(),
-                value: "🐈".as_bytes().to_vec(),
+                reading: b"cat".as_slice(),
+                value: "🐈".as_bytes(),
             },
             Segment {
-                reading: b"x".to_vec(),
-                value: b"A".to_vec(),
+                reading: b"x",
+                value: b"A",
             },
         ];
         let replacement = [Segment {
-            reading: b"x".to_vec(),
-            value: b"B".to_vec(),
+            reading: b"x".as_slice(),
+            value: b"B",
         }];
         assert!(find_retyped_correction(&original, &replacement, 1).is_none());
         let change = find_retyped_correction(&original, &replacement, 2).unwrap();

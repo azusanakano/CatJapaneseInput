@@ -1,6 +1,6 @@
 import { isSingleSegmentCandidate } from '../../../lib/candidate.mjs';
 import { normalizeReading } from '../../../lib/context.mjs';
-import { evaluateCases } from '../../../lib/evaluate.mjs';
+import { assessCandidates } from '../../../lib/evaluate.mjs';
 import { productScoring } from '../../../lib/product.mjs';
 import { rankCase } from '../../../lib/ranking.mjs';
 
@@ -131,16 +131,13 @@ function measure({ segments, focus, target }, order, operationLimit) {
   });
   const expected = nfc(target);
   const ranked = segments.with(focus, { ...segment, candidates });
-  const gold = ranked.map((s, i) => i === focus ? expected : s.candidates[0].value);
-  // baseline on the supplied order reuses the existing full-text checks,
-  // Down/Right/Enter policy and failure cap without reapplying --product.
-  const result = evaluateCases([{ mode: 'conversion', segments: ranked, targets: [gold] }],
-    { operationLimit }).conversion.baseline;
+  const gold = ranked.map((s, i) => i === focus ? expected : s.candidates[0].value).join('');
+  const result = assessCandidates(ranked, [gold], 'conversion', operationLimit);
   const slot = candidates.findIndex((c, i) => c.value === expected && (!segment.fixed || i === 0) &&
     isSingleSegmentCandidate(c) && !c.attributes?.includes('COMMAND_CANDIDATE'));
   return {
-    first: segment.candidates[order[0]].value, correct: !!result.firstCorrect, rank: slot < 0 ? null : slot + 1,
-    operations: result.totalOperations, completed: !!result.completed,
+    first: segment.candidates[order[0]].value, correct: result.firstCorrect, rank: slot < 0 ? null : slot + 1,
+    operations: result.operations, completed: result.completed,
   };
 }
 
