@@ -5,40 +5,38 @@
 #include <uiautomationclient.h>
 #include <wil/com.h>
 
-#include <functional>
-#include <atomic>
-#include <memory>
-#include <optional>
-
-#include "protocol/commands.pb.h"
+#include <cstdint>
 
 namespace mozc::win32 {
 
-// A UIA provider's text is reusable only while the host retains native focus.
-HWND CatjForegroundRoot(const commands::CatjCaptureAnchor& anchor);
-
-struct CatjCaptureResult {
-  commands::Context text;
-  std::optional<POINT> caret;
+// Mirror visible.rs. No protobuf, COM or client-owned text crosses threads.
+struct CatjCaptureTarget {
+  uint64_t session, window, lease;
+  int32_t revision;
+  uint32_t process, thread;
+  POINT caret;
+  bool has_caret, include_visible;
 };
+static_assert(sizeof(CatjCaptureTarget) == 48);
+static_assert(sizeof(POINT) == 8 && sizeof(RECT) == 16);
 
-// The caller supplies a cancellation check used before calling GetText.
-// All provider references belong to the worker apartment.
+HWND CatjForegroundRoot(const CatjCaptureTarget& target);
+bool CatjHasLease(const CatjCaptureTarget& target);
+
+// The Rust reader passes a borrowed output handle for this call. All UIA
+// objects, including the event registrations, stay on the COM apartment.
 class CatjVisibleText {
  public:
-  CatjVisibleText(IUIAutomation* automation,
-                  std::shared_ptr<std::atomic<uint64_t>> events);
+  explicit CatjVisibleText(IUIAutomation* automation);
   ~CatjVisibleText();
-  std::optional<CatjCaptureResult> Capture(
-      const commands::CatjCaptureAnchor& anchor, bool include_visible,
-      bool new_target, const std::function<bool()>& current);
+  bool Capture(const CatjCaptureTarget& target, uint64_t generation,
+               bool new_target, void* result);
   void Reset();
 
  private:
   wil::com_ptr_nothrow<IUIAutomation> automation_;
   wil::com_ptr_nothrow<IUIAutomationElement> edit_;
   wil::com_ptr_nothrow<IUIAutomationElement> document_;
-  std::shared_ptr<std::atomic<uint64_t>> events_;
 };
 
 }  // namespace mozc::win32

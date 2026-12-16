@@ -22,6 +22,8 @@ node tools/benchmarks/history/build.mjs C:\src\mozc-catj --jobs=2
 
 Rust 移行後のツリーでは `CatjHistoryBench-6383-rust.exe` を使います。準備時に `catj_core.lib` の SHA-256 を測定用ビルド情報に含め、コピー先との一致を確認します。Rust のコードを変えた場合は、モデル付きのステージングからやり直します。
 
+[文脈と候補順位の Rust 移行](rust-native-6383.md)後も、候補の採点時に実際に使われた時計の判定と得点を記録します。訂正照合の期限判定とは区別します。同梱の utf8proc は Cargo でビルドされ、変換サーバー用のライブラリに含まれます。
+
 書き込み可能なローカルフォルダーに EXE を置き、そこで PowerShell を開きます。開発版または 6380 版を使う場合は、生成した EXE の名前に読み替えます。
 
 ```powershell
@@ -82,6 +84,8 @@ node tools/benchmarks/history/check-results.mjs C:\bench\run-A C:\bench\run-B
 ### 指標の読み方
 
 採点予算は製品の `2,000 + floor(6,000 × 正規化前の採用履歴バイト数 / 32,768)` µs です。時間制限を延長したり、テスト用の無期限指定を使ったりしません。
+
+履歴を再利用する版では、予測候補が2件未満で文脈表示の要求がないとき、履歴の正規化とモデルの準備を省きます。履歴がある場合でも `snapshot_bytes` は取得した履歴のサイズ、`used_bytes` は0、`observed_budget_us` は2,000、理由は `no_comparable_pair` になります。候補を比較する場合は履歴が変わらない限り正規化結果を共有し、同じモデルの準備結果も再利用します。`history_prepared` はその要求で推論に使える準備結果が得られたことを示し、新規計算と再利用を含みます。
 
 | 履歴 | バイト数 | 名目の採点予算 |
 |---:|---:|---:|

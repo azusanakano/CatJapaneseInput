@@ -4,15 +4,10 @@
 #include <uiautomationclient.h>
 #include <wil/com.h>
 
-#include <atomic>
-#include <chrono>
-#include <condition_variable>
-#include <cstdlib>
-#include <memory>
+#include <cstddef>
+#include <cstdint>
 #include <mutex>
-#include <optional>
 #include <thread>
-#include <utility>
 
 #include "win32/catj/capture_lease.h"
 #include "win32/catj/visible_text.h"
@@ -20,217 +15,136 @@
 namespace mozc::win32 {
 namespace {
 
-using Clock = std::chrono::steady_clock;
-using namespace std::chrono_literals;
+using Target = CatjCaptureTarget;
 
-struct Request {
-  uint64_t session;
-  int32_t focus_revision;
-  commands::CatjCaptureAnchor anchor;
-  bool include_visible;
-  uint64_t generation;
-  Clock::time_point created;
+// Callbacks and flat types mirror rust/src/visible.rs. A blocked UIA call
+// belongs to this MTA and never holds the Rust worker's pending-request lock.
+struct Reader {
+  void* object;
+  void (*reset)(void*);
+  bool (*foreground)(const Target*);
+  bool (*leased)(const Target*);
+  bool (*read)(void*, const Target*, uint64_t, bool, void*);
 };
-
-bool Matches(const Request& request, uint64_t session, int32_t focus_revision,
-             const commands::CatjCaptureAnchor& anchor, bool include_visible) {
-  return request.session == session && request.focus_revision == focus_revision &&
-         request.include_visible == include_visible &&
-         request.anchor.focus_window() == anchor.focus_window() &&
-         request.anchor.thread_id() == anchor.thread_id() &&
-         request.anchor.process_id() == anchor.process_id() &&
-         request.anchor.document_generation() == anchor.document_generation();
+enum class Field : uint8_t {
+  kNormal, kPreceding, kCaretContext, kFollowing, kFirst, kSecond,
+};
+using Store = void (*)(void*, Field, const uint16_t*, std::size_t, bool, bool);
+extern "C" {
+void catj_capture_schedule(const Target*);
+void catj_capture_discard(uint64_t session);
+void catj_capture_run(const Reader*);
+void catj_capture_merge(const Target*, uint32_t dpi, bool has_before,
+                        bool has_after, void* context, Store);
 }
 
-bool HasLease(const commands::CatjCaptureAnchor& anchor) {
-  const uint64_t lease = anchor.document_generation();
-  if (!lease || lease > UINTPTR_MAX) return false;
-  const HWND focus = reinterpret_cast<HWND>(static_cast<uintptr_t>(anchor.focus_window()));
-  return reinterpret_cast<uintptr_t>(GetPropW(focus, kCatjCaptureLease)) == lease;
+Target MakeTarget(uint64_t session, int32_t revision,
+                  const commands::CatjCaptureAnchor& anchor,
+                  bool include_visible) {
+  return {session, anchor.focus_window(), anchor.document_generation(),
+          revision, anchor.process_id(), anchor.thread_id(),
+          {anchor.caret_x(), anchor.caret_y()},
+          anchor.has_caret_x() && anchor.has_caret_y(), include_visible};
 }
 
-struct Snapshot {
-  CatjCaptureResult captured;
-  Clock::time_point expiry;
-  uint64_t events;
-};
-
-class Worker {
- public:
-  Worker() {
-    // The worker belongs to the converter process for its entire lifetime.
-    // No foreground thread joins a blocked accessibility provider.
-    std::thread([this] { Run(); }).detach();
-  }
-
-  void Schedule(uint64_t session, int32_t focus_revision,
-                const commands::CatjCaptureAnchor& anchor, bool include_visible) {
-    const std::lock_guard lock(mutex_);
-    if (pending_ && Matches(*pending_, session, focus_revision, anchor,
-                            include_visible)) {
-      pending_->anchor = anchor;
+void StoreField(void* output, Field field, const uint16_t* text,
+                std::size_t length, bool left, bool right) {
+  auto& context = *static_cast<commands::Context*>(output);
+  const auto* bytes = length ? reinterpret_cast<const char*>(text) : "";
+  const auto size = length * sizeof(uint16_t);
+  switch (field) {
+    case Field::kNormal:
+      context.set_input_field_type(commands::Context::NORMAL);
+      return;
+    case Field::kPreceding:
+      context.set_catj_preceding_utf16le(bytes, size);
+      context.set_catj_left_clipped(left);
+      return;
+    case Field::kCaretContext:
+      context.mutable_catj_caret_context()->set_version(1);
+      return;
+    case Field::kFollowing: {
+      auto* data = context.mutable_catj_caret_context();
+      data->set_following_utf16le(bytes, size);
+      data->set_right_clipped(right);
       return;
     }
-    ready_.reset();
-    pending_ = Request{session, focus_revision, anchor, include_visible,
-                       generation_.fetch_add(1) + 1, Clock::now()};
-    wake_.notify_one();
-  }
-
-  void Discard(uint64_t session) {
-    const std::lock_guard lock(mutex_);
-    if (!pending_ || (session != 0 && pending_->session != session)) return;
-    ++generation_;
-    pending_.reset();
-    ready_.reset();
-    wake_.notify_one();
-  }
-
-  void Merge(uint64_t session, int32_t focus_revision, bool include_visible,
-             commands::Context& context) {
-    const auto& anchor = context.catj_capture_anchor();
-    const HWND root = CatjForegroundRoot(anchor);
-    if (!root || !HasLease(anchor)) return;
-    const std::unique_lock lock(mutex_, std::try_to_lock);
-    if (!lock || !pending_ || !ready_ ||
-        !Matches(*pending_, session, focus_revision, anchor, include_visible) ||
-        Clock::now() >= ready_->expiry || ready_->events != events_->load()) {
+    case Field::kFirst:
+    case Field::kSecond: {
+      auto* data = context.mutable_catj_caret_context();
+      auto* fragment = field == Field::kFirst ? data->mutable_nearby_first()
+                                             : data->mutable_nearby_second();
+      fragment->Clear();
+      fragment->set_utf16le(bytes, size);
+      fragment->set_left_clipped(left);
+      fragment->set_right_clipped(right);
       return;
     }
-    if (const auto point = ready_->captured.caret;
-        point && anchor.has_caret_x() && anchor.has_caret_y()) {
-      const auto dpi = GetDpiForWindow(root);
-      if (std::abs(static_cast<long long>(point->x) - anchor.caret_x()) >
-              MulDiv(56, dpi, 96) ||
-          std::abs(static_cast<long long>(point->y) - anchor.caret_y()) >
-              MulDiv(20, dpi, 96)) {
-        return;
-      }
-    }
-    const auto& source = ready_->captured.text;
-    context.set_input_field_type(commands::Context::NORMAL);
-    if (source.has_catj_preceding_utf16le() && !context.has_catj_preceding_utf16le()) {
-      context.set_catj_preceding_utf16le(source.catj_preceding_utf16le());
-      context.set_catj_left_clipped(source.catj_left_clipped());
-    }
-    if (!source.has_catj_caret_context()) return;
-    const auto& captured = source.catj_caret_context();
-    auto* data = context.mutable_catj_caret_context();
-    data->set_version(1);
-    if (!data->has_following_utf16le() && captured.has_following_utf16le()) {
-      data->set_following_utf16le(captured.following_utf16le());
-      data->set_right_clipped(captured.right_clipped());
-    }
-    if (include_visible && captured.has_nearby_first()) {
-      *data->mutable_nearby_first() = captured.nearby_first();
-      if (captured.has_nearby_second()) {
-        *data->mutable_nearby_second() = captured.nearby_second();
-      }
-    }
   }
+}
 
- private:
-  void Run() {
-    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return;
-    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    RunWithCom();
-    CoUninitialize();
+void RunWithCom() {
+  wil::com_ptr_nothrow<IUIAutomation> automation;
+  if (FAILED(CoCreateInstance(__uuidof(CUIAutomation8), nullptr,
+                              CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&automation)))) return;
+  if (auto timed = automation.try_query<IUIAutomation2>()) {
+    timed->put_ConnectionTimeout(150);
+    timed->put_TransactionTimeout(150);
   }
+  CatjVisibleText reader(automation.get());
+  const Reader callbacks = {
+      &reader,
+      [](void* self) { static_cast<CatjVisibleText*>(self)->Reset(); },
+      [](const Target* target) { return CatjForegroundRoot(*target) != nullptr; },
+      [](const Target* target) { return CatjHasLease(*target); },
+      [](void* self, const Target* target, uint64_t generation,
+         bool new_target, void* result) {
+        return static_cast<CatjVisibleText*>(self)->Capture(
+            *target, generation, new_target, result);
+      }};
+  catj_capture_run(&callbacks);
+}
 
-  void RunWithCom() {
-    wil::com_ptr_nothrow<IUIAutomation> automation;
-    if (FAILED(CoCreateInstance(__uuidof(CUIAutomation8), nullptr,
-                                CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&automation)))) return;
-    if (auto timed = automation.try_query<IUIAutomation2>()) {
-      timed->put_ConnectionTimeout(150);
-      timed->put_TransactionTimeout(150);
-    }
-    CatjVisibleText reader(automation.get(), events_);
-    uint64_t last_target = 0;
-    uint64_t last_active_lease = 0;
-    auto next = Clock::time_point::min();
-    std::unique_lock lock(mutex_);
-    for (;;) {
-      if (!pending_) {
-        lock.unlock();
-        reader.Reset();
-        lock.lock();
-        wake_.wait(lock, [&] { return pending_.has_value(); });
-      }
-      if (pending_->generation == last_target && next > Clock::now()) {
-        wake_.wait_until(lock, next);
-        continue;
-      }
-      const auto request = *pending_;
-      const auto epoch = events_->load();
-      const auto started = Clock::now();
-      lock.unlock();
-      const auto is_current = [&] {
-        return generation_.load() == request.generation;
-      };
-      if (!CatjForegroundRoot(request.anchor) || !HasLease(request.anchor)) {
-        lock.lock();
-        if (pending_ && is_current()) {
-          ready_.reset();
-          // The first key may reach the server before TSF applies its preedit.
-          // Once active, a revoked lease ends the request immediately.
-          if (last_active_lease != request.generation &&
-              Clock::now() < request.created + 240ms &&
-              CatjForegroundRoot(request.anchor)) {
-            wake_.wait_for(lock, 30ms);
-            continue;
-          }
-          pending_.reset();
-        }
-        continue;
-      }
-      last_active_lease = request.generation;
-      const auto current = [&] { return is_current() && HasLease(request.anchor); };
-      auto result = reader.Capture(request.anchor, request.include_visible,
-                                   last_target != request.generation, current);
-      last_target = request.generation;
-      next = Clock::now() + (result ? 225ms : 120ms);
-      lock.lock();
-      if (!pending_ || !is_current()) continue;
-      if (result && current() && epoch == events_->load()) {
-        ready_ = Snapshot{std::move(*result), started + 1s, epoch};
-      } else {
-        ready_.reset();
-      }
-    }
-  }
-
-  std::mutex mutex_;
-  std::condition_variable wake_;
-  std::optional<Request> pending_;
-  std::optional<Snapshot> ready_;
-  std::atomic<uint64_t> generation_ = 0;
-  std::shared_ptr<std::atomic<uint64_t>> events_ =
-      std::make_shared<std::atomic<uint64_t>>(0);
-};
-
-std::atomic<Worker*> worker = nullptr;
+void Run() {
+  if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return;
+  SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  RunWithCom();
+  CoUninitialize();
+}
 
 }  // namespace
+
+bool CatjHasLease(const CatjCaptureTarget& target) {
+  if (!target.lease || target.lease > UINTPTR_MAX) return false;
+  const HWND focus = reinterpret_cast<HWND>(static_cast<uintptr_t>(target.window));
+  return reinterpret_cast<uintptr_t>(GetPropW(focus, kCatjCaptureLease)) == target.lease;
+}
 
 void ScheduleCatjCapture(uint64_t session, int32_t focus_revision,
                          const commands::CatjCaptureAnchor& anchor,
                          bool include_visible) {
-  if (!session || !anchor.document_generation() || !CatjForegroundRoot(anchor)) return;
-  static Worker* const instance = new Worker;
-  worker.store(instance);
-  instance->Schedule(session, focus_revision, anchor, include_visible);
+  const auto target = MakeTarget(session, focus_revision, anchor, include_visible);
+  if (!session || !target.lease || !CatjForegroundRoot(target)) return;
+  // The server never joins a blocked accessibility provider on shutdown.
+  static std::once_flag initialized;
+  std::call_once(initialized, [] { std::thread(Run).detach(); });
+  catj_capture_schedule(&target);
 }
 
 void DiscardCatjCapture(uint64_t session) {
-  if (const auto instance = worker.load()) instance->Discard(session);
+  catj_capture_discard(session);
 }
 
 void MergeCatjCapture(uint64_t session, int32_t focus_revision,
                       bool include_visible, commands::Context& context) {
-  if (const auto instance = worker.load()) {
-    instance->Merge(session, focus_revision, include_visible, context);
-  }
+  const auto target = MakeTarget(session, focus_revision,
+                                 context.catj_capture_anchor(), include_visible);
+  const HWND root = CatjForegroundRoot(target);
+  if (!root || !CatjHasLease(target)) return;
+  catj_capture_merge(&target, target.has_caret ? GetDpiForWindow(root) : 0,
+                     context.has_catj_preceding_utf16le(),
+                     context.catj_caret_context().has_following_utf16le(),
+                     &context, StoreField);
 }
 
 }  // namespace mozc::win32

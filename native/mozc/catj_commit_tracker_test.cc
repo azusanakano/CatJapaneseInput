@@ -115,16 +115,15 @@ void TestOwnsCommitBytes() {
   const auto ready = tracker.TakeReady();
   Require(ready && ready->text == "日本語" && ready->corrections.size() == 1 &&
               ready->corrections[0].accepted == "語",
-          "stack views outlive the caller via Rust-owned copies");
-  // The just-drained choice can now supply scratch buffers. Reuse them for
-  // different fields while another acknowledgement is outstanding.
+          "the session owns copies after the caller's views expire");
+  // Submit different fields while another acknowledgement is outstanding.
   const auto a = tracker.Prepare(1, 42, "雨",
       {{"あめ", "飴", "雨", "そと", "ふる", "あめ"}}, {{"あめ", "雨"}});
   const auto b = tracker.Prepare(1, 42, "紙",
       {{"かみ", "上", "紙"}}, {{"かみ", "紙"}});
   Require(tracker.Confirm(b, 1, 42, "紙", false) && !tracker.TakeReady() &&
               tracker.Confirm(a, 1, 42, "雨", false),
-          "reused choice buffers preserve acknowledgement ordering");
+          "explicit choices preserve acknowledgement ordering");
   const auto first = tracker.TakeReady();
   const auto second = tracker.TakeReady();
   Require(first && second && first->corrections.size() == 1 &&
@@ -134,7 +133,106 @@ void TestOwnsCommitBytes() {
               first->corrections.front().original_head == "あめ" &&
               second->corrections.front().accepted == "紙" &&
               second->corrections.front().original_head.empty(),
-          "choice contents remain independent after recycling");
+          "choice contents remain independent after delivery");
+}
+
+void TestChoiceOwnershipAndRetype() {
+  CommitTracker tracker;
+  const auto before = tracker.Prepare(1, 42, "白い神", {},
+      {{"しろい", "白い"}, {"かみ", "神"}});
+  Require(tracker.Confirm(before, 1, 42, "白い神", false) && tracker.TakeReady(),
+          "prepare a two-segment predecessor");
+  std::vector<mozc::catj::Correction> choices = {
+      {"かみ", "上", "紙", "しろい", "", "髪"}};
+  const auto* original = choices.data();
+  std::vector<mozc::catj::CommittedSegment> parts = {{"しろい", "白い"}, {"かみ", "紙"}};
+  const auto id = tracker.Prepare(1, 42, "白い紙", std::move(choices), parts);
+  parts.clear();
+  auto copy = tracker;
+  Require(tracker.Confirm(id, 1, 42, "白い紙", false), "accept explicit choice");
+  auto ready = tracker.TakeReady();
+  Require(ready && ready->corrections.size() == 1 &&
+              ready->corrections.data() == original,
+          "explicit correction storage moves through the queue");
+  ready->corrections[0].original_head.clear();
+  Require(copy.Confirm(id, 1, 42, "白い紙", false, before),
+          "copy owns its predecessor and moved choices");
+  auto both = copy.TakeReady();
+  Require(both && both->corrections.size() == 2 &&
+              both->corrections[0].original_head == "髪" &&
+              both->corrections[1].rejected == "神" &&
+              both->corrections[1].accepted == "紙",
+          "explicit choices precede a verified retype");
+}
+void TestOwnedCommits() {
+  using mozc::catj::CommittedSegment;
+  using mozc::catj::Correction;
+  CommitTracker tracker;
+  auto send = [&](const std::string& text, const std::string& ending) {
+    std::vector<CommittedSegment> segments = {
+        {"しろい", "白い"}, {"おおきな", "大きな"}, {"かみ", ending}};
+    return tracker.Prepare(1, 42, text, {{"かみ", "髪", ending}}, std::move(segments));
+  };
+  std::string source = "白い大きな神";
+  const auto first = send(source, "神");
+  source.clear();
+  Require(tracker.Confirm(first, 1, 42, "白い大きな神", false) && tracker.TakeReady(),
+          "a borrowed string is owned after Prepare");
+  const auto second = send("白い大きな紙", "紙");
+  const auto third = send("白い大きな髪", "髪");
+  CommitTracker copy = tracker;
+  CommitTracker moved(std::move(tracker));
+  tracker = std::move(moved);
+  for (auto* queue : {&tracker, &copy}) {
+    Require(!queue->Confirm(second, 1, 42, "白い大きな髪", false) &&
+                queue->Confirm(third, 1, 42, "白い大きな髪", false) &&
+                !queue->TakeReady() &&
+                queue->Confirm(second, 1, 42, "白い大きな紙", false, first),
+            "moves and copies retain overlapping owned commits and predecessor");
+    const auto a = queue->TakeReady();
+    const auto b = queue->TakeReady();
+    Require(a && a->text == "白い大きな紙" && a->corrections.size() == 2 &&
+                a->corrections[0].rejected == "髪" && a->corrections[1].rejected == "神" &&
+                a->corrections[1].accepted == "紙" &&
+                b && b->text == "白い大きな髪" && b->corrections.size() == 1,
+            "deferred three-segment retype follows the explicit choice");
+  }
+  const auto stale = send("白い大きな紙", "紙");
+  for (int i = 0; i < 8; ++i) send("白い大きな神", "神");
+  Require(!tracker.Confirm(stale, 1, 42, "白い大きな紙", false), "owned queue overflow");
+  tracker.Reset();
+  const std::string binary("0123456789abcdefgh\0xyz", 22);
+  auto bytes = binary;
+  std::vector<CommittedSegment> parts = {{"a", "different"}, {"b", "surface"}};
+  const auto id = tracker.Prepare(1, 42, std::move(bytes), {}, std::move(parts));
+  Require(tracker.Confirm(id, 1, 42, binary, true), "owned text can differ from segments");
+  const auto ready = tracker.TakeReady();
+  Require(ready && ready->text == binary && ready->starts_new_run && ready->corrections.empty(),
+          "owned storage works after reset, including NUL and no explicit correction");
+}
+
+void TestWrappedSlotsAndGaps() {
+  CommitTracker queue;
+  const std::vector<mozc::catj::CommittedSegment> parts = {
+      {"しろい", "白い"}, {"かみ", "紙"}};
+  for (int round = 0; round < 3; ++round) {
+    uint64_t last = 0;
+    for (int i = 0; i < 8; ++i) {
+      last = queue.Prepare(1, 42, "白い紙",
+                           {{"かみ", std::to_string(i), "紙"}}, parts);
+    }
+    Require(!queue.Confirm(last - 8, 1, 42, "白い紙", false), "late ACK");
+    Require(queue.Confirm(last, 1, 42, "白い紙", false), "last of eight");
+    auto copy = queue;
+    const auto ready = queue.TakeReady(true);
+    Require(ready && ready->starts_new_run && ready->corrections.size() == 1 &&
+                ready->corrections[0].rejected == "7" && !queue.TakeReady(),
+            "skip a full prefix across slot zero");
+    Require(copy.Confirm(last - 7, 1, 42, "白い紙", false), "independent copy");
+    const auto first = copy.TakeReady();
+    Require(first && !first->starts_new_run && first->corrections.size() == 1 &&
+                first->corrections[0].rejected == "0", "first slot intact");
+  }
 }
 }  // namespace
 
@@ -144,4 +242,7 @@ int main() {
   TestPendingLimit();
   TestReuseAndRetype();
   TestOwnsCommitBytes();
+  TestChoiceOwnershipAndRetype();
+  TestOwnedCommits();
+  TestWrappedSlotsAndGaps();
 }

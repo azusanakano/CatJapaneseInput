@@ -2,45 +2,43 @@
 #define MOZC_WIN32_CATJ_HISTORY_STORAGE_H_
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
-#include <optional>
-#include <string>
-#include <string_view>
 
-#include "catj/catj_correction_history.h"
+#include "catj/catj_rust.h"
 
 namespace mozc::win32 {
 
-// Synchronous storage for the history worker. Only the worker accesses these
-// files, including the marker that prevents a failed clear from being undone.
+// Called by the Rust worker only. Keep the paths alive until it joins.
+// Status codes and the callback table mirror rust/src/history.rs.
 class CatjHistoryStorage {
  public:
-  static constexpr std::size_t kMaxTextBytes = 32 * 1024;
-
-  enum class RestoreStatus {
-    kLoaded,
-    kMissing,
-    kCleared,
-    kCorrupt,      // Discard invalid data when the next write is requested.
-    kRetry,        // Preserve the file and try reading it again.
-    kUnsupported,  // Preserve the file until an explicit clear.
-  };
-
-  struct Snapshot {
-    RestoreStatus status;
-    std::string text;
-    std::optional<catj::CorrectionHistory> corrections;
-  };
-
   explicit CatjHistoryStorage(const std::filesystem::path& path);
 
-  // Legacy snapshots may exceed the current in-memory text limit.
-  Snapshot Restore() const;
-  bool Save(std::string_view text,
-            const catj::CorrectionHistory* corrections) const;
-  bool Clear() const;
+  enum class Status : uint8_t {
+    kLoaded, kMissing, kCleared, kCorrupt, kRetry, kUnsupported,
+  };
+  enum class Warning : uint8_t { kRestore, kUnsupported, kWrite, kWorker };
+
+  struct Callbacks {
+    const CatjHistoryStorage* context;
+    Status (*read)(const CatjHistoryStorage*, uint8_t*, size_t, size_t*) noexcept;
+    Status (*decompress)(catj::rust::Bytes, uint8_t*, size_t, size_t*) noexcept;
+    bool (*write)(const CatjHistoryStorage*, catj::rust::Bytes,
+                  catj::rust::Bytes, size_t) noexcept;
+    bool (*clear)(const CatjHistoryStorage*) noexcept;
+    void (*warn)(Warning) noexcept;
+  };
+  Callbacks callbacks() const;
 
  private:
+  static Status Read(const CatjHistoryStorage*, uint8_t*, size_t, size_t*) noexcept;
+  static Status Expand(catj::rust::Bytes, uint8_t*, size_t, size_t*) noexcept;
+  static bool Write(const CatjHistoryStorage*, catj::rust::Bytes,
+                    catj::rust::Bytes, size_t) noexcept;
+  static bool Clear(const CatjHistoryStorage*) noexcept;
+  static void Warn(Warning) noexcept;
+
   std::filesystem::path path_;
   std::filesystem::path temporary_;
   std::filesystem::path marker_;

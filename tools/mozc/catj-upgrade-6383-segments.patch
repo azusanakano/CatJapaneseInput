@@ -1,0 +1,48 @@
+diff --git a/src/session/session.cc b/src/session/session.cc
+index 4f77522..6cbaf54 100644
+--- a/src/session/session.cc
++++ b/src/session/session.cc
+@@ -37,6 +37,7 @@
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <string_view>
+ #include <utility>
+ #include <vector>
+
+@@ -175,7 +176,11 @@ std::vector<catj::CommittedSegment> CatjCommitSegments(
+   // left/right POS. Functional words can occupy tokens inside that segment.
+   constexpr size_t kMaxSegments = 32;
+   std::vector<catj::CommittedSegment> segments;
+-  std::string reading, text;
++  segments.reserve(std::min<size_t>(result.tokens_size(), kMaxSegments));
++  // Check complete segments against the unconsumed part of the result
++  // without constructing a second copy of the full reading and surface.
++  std::string_view reading = result.key();
++  std::string_view text = result.value();
+   bool inside = false;
+   for (const auto& token : result.tokens()) {
+     if (token.has_lid()) {
+@@ -192,15 +197,18 @@ std::vector<catj::CommittedSegment> CatjCommitSegments(
+       return {};
+     }
+     if (token.has_rid()) {
+-      if (segment.reading.empty() || segment.value.empty()) return {};
+-      reading.append(segment.reading);
+-      text.append(segment.value);
++      if (segment.reading.empty() || segment.value.empty() ||
++          !reading.starts_with(segment.reading) || !text.starts_with(segment.value)) {
++        return {};
++      }
++      reading.remove_prefix(segment.reading.size());
++      text.remove_prefix(segment.value.size());
+       inside = false;
+     }
+   }
+   // A suggestion may only consume part of a reading. Learn from complete
+   // boundaries only, with the exact text the host acknowledged.
+-  if (inside || reading != result.key() || text != result.value()) return {};
++  if (inside || !reading.empty() || !text.empty()) return {};
+   return segments;
+ }
+

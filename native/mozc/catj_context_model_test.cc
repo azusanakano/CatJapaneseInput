@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -42,11 +43,24 @@ void CheckInputHistory(const ContextModel& model) {
   using mozc::catj::NormalizeInputHistory;
   Check(NormalizeInputHistory("か\u3099") == "が", "ordinary dakuten failed");
   Check(!NormalizeInputHistory("\xFF"), "invalid history accepted");
+  // Several independent NFC spans, including backwards composition with
+  // combining class zero, algorithmic Hangul and a singleton decomposition.
+  const std::string gap(64, 'x');
+  const std::string spans = "\u0301" + gap + "e\u0301" + gap + "か\u3099" +
+                            gap + "\u09C7\u09BE" + gap + "\u1100\u1161\u11A8" +
+                            gap + "\uAC00\u11A8" + gap + "\u212B\u0327" +
+                            std::string("\0", 1) + gap + "A\u030A";
+  Check(NormalizeInputHistory(spans) == NormalizeNfc(spans),
+        "normalizing separate spans changed the history");
+  Check(!NormalizeInputHistory(spans + "\xE0\x80"),
+        "invalid UTF-8 after a normalized span accepted");
   std::string run;
   for (int i = 0; i < 32; ++i) run.append("\u0315\u0300");
   Check(NormalizeInputHistory(run + "字" + run) == NormalizeNfc(run + "字" + run),
         "normal marks must still be ordered by NFC");
   Check(!NormalizeInputHistory(run + "\u0300"), "excess marks accepted");
+  Check(!NormalizeInputHistory(run + "\uFE0F"),
+        "a mark with combining class zero bypassed the limit");
   std::string stress;
   for (int i = 0; i < 256; ++i) stress += run;
   Check(!NormalizeInputHistory(stress), "32 KiB of marks accepted");
@@ -123,11 +137,29 @@ int Run(const std::filesystem::path& path) {
             input.peek() == EOF,
         "model fixture size mismatch");
   const std::string hash(64, 'a');
-  auto model = ContextModel::Load(bytes, hash);
+  std::shared_ptr<const ContextModel> model = ContextModel::Load(bytes, hash);
   Check(model && model->Trained(Mode::kConversion) &&
             model->Trained(Mode::kPrediction),
         "valid blob rejected");
   CheckInputHistory(*model);
+  using mozc::catj::InputHistorySnapshot;
+  const InputHistorySnapshot snapshot("魚\nか\u3099");
+  Check(snapshot.normalized() == "魚\nが", "snapshot must normalize NFC");
+  const auto first = snapshot.Prepare(model);
+  Check(first && first == snapshot.Prepare(model), "same model did not reuse history");
+  const std::shared_ptr<const ContextModel> other = ContextModel::Load(bytes, hash);
+  const auto reloaded = snapshot.Prepare(other);
+  Check(reloaded && reloaded != first, "stale history after model change");
+  Check(!InputHistorySnapshot("\xff").Prepare(model), "invalid snapshot accepted");
+  const CandidateFeatures kana = {
+      .segment_reading = "が", .candidate_reading = "が",
+      .candidate_value = "か\u3099"};
+  for (const auto mode : {Mode::kConversion, Mode::kPrediction}) {
+    const auto expected = model->ScoreInputHistory(mode, kana, *first);
+    Check(std::isfinite(expected) &&
+              other->ScoreInputHistory(mode, kana, *reloaded, "が") == expected,
+          "reusing a normalized surface changed the score");
+  }
   Check(!ContextModel::Load(bytes, std::string(64, 'b')), "wrong hash accepted");
   Check(!ContextModel::Load(std::string_view(bytes).substr(1), hash),
         "truncated blob accepted");

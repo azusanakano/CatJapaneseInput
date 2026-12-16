@@ -9,6 +9,10 @@
 #include <string_view>
 #include <vector>
 
+namespace mozc::win32 {
+class CatjInputHistory;
+}  // namespace mozc::win32
+
 namespace mozc::catj {
 
 struct Correction {
@@ -52,6 +56,8 @@ class CorrectionHistory {
   static std::optional<CorrectionHistory> Deserialize(std::string_view bytes);
 
  private:
+  // The profile worker returns entries already normalized by the Rust core.
+  friend class mozc::win32::CatjInputHistory;
   std::vector<Correction> entries_;
 };
 

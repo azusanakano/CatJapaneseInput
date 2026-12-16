@@ -1,29 +1,74 @@
 #ifndef MOZC_CATJ_CATJ_COMMIT_TRACKER_H_
 #define MOZC_CATJ_CATJ_COMMIT_TRACKER_H_
 
+#include <concepts>
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "catj_correction_history.h"
+#include "catj_rust.h"
 
 namespace mozc::catj {
 
-namespace rust {
-struct Tracker;
+// The protobuf message owns every byte until both callbacks return.
+struct CommitToken {
+  rust::Bytes reading, value;
+  bool left, right;
+};
+
+extern "C" bool catj_single_segment(rust::SegmentView, const CommitToken*);
+extern "C" void catj_segments(
+    rust::SegmentView, std::size_t, const void*,
+    CommitToken (*)(const void*, std::size_t) noexcept,
+    void*, void (*)(void*, const rust::SegmentView*, std::size_t) noexcept);
+
+template <class Token>
+CommitToken ViewCommitToken(const Token& token) {
+  return {rust::Bytes(token.key()), rust::Bytes(token.value()),
+          token.has_lid(), token.has_rid()};
+}
+
+template <class Result>
+bool IsSingleCommit(const Result& result) {
+  if (result.tokens_size() > 1) return false;
+  const rust::SegmentView view{rust::Bytes(result.key()), rust::Bytes(result.value())};
+  if (!result.tokens_size()) return catj_single_segment(view, nullptr);
+  const auto first = ViewCommitToken(result.tokens(0));
+  return catj_single_segment(view, &first);
+}
+
+template <class Result>
+std::vector<CommittedSegment> CommitSegments(const Result& result) {
+  std::vector<CommittedSegment> parts;
+  catj_segments(
+      {rust::Bytes(result.key()), rust::Bytes(result.value())},
+      result.tokens_size(), &result,
+      [](const void* source, std::size_t i) noexcept {
+        return ViewCommitToken(static_cast<const Result*>(source)->tokens(static_cast<int>(i)));
+      },
+      &parts, [](void* out, const rust::SegmentView* items, std::size_t count) noexcept {
+        auto& segments = *static_cast<std::vector<CommittedSegment>*>(out);
+        segments.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+          segments.push_back({items[i].reading.str(), items[i].value.str()});
+        }
+      });
+  return parts;
 }
 
 // One tracker per Mozc session. TSF can confirm results asynchronously.
 class CommitTracker {
  public:
-  CommitTracker() = default;
+  CommitTracker();
+  ~CommitTracker();
   CommitTracker(const CommitTracker& other);
-  CommitTracker(CommitTracker&&) noexcept = default;
+  CommitTracker(CommitTracker&&) noexcept;
   CommitTracker& operator=(CommitTracker other) noexcept;
 
   struct Confirmed {
@@ -33,18 +78,29 @@ class CommitTracker {
     bool starts_new_run = false;
   };
 
+  // Copy borrowed fields directly to their slot. Mozc passes its own text
+  // and transfers both vectors, so no intermediate record is needed.
+  template <class Text, class Parts>
+    requires std::same_as<Parts, std::vector<CommittedSegment>>
+  uint64_t Prepare(uint64_t generation, int32_t revision, Text&& text,
+                   std::vector<Correction> corrections,
+                   Parts&& segments) {
+    uint64_t id;
+    auto& record = Reserve(generation, revision, segments, id);
+    record.text = std::forward<Text>(text);
+    record.corrections = std::move(corrections);
+    return id;
+  }
   uint64_t Prepare(uint64_t generation, int32_t revision, std::string_view text,
                    std::vector<Correction> corrections,
-                   std::vector<CommittedSegment> segments) {
-    return PrepareViews(generation, revision, text, corrections, segments);
+                   const std::vector<CommittedSegment>& segments) {
+    return Prepare(generation, revision, text, std::move(corrections),
+                   std::vector<CommittedSegment>(segments));
   }
-  // A complete single token can be submitted directly from Mozc. Rust
-  // copies all bytes before the initializer list expires.
+  // A complete single token can be submitted directly from Mozc.
   uint64_t Prepare(uint64_t generation, int32_t revision, std::string_view text,
                    std::vector<Correction> corrections,
-                   std::initializer_list<CommittedSegment> segments) {
-    return PrepareViews(generation, revision, text, corrections, segments);
-  }
+                   std::initializer_list<CommittedSegment> segments);
   bool Confirm(uint64_t id, uint64_t generation, int32_t revision,
                std::string_view text, bool starts_new_run,
                uint64_t replaced_id = 0, uint32_t offset_utf16 = 0);
@@ -55,14 +111,10 @@ class CommitTracker {
   void Reset();
 
  private:
-  uint64_t PrepareViews(uint64_t generation, int32_t revision,
-                        std::string_view text,
-                        std::span<const Correction> corrections,
-                        std::span<const CommittedSegment> segments);
-  struct DropTracker {
-    void operator()(rust::Tracker* tracker) const noexcept;
-  };
-  std::unique_ptr<rust::Tracker, DropTracker> tracker_;
+  Confirmed& Reserve(uint64_t generation, int32_t revision,
+                     std::vector<CommittedSegment>& segments, uint64_t& id);
+  struct Storage;
+  std::unique_ptr<Storage> storage_;
 };
 
 }  // namespace mozc::catj

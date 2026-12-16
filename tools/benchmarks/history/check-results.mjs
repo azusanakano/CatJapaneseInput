@@ -45,24 +45,27 @@ export function check(dir) {
     observed.add(id);
     assert.equal(+row.snapshot_bytes,1024*k);
     const entered = +row.entered===1;
+    const skipped = entered && !+row.lock_busy && row.mode==='prediction' &&
+      k>0 && +row.candidates<2 && +row.used_bytes===0;
     if (entered) {
       assert.equal(+row.segment_count,1);
       assert.equal(+row.model_ready,1);
       if (!+row.lock_busy) {
-        assert.equal(+row.used_bytes,k*1024);
-        assert.equal(+row.observed_budget_us,2000+6000*k/32);
+        assert.equal(+row.used_bytes,skipped ? 0 : k*1024);
+        assert.equal(+row.observed_budget_us,skipped ? 2000 : 2000+6000*k/32);
       }
     } else assert.equal(row.mode,'prediction');
     if (!entered || +row.lock_busy) {
       assert.equal(+row.used_bytes,0,id);
       assert.equal(+row.observed_budget_us,0,id);
     }
-    if (!entered || +row.lock_busy || k===0) {
+    if (!entered || +row.lock_busy || k===0 || skipped) {
       for (const key of ['history_prepared','compared','promoted','deadline_hit','nonfinite'])
         assert.equal(+row[key],0,id+' '+key);
     }
     if (+row.promoted) assert.ok(+row.compared && !+row.deadline_hit,id);
     const reason=!entered ? 'not_entered' : +row.lock_busy ? 'lock_busy' : k===0 ? 'empty_history'
+      : skipped ? 'no_comparable_pair'
       : +row.deadline_hit ? 'deadline' : !+row.history_prepared ? 'prepare_failed'
       : +row.nonfinite ? 'invalid_score' : +row.compared ? 'ai' : 'no_comparable_pair';
     assert.equal(row.reason,reason,id);

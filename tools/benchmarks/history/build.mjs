@@ -27,7 +27,24 @@ const reviewed = {tag:'6382-review', ref:'fda3613 + review-2026-12-15',
    reranker:'be625527de93b9d10de4511769b0ae2bfc01a24f15f306d7ff63c93f87fee4fb'};
 const optimizedRust = {...reviewed, tag:'6383-rust', ref:'af9aef2 + optimized Rust',
    modelSource:'8aeadca37a52b1184195f4849953c65d60b5c8bac35cfedb5c916021204e12c7'};
+const cachedHistory = {...optimizedRust, ref:'032c032 + cached history',
+   converter:'406821124db3d3b865694b16cc264453ff33a75a33aa05968afa53f5167059d2',
+   modelSource:'26d079c8b991052231a3bc8d406516a526799cd3758eb82fb5963ac0ae2bf2a8',
+   session:'dac4063e10c109c19f2d6dd3417a5d6b61ef9c41b812fc980685c92e0e639f20',
+   history:'66eb2b524104af6bc78ebbc128df50544e78339ef7715f732ce9269b40e67c66'};
+const optimizedHistory = {...cachedHistory, ref:'032c032 + optimized history and commits',
+   modelSource:'91d473c057b2f5a4a9b829a694e5336034bcf9140d5cb588af32995e5f78ba50'};
 const versions = [
+  {...optimizedHistory, ref:'032c032 + Rust context, ranking and history',
+   converter:'ebbe306658d3a6b189fbaf6c1ee6a8ebfaf7fc59f0a2bf7c5fbf641363f55e95',
+   session:'6fe2e8ca8b707090f834c6a2d6c03b65e200c02d9db9c98e9c1f5a9dc09c66d9',
+   modelSource:'c791bf451aada2ea40bddba448bed9995efa19162efa30f19dae454b53c06f9b',
+   history:'e52235d1e22a4108ae16aae3a413b70f816cf8f8ad158024ce0f882ca416cfd5',
+   reranker:'9ad68b59a407a971031ddb8db907ab14a992c7d5b9b34b98508565f101a7f824'},
+  {...optimizedHistory, ref:'032c032 + segment tracking',
+   session:'72177366fd6de0ec6cbde0d01af0bf96d403d4f2f11f1bd6be0aab77e4627291'},
+  optimizedHistory,
+  cachedHistory,
   {...optimizedRust, ref:'af9aef2 + optimized Rust tracker',
    session:'8f4051050fad9cba10d4200758d43b6183943fe86a1e26a81d931f57435dc67d'},
   optimizedRust,
@@ -99,7 +116,7 @@ function observeEngine(s) {
     '        observed.has_text = has_document_text || use_composition;\n' +
     '        observed.used_bytes = history_bytes;\n' +
     '        observed.budget_us = std::chrono::duration_cast<std::chrono::microseconds>(deadline - started).count();\n' +
-    '        observed.prepared = history_context.has_value();');
+    '        observed.prepared = static_cast<bool>(history_context);');
   after('deadline, &compared_segment);',
     '          observed.compared = compared_segment.has_value();\n' +
     '          observed.promoted = promoted;');
@@ -107,6 +124,19 @@ function observeEngine(s) {
 }
 function observeReranker(s) {
   // Mark the result of the actual gate. Do not read the clock a second time.
+  if (s.includes('catj_rank_candidates(')) {
+    // The new adapter shares its clock with correction matching. Instrument
+    // only the candidate scoring callback as in the earlier measurements.
+    s = once(s, 'CheckUntil(deadline), mode == catj::Mode::kPrediction',
+      'Budget{&deadline, [](const Clock::time_point* limit) noexcept {\n' +
+      '        const bool hit = Clock::now() >= *limit;\n' +
+      '        if (hit) ::catj_bench::event.expired = true;\n' +
+      '        return hit;\n      }}, mode == catj::Mode::kPrediction');
+    s = once(s, 'return input->score(catj::CandidateFeatures{',
+      'const double value = input->score(catj::CandidateFeatures{');
+    return hook + '#include <cmath>\n' + once(s, '  }, index);',
+      '  }, index);\n  if (!std::isfinite(value)) ::catj_bench::event.nonfinite = true;\n  return value;');
+  }
   const test = 'const auto expired = [deadline] {\n    return std::chrono::steady_clock::now() >= deadline;';
   s = once(s, test, 'const auto expired = [deadline] {\n' +
     '    const bool hit = std::chrono::steady_clock::now() >= deadline;\n' +
@@ -115,6 +145,11 @@ function observeReranker(s) {
     'if (!std::isfinite(value)) {\n        ::catj_bench::event.nonfinite = true;');
 }
 function observeSession(s) {
+  if (s.includes('return history->ScoringSnapshot();')) {
+    return hook + once(s, 'return history->ScoringSnapshot();',
+      'auto snapshot = history->ScoringSnapshot();\n  ++::catj_bench::event.snapshots;\n' +
+      '  ::catj_bench::event.bytes = snapshot ? snapshot->original_size() : 0;\n  return snapshot;');
+  }
   return hook + once(s, 'return history->Snapshot();',
     'auto snapshot = history->Snapshot();\n  ++::catj_bench::event.snapshots;\n' +
     '  ::catj_bench::event.bytes = snapshot.size();\n  return snapshot;');

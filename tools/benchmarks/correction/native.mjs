@@ -11,16 +11,14 @@ function build(directory) {
   // Match the staged include layout without modifying either checkout.
   const catj = join(directory, 'catj');
   mkdirSync(catj);
-  for (const name of ['catj_context_model.h', 'catj_correction_history.h']) {
+  for (const name of ['catj_context_model.h', 'catj_correction_history.h', 'catj_rust.h']) {
     copyFileSync(join(native, name), join(catj, name));
   }
-  const utf8 = join(native, 'third_party/utf8proc');
-  const includes = [directory, join(import.meta.dirname, 'standalone'), native, utf8];
+  const includes = [directory, join(import.meta.dirname, 'standalone'), native];
   const sources = ['catj_context_model.cc', 'catj_rust.cc', 'catj_correction_history.cc',
     'catj_commit_tracker.cc', 'engine/catj_reranker.cc'].map(file => join(native, file));
   sources.push(join(import.meta.dirname, 'probe.cc'));
   const exe = join(directory, windows ? 'probe.exe' : 'probe');
-  const c = join(utf8, 'utf8proc.c');
   function compile(command, args) {
     try {
       execFileSync(command, args, { cwd: directory, windowsHide: true, timeout: 180_000 });
@@ -37,15 +35,13 @@ function build(directory) {
     '--manifest-path', join(crate, 'Cargo.toml'), '--target-dir', target,
     ...(windows ? ['--target', triple] : [])]);
   if (windows) {
-    const common = ['/nologo', '/MD', '/utf-8', '/DUTF8PROC_STATIC', ...includes.map(path => '/I' + path)];
-    compile('cl.exe', [...common, '/std:c11', '/c', c]);
-    compile('cl.exe', [...common, '/std:c++20', '/EHsc', ...sources, 'utf8proc.obj',
+    const common = ['/nologo', '/MD', '/utf-8', ...includes.map(path => '/I' + path)];
+    compile('cl.exe', [...common, '/std:c++20', '/EHsc', ...sources,
       join(target, triple, 'release', 'catj_core.lib'), 'kernel32.lib', 'ntdll.lib',
       'userenv.lib', 'ws2_32.lib', 'dbghelp.lib', 'synchronization.lib', '/Fe' + exe]);
   } else {
-    const common = ['-DUTF8PROC_STATIC', ...includes.map(path => '-I' + path)];
-    compile('cc', [...common, '-std=c11', '-c', c, '-o', 'utf8proc.o']);
-    compile('c++', [...common, '-std=c++20', ...sources, 'utf8proc.o',
+    const common = includes.map(path => '-I' + path);
+    compile('c++', [...common, '-std=c++20', ...sources,
       join(target, 'release', 'libcatj_core.a'), '-lpthread', '-ldl', '-lm', '-o', exe]);
   }
   return exe;

@@ -82,6 +82,53 @@ void WriteStoredHistory(const std::filesystem::path& path,
   ASSERT_TRUE(file.good());
 }
 
+TEST_F(CatjInputHistoryTest, SharesScoringTextOnlyUntilItChanges) {
+  CatjInputHistory history(path_);
+  EXPECT_FALSE(history.ScoringSnapshot());
+  ASSERT_TRUE(history.Append("か\u3099", true));
+  const auto first = history.ScoringSnapshot();
+  ASSERT_TRUE(first);
+  EXPECT_EQ(first, history.ScoringSnapshot());
+  EXPECT_EQ(first->original_size(), 6);
+  EXPECT_EQ(first->normalized(), "が");
+  ASSERT_TRUE(history.Append("く", false));
+  const auto second = history.ScoringSnapshot();
+  ASSERT_TRUE(second);
+  EXPECT_NE(first, second);
+  EXPECT_EQ(second->normalized(), "がく");
+  EXPECT_EQ(first->normalized(), "が");  // A concurrent reader owns its snapshot.
+  ASSERT_TRUE(history.Clear());
+  EXPECT_FALSE(history.ScoringSnapshot());
+  ASSERT_TRUE(history.Append("新", false));
+  ASSERT_TRUE(history.ScoringSnapshot());
+  EXPECT_EQ(history.ScoringSnapshot()->normalized(), "新");
+}
+
+TEST_F(CatjInputHistoryTest, TextAndCorrectionSnapshotsChangeIndependently) {
+  CatjInputHistory history(path_);
+  const auto generation = history.CorrectionGeneration();
+  ASSERT_TRUE(history.Append("入力", true));
+  const auto text = history.ScoringSnapshot();
+  ASSERT_TRUE(text);
+  history.RecordCorrection({"はし", "橋", "箸", "", ""}, generation);
+  const auto first = history.CorrectionSnapshot();
+  ASSERT_TRUE(first);
+  EXPECT_EQ(text, history.ScoringSnapshot());
+  ASSERT_TRUE(history.Append("の続き", false));
+  EXPECT_EQ(first, history.CorrectionSnapshot());
+  history.RecordCorrection({"はし", "箸", "端", "", "", "橋"}, generation);
+  const auto second = history.CorrectionSnapshot();
+  ASSERT_TRUE(second);
+  EXPECT_NE(first, second);
+  ASSERT_EQ(second->entries().size(), 1);
+  EXPECT_EQ(second->entries()[0].rejected, "橋");
+  EXPECT_EQ(second->entries()[0].accepted, "端");
+  EXPECT_EQ(first->entries()[0].accepted, "箸");
+  ASSERT_TRUE(history.Clear());
+  EXPECT_FALSE(history.CorrectionSnapshot());
+  EXPECT_EQ(second->entries()[0].accepted, "端");
+}
+
 TEST_F(CatjInputHistoryTest, KeepsAndRestoresNewest32KiB) {
   const std::string full(kHistoryBytes, 'x');
   const std::string expected = full.substr(4) + "\n終";
@@ -314,8 +361,15 @@ TEST_F(CatjInputHistoryTest, RetriesStartupReadAndMergesBothHistoriesOnce) {
     ASSERT_TRUE(history.Append("入力", false));
     history.RecordCorrection({"はし", "橋", "箸", "", "をとる"},
                              history.CorrectionGeneration());
+    const auto pending = history.ScoringSnapshot();
+    ASSERT_TRUE(pending);
+    EXPECT_EQ(pending->normalized(), "新しい入力");
     lock.reset();
     ExpectRestored(history, "以前\n新しい入力");
+    const auto merged = history.ScoringSnapshot();
+    ASSERT_TRUE(merged);
+    EXPECT_NE(pending, merged);
+    EXPECT_EQ(merged->normalized(), "以前\n新しい入力");
   }
   CatjInputHistory restored(path_);
   ExpectRestored(restored, "以前\n新しい入力");

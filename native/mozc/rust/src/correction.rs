@@ -6,11 +6,11 @@ use std::ffi::c_void;
 use std::str;
 
 const FORMAT: &[u8] = b"CATJC1";
-const MAX_ENTRIES: usize = 256;
-const MAX_FIELD: usize = 96;
+pub(crate) const MAX_ENTRIES: usize = 256;
+pub(crate) const MAX_FIELD: usize = 96;
 const MAX_ANCHOR: usize = 72;
 const MAX_INPUT_ANCHOR: usize = 4 * 128;
-const MAX_SERIALIZED: usize = 8 + MAX_ENTRIES * (10 + 3 * MAX_FIELD + 2 * MAX_ANCHOR);
+pub(crate) const MAX_SERIALIZED: usize = 8 + MAX_ENTRIES * (10 + 3 * MAX_FIELD + 2 * MAX_ANCHOR);
 const MIN_SHARED_KANA: usize = 3;
 
 fn field(text: &[u8], reading: bool) -> Option<Vec<u8>> {
@@ -44,7 +44,7 @@ fn anchor(text: &[u8], preceding: bool) -> Option<Vec<u8>> {
     Some(normalized.into_bytes())
 }
 
-fn context(reading: &[u8], preceding: &[u8], following: &[u8]) -> Option<Correction> {
+pub(crate) fn context(reading: &[u8], preceding: &[u8], following: &[u8]) -> Option<Correction> {
     Some(Correction {
         reading: field(reading, true)?,
         preceding_reading: anchor(preceding, true)?,
@@ -130,7 +130,7 @@ pub(crate) fn find_retyped_correction(
 
 // An anchor only needs its three adjacent hiragana and, on the left, one
 // more to override a conflict. Decode the normalized query once per segment.
-fn kana_count(text: &[u8], preceding: bool) -> u8 {
+pub(crate) fn kana_count(text: &[u8], preceding: bool) -> u8 {
     let Ok(text) = str::from_utf8(text) else {
         return 0;
     };
@@ -187,13 +187,14 @@ fn conflicts(saved: &[u8], current: &[u8], shared: usize) -> bool {
 
 // Discriminants are shared with CorrectionMatch in catj_correction_history.h.
 #[repr(u8)]
-enum Match {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Match {
     None = 0,
     Similar = 1,
     Exact = 2,
 }
 
-fn match_context(
+pub(crate) fn match_context(
     left: &[u8],
     right: &[u8],
     preceding: &[u8],
@@ -240,7 +241,7 @@ fn read_field<'a>(bytes: &mut &'a [u8], limit: usize) -> Option<&'a [u8]> {
     Some(value)
 }
 
-fn deserialize(bytes: &[u8]) -> Option<Vec<Correction>> {
+pub(crate) fn deserialize(bytes: &[u8]) -> Option<Vec<Correction>> {
     if bytes.len() > MAX_SERIALIZED {
         return None;
     }
@@ -271,6 +272,54 @@ fn deserialize(bytes: &[u8]) -> Option<Vec<Correction>> {
     bytes.is_empty().then_some(entries)
 }
 
+// Keep the profile worker and the synchronous Mozc adapter on one record
+// format and replacement policy. Views are valid for the duration of the call.
+pub(crate) unsafe fn normalize_view(entry: CorrectionView) -> Option<Correction> {
+    unsafe {
+        normalized(
+            entry.reading.as_slice(),
+            entry.rejected.as_slice(),
+            entry.accepted.as_slice(),
+            entry.preceding_reading.as_slice(),
+            entry.following_reading.as_slice(),
+            entry.original_head.as_slice(),
+        )
+    }
+}
+
+pub(crate) unsafe fn evict_index(
+    mut entries: impl ExactSizeIterator<Item = CorrectionView>,
+    entry: &Correction,
+) -> usize {
+    let len = entries.len();
+    entries
+        .position(|saved| unsafe {
+            saved.reading.as_slice() == entry.reading
+                && saved.preceding_reading.as_slice() == entry.preceding_reading
+                && saved.following_reading.as_slice() == entry.following_reading
+        })
+        .unwrap_or(if len == MAX_ENTRIES { 0 } else { len })
+}
+
+pub(crate) unsafe fn serialize(entries: impl ExactSizeIterator<Item = CorrectionView>) -> Vec<u8> {
+    let mut bytes = FORMAT.to_vec();
+    bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for entry in entries {
+        for value in [
+            entry.reading,
+            entry.rejected,
+            entry.accepted,
+            entry.preceding_reading,
+            entry.following_reading,
+        ] {
+            let value = unsafe { value.as_slice() };
+            bytes.extend_from_slice(&(value.len() as u16).to_le_bytes());
+            bytes.extend_from_slice(value);
+        }
+    }
+    bytes
+}
+
 // All input arrays and their fields borrow live C++ storage for the call.
 // Output views are copied synchronously, never retained by the receiver.
 type Emit = extern "C" fn(*mut c_void, CorrectionView);
@@ -284,24 +333,10 @@ unsafe extern "C" fn catj_correction_record(
     emit: Emit,
 ) -> usize {
     guard(len, || unsafe {
-        let Some(entry) = normalized(
-            entry.reading.as_slice(),
-            entry.rejected.as_slice(),
-            entry.accepted.as_slice(),
-            entry.preceding_reading.as_slice(),
-            entry.following_reading.as_slice(),
-            entry.original_head.as_slice(),
-        ) else {
+        let Some(entry) = normalize_view(entry) else {
             return len;
         };
-        let evict = slice(entries, len)
-            .iter()
-            .position(|saved| {
-                saved.reading.as_slice() == entry.reading
-                    && saved.preceding_reading.as_slice() == entry.preceding_reading
-                    && saved.following_reading.as_slice() == entry.following_reading
-            })
-            .unwrap_or(if len == MAX_ENTRIES { 0 } else { len });
+        let evict = evict_index(slice(entries, len).iter().copied(), &entry);
         emit(output, (&entry).into());
         evict
     })
@@ -315,21 +350,7 @@ unsafe extern "C" fn catj_correction_serialize(
     emit: extern "C" fn(*mut c_void, Bytes),
 ) {
     guard((), || unsafe {
-        let mut bytes = FORMAT.to_vec();
-        bytes.extend_from_slice(&(len as u16).to_le_bytes());
-        for entry in slice(entries, len) {
-            for value in [
-                entry.reading,
-                entry.rejected,
-                entry.accepted,
-                entry.preceding_reading,
-                entry.following_reading,
-            ] {
-                let value = value.as_slice();
-                bytes.extend_from_slice(&(value.len() as u16).to_le_bytes());
-                bytes.extend_from_slice(value);
-            }
-        }
+        let bytes = serialize(slice(entries, len).iter().copied());
         emit(output, bytes.as_slice().into());
     });
 }

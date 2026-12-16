@@ -8,11 +8,9 @@
 #include <wrl/wrappers/corewrappers.h>
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <string>
 #include <utility>
 
@@ -22,54 +20,9 @@ namespace {
 constexpr BYTE kBackgroundOpacity = 153;
 constexpr UINT kTextFormat = DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
 
-POINT PreviewOrigin(const RECT& work, const RECT& editor,
-                    const std::optional<RECT>& caret, SIZE size, LONG gap) {
-  const LONG max_left = work.right - size.cx;
-  const LONG max_top = work.bottom - size.cy;
-  LONG left = editor.right - size.cx - gap;
-  LONG top = editor.top + gap;
-  if (caret) {
-    // A collapsed TSF range can extend to the right edge of the editor.
-    left = caret->left + gap;
-    if (left > max_left) {
-      left = caret->left - gap - size.cx;
-    }
-    top = caret->top - gap - size.cy;
-    if (top < work.top) {
-      top = caret->bottom + gap;
-    }
-  }
-  return {std::clamp(left, work.left, max_left),
-          std::clamp(top, work.top, max_top)};
-}
-
-void ApplyPreviewColors(std::span<uint32_t> pixels,
-                        CatjContextPreviewWindow::Colors colors) {
-  // The GDI mask contains glyph coverage. Composite the fully colored ink
-  // over the translucent background before handing the DIB to Windows.
-  std::array<uint32_t, 256> shades;
-  for (uint32_t coverage = 0; coverage < shades.size(); ++coverage) {
-    const uint32_t background_weight =
-        (colors.background_opacity * (255 - coverage) + 127) / 255;
-    const auto channel = [coverage, background_weight](BYTE ink, BYTE paper) {
-      return (ink * coverage + paper * background_weight + 127) / 255;
-    };
-    const uint32_t red =
-        channel(GetRValue(colors.foreground), GetRValue(colors.background));
-    const uint32_t green =
-        channel(GetGValue(colors.foreground), GetGValue(colors.background));
-    const uint32_t blue =
-        channel(GetBValue(colors.foreground), GetBValue(colors.background));
-    shades[coverage] =
-        ((coverage + background_weight) << 24) | (red << 16) |
-        (green << 8) | blue;
-  }
-  for (uint32_t& pixel : pixels) {
-    const uint32_t coverage =
-        ((pixel & 0xff) + ((pixel >> 8) & 0xff) + ((pixel >> 16) & 0xff)) / 3;
-    pixel = shades[coverage];
-  }
-}
+extern "C" void catj_tip_origin(const RECT*, const RECT*, const RECT*, LONG,
+                                 LONG, LONG, LONG*, LONG*);
+extern "C" void catj_tip_colors(uint32_t*, size_t, uint32_t, uint32_t, uint8_t);
 
 }  // namespace
 
@@ -172,7 +125,9 @@ void CatjContextPreviewWindow::Show(HWND editor, const std::wstring& text,
     return;
   }
   SIZE size = {width, std::min<LONG>(text_height + 2 * margin, max_height)};
-  POINT origin = PreviewOrigin(work, editor_rect, caret, size, gap);
+  POINT origin{};
+  catj_tip_origin(&work, &editor_rect, caret ? &*caret : nullptr, size.cx, size.cy,
+                  gap, &origin.x, &origin.y);
 
   BITMAPINFO bitmap_info = {};
   bitmap_info.bmiHeader.biSize = sizeof(bitmap_info.bmiHeader);
@@ -205,9 +160,9 @@ void CatjContextPreviewWindow::Show(HWND editor, const std::wstring& text,
   text_rect = {margin, margin, size.cx - margin, size.cy - margin};
   ::DrawTextW(dc.get(), text.c_str(), -1, &text_rect, kTextFormat);
   ::GdiFlush();
-  ApplyPreviewColors({static_cast<uint32_t*>(pixels),
-                      static_cast<size_t>(size.cx) * size.cy},
-                     colors);
+  catj_tip_colors(static_cast<uint32_t*>(pixels),
+                  static_cast<size_t>(size.cx) * size.cy, colors.background,
+                  colors.foreground, colors.background_opacity);
 
   // The bitmap supplies the window contents without subclassing a host window.
   POINT source = {};

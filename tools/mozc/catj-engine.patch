@@ -61,7 +61,7 @@ index c43693f..c23376c 100644
    absl::string_view pos_id_map_data_;
    absl::string_view user_pos_token_array_data_;
 diff --git a/src/engine/BUILD.bazel b/src/engine/BUILD.bazel
-index 6ace13e..e613c67 100644
+index 6ace13e..be8a230 100644
 --- a/src/engine/BUILD.bazel
 +++ b/src/engine/BUILD.bazel
 @@ -227,7 +227,10 @@ mozc_cc_library(
@@ -82,7 +82,7 @@ index 6ace13e..e613c67 100644
          "@com_google_absl//absl/strings",
 -    ],
 +    ] + select({
-+        "@platforms//os:windows": ["//catj:correction_history"],
++        "@platforms//os:windows": ["//catj:context_model", "//catj:correction_history"],
 +        "//conditions:default": [],
 +    }),
  )
@@ -203,7 +203,7 @@ index c81b037..7aa97c7 100644
 
  }  // namespace mozc
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
-index 0c322b8..337ede0 100644
+index 0c322b8..06418fc 100644
 --- a/src/engine/engine_converter.cc
 +++ b/src/engine/engine_converter.cc
 @@ -32,13 +32,18 @@
@@ -238,7 +238,7 @@ index 0c322b8..337ede0 100644
  namespace mozc {
  namespace engine {
  namespace {
-@@ -100,12 +111,79 @@ int32_t CalculateCursorOffset(absl::string_view committed_text) {
+@@ -100,12 +111,63 @@ int32_t CalculateCursorOffset(absl::string_view committed_text) {
    // If committed_text is a bracket pair, set the cursor in the middle.
    return Util::IsBracketPairText(committed_text) ? -1 : 0;
  }
@@ -282,22 +282,6 @@ index 0c322b8..337ede0 100644
 +  });
 +}
 +
-+constexpr size_t kMaxInputHistoryBytes = 32 * 1024;
-+
-+std::string NormalizeCatjInputHistory(const ConversionRequest& request,
-+                                    const ConversionPreferences& preferences) {
-+  const std::string_view history = preferences.catj_input_history;
-+  if (history.empty() || history.size() > kMaxInputHistoryBytes ||
-+      !preferences.use_history ||
-+      request.config().catj_context_scope() == Config::CATJ_CONTEXT_OFF ||
-+      request.config().history_learning_level() == Config::NO_HISTORY) {
-+    return {};
-+  }
-+  auto normalized = catj::NormalizeInputHistory(history);
-+  if (!normalized) return {};
-+  return std::move(*normalized);
-+}
-+
 +bool HasFullCatjPrediction(const composer::Composer& composer,
 +                          const ConversionRequest& request) {
 +  return composer.GetCursor() == composer.GetLength() &&
@@ -320,7 +304,7 @@ index 0c322b8..337ede0 100644
 
  EngineConverter::EngineConverter(
      std::shared_ptr<const ConverterInterface> converter,
-@@ -170,6 +248,36 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+@@ -170,6 +232,36 @@ bool EngineConverter::Convert(const composer::Composer& composer,
      return false;
    }
 
@@ -357,7 +341,7 @@ index 0c322b8..337ede0 100644
    segment_index_ = 0;
    state_ = CONVERSION;
    // If TalkBack is enabled, the candidate list should be always visible to
-@@ -181,6 +289,178 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+@@ -181,6 +273,185 @@ bool EngineConverter::Convert(const composer::Composer& composer,
    return true;
  }
 
@@ -405,18 +389,18 @@ index 0c322b8..337ede0 100644
 +  const commands::Context* snapshot = preferences.catj_context;
 +  if (request.incognito_mode()) return;
 +
-+  std::string_view unused_reason = "文章を取得できませんでした";
++  auto unused_reason = catj::UnusedContext::kUnavailable;
 +  if (snapshot && snapshot->has_input_field_type() &&
 +      snapshot->input_field_type() == commands::Context::NORMAL) {
 +    const bool model_ready =
 +        catj_context_model_ && catj_context_model_->Trained(mode);
-+    if (!model_ready && preferences.catj_input_history.empty()) {
-+      unused_reason = "対応するモデルを読み込めませんでした";
++    if (!model_ready && !preferences.catj_input_history) {
++      unused_reason = catj::UnusedContext::kModel;
 +    } else {
 +      // Both paths share one scoring budget and finish before assigning IDs.
 +      static std::mutex scoring_mutex;
 +      const std::unique_lock lock(scoring_mutex, std::try_to_lock);
-+      unused_reason = "処理時間内に採点できませんでした";
++      unused_reason = catj::UnusedContext::kTimeout;
 +      if (lock.owns_lock()) {
 +        const auto started = std::chrono::steady_clock::now();
 +        bool from_commits = false;
@@ -428,27 +412,35 @@ index 0c322b8..337ede0 100644
 +        const auto lines = std::span(all_lines).first(
 +            model_ready ? catj_context_model_->line_count() : all_lines.size());
 +        const bool has_document_text = HasCatjText(lines);
-+        const std::string history = HasCatjText(all_lines)
-+            ? std::string()
-+            : NormalizeCatjInputHistory(request, preferences);
-+        // Preparing the full history takes longer than extracting caret text.
-+        // Scale the extra budget by the retained UTF-8 size before NFC.
-+        const size_t history_bytes =
-+            history.empty() ? 0 : preferences.catj_input_history.size();
-+        const auto budget = std::chrono::milliseconds(2) +
-+            std::chrono::microseconds(6000 * history_bytes / kMaxInputHistoryBytes);
++        const auto& retained = preferences.catj_input_history;
++        const bool single = segments_.conversion_segments_size() == 1;
++        const catj::HistoryRequest metadata{
++            .original_size = retained ? retained->original_size() : 0,
++            .has_document = HasCatjText(all_lines),
++            .prediction = mode == catj::Mode::kPrediction,
++            .preview = preferences.catj_context_preview != nullptr,
++            .single_segment = single,
++            .has_alternatives = single && segments_.conversion_segment(0).candidates_size() >= 2,
++            .use_history = preferences.use_history,
++            .context_enabled = request.config().catj_context_scope() != Config::CATJ_CONTEXT_OFF,
++            .learning_enabled = request.config().history_learning_level() != Config::NO_HISTORY,
++        };
++        const auto history = retained && catj::catj_use_history(&metadata)
++            ? retained->normalized() : std::string_view();
++        const size_t history_bytes = history.empty() ? 0 : metadata.original_size;
++        const auto budget = std::chrono::microseconds(catj::catj_budget_micros(history_bytes));
 +        const auto deadline =
 +            catj_scoring_deadline_for_testing_.value_or(started + budget);
 +        const auto history_context = model_ready && !history.empty() &&
 +                std::chrono::steady_clock::now() < deadline
-+            ? catj_context_model_->PrepareInputHistory(history)
-+            : std::nullopt;
++            ? preferences.catj_input_history->Prepare(catj_context_model_)
++            : nullptr;
 +        const bool use_composition =
 +            is_conversion && segments_.conversion_segments_size() > 1;
 +        if (history.empty() && !model_ready) {
-+          unused_reason = "対応するモデルを読み込めませんでした";
++          unused_reason = catj::UnusedContext::kModel;
 +        } else if (history.empty() && !has_document_text && !use_composition) {
-+          unused_reason = "採点に使える文章がありません";
++          unused_reason = catj::UnusedContext::kNoText;
 +        } else {
 +          std::optional<size_t> prepared_segment;
 +          std::string before, after;
@@ -486,19 +478,19 @@ index 0c322b8..337ede0 100644
 +                if (history.empty()) {
 +                  return std::numeric_limits<double>::quiet_NaN();
 +                }
-+                const double score = history_context
-+                    ? catj_context_model_->ScoreInputHistory(mode, candidate,
-+                                                             *history_context)
-+                    : 0.0;
 +                auto surface = catj::NormalizeNfc(candidate.candidate_value);
-+                if (!surface || history.find(*surface) == std::string::npos) {
-+                  return score;
-+                }
-+                if (!history_context && preferences.catj_context_preview) {
++                if (!surface) return std::numeric_limits<double>::quiet_NaN();
++                const double score = history_context
++                    ? catj_context_model_->ScoreInputHistory(
++                          mode, candidate, *history_context, *surface)
++                    : 0.0;
++                bool matched = false;
++                const double adjusted = catj::ScoreRecurrence(
++                    history, *surface, score, history_context != nullptr, matched);
++                if (matched && !history_context && preferences.catj_context_preview) {
 +                  history_matches.emplace_back(index, std::move(*surface));
 +                }
-+                // A recurrence in the retained history can break a close tie.
-+                return score + (history_context ? 0.25 : 1.0);
++                return adjusted;
 +              },
 +              deadline, &compared_segment);
 +          if (compared_segment && preferences.catj_context_preview) {
@@ -512,7 +504,7 @@ index 0c322b8..337ede0 100644
 +                }
 +              }
 +              preview = catj::FormatInputHistoryPreview(
-+                  history_context ? std::string_view(history) : std::string_view(),
++                  history_context ? history : std::string_view(),
 +                  matched_surfaces, promoted);
 +            } else {
 +              preview = catj::FormatCaretContextPreview(
@@ -520,15 +512,14 @@ index 0c322b8..337ede0 100644
 +            }
 +          }
 +          if (std::chrono::steady_clock::now() < deadline) {
-+            unused_reason = "比較できる候補がありません";
++            unused_reason = catj::UnusedContext::kNoCandidates;
 +          }
 +        }
 +      }
 +    }
 +  }
 +  if (preferences.catj_context_preview && preferences.catj_context_preview->empty()) {
-+    *preferences.catj_context_preview = "変換に使った文脈\r\n［文脈の使用なし］";
-+    preferences.catj_context_preview->append(unused_reason);
++    *preferences.catj_context_preview = catj::FormatUnusedContext(unused_reason);
 +  }
 +}
 +#endif  // _WIN32
@@ -536,7 +527,7 @@ index 0c322b8..337ede0 100644
  bool EngineConverter::GetReadingText(absl::string_view source_text,
                                       std::string* reading) {
    DCHECK(reading);
-@@ -587,6 +867,13 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+@@ -587,6 +858,13 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
    }
    DCHECK_EQ(segments_.conversion_segments_size(), 1);
 
@@ -550,7 +541,7 @@ index 0c322b8..337ede0 100644
    // Copy current suggestions so that we can merge
    // prediction/suggestions later
    previous_suggestions_ = segments_.conversion_segment(0);
-@@ -658,6 +945,14 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -658,6 +936,14 @@ bool EngineConverter::Predict(const composer::Composer& composer,
                                    &segments_);
    }
 
@@ -565,7 +556,7 @@ index 0c322b8..337ede0 100644
    segment_index_ = 0;
    state_ = PREDICTION;
    UpdateCandidateList();
-@@ -726,6 +1021,9 @@ void EngineConverter::Commit(const composer::Composer& composer,
+@@ -726,6 +1012,9 @@ void EngineConverter::Commit(const composer::Composer& composer,
      return;
    }
 
@@ -575,7 +566,7 @@ index 0c322b8..337ede0 100644
    for (size_t i = 0; i < segments_.conversion_segments_size();
         i += GetSegmentSpan(i)) {
      const int cand_idx = GetCandidateIndexForConverter(i);
-@@ -891,6 +1189,13 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -891,6 +1180,13 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
      return;
    }
 
@@ -589,7 +580,7 @@ index 0c322b8..337ede0 100644
    for (size_t i = 0; i < segments_to_commit; ++i) {
      // Accumulate the size of i-th segment's key.
      // The caller will remove corresponding characters from the composer.
-@@ -1095,6 +1400,9 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
+@@ -1095,6 +1391,9 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
                                   offset_length)) {
      return;
    }
@@ -599,7 +590,7 @@ index 0c322b8..337ede0 100644
 
    UpdateCandidateList();
    // Clears selected index of a focused segment and trailing segments.
-@@ -1336,9 +1644,17 @@ EngineConverter* EngineConverter::Clone() const {
+@@ -1336,9 +1635,17 @@ EngineConverter* EngineConverter::Clone() const {
    return engine_converter;
  }
 
@@ -618,7 +609,7 @@ index 0c322b8..337ede0 100644
    state_ = COMPOSITION;
    segment_index_ = 0;
    previous_suggestions_.clear();
-@@ -1359,6 +1675,9 @@ void EngineConverter::SegmentFocus() {
+@@ -1359,6 +1666,9 @@ void EngineConverter::SegmentFocus() {
 
  void EngineConverter::SegmentFix() {
    DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
@@ -628,7 +619,7 @@ index 0c322b8..337ede0 100644
    if (!converter_->CommitSegmentValue(
            &segments_, segment_index_,
            GetCandidateIndexForConverter(segment_index_))) {
-@@ -1852,6 +2171,10 @@ void EngineConverter::OnStartComposition(const commands::Context& context) {
+@@ -1852,6 +2162,10 @@ void EngineConverter::OnStartComposition(const commands::Context& context) {
      revision_changed = (context.revision() != client_revision_);
      client_revision_ = context.revision();
    }
@@ -728,7 +719,7 @@ index 6d061cf..677d614 100644
    bool candidate_list_visible_;
 
 diff --git a/src/engine/engine_converter_interface.h b/src/engine/engine_converter_interface.h
-index f8e3b43..963ed50 100644
+index f8e3b43..ad9586a 100644
 --- a/src/engine/engine_converter_interface.h
 +++ b/src/engine/engine_converter_interface.h
 @@ -36,6 +36,8 @@
@@ -740,18 +731,19 @@ index f8e3b43..963ed50 100644
 
  #include "absl/strings/string_view.h"
  #include "composer/composer.h"
-@@ -43,6 +45,10 @@
+@@ -43,6 +45,11 @@
  #include "protocol/config.pb.h"
  #include "transliteration/transliteration.h"
 
 +#ifdef _WIN32
++#include "catj/catj_context_model.h"
 +#include "catj/catj_correction_history.h"
 +#endif
 +
  namespace mozc {
  namespace engine {
 
-@@ -60,6 +66,20 @@ struct ConversionPreferences {
+@@ -60,6 +67,19 @@ struct ConversionPreferences {
    // TODO(hidehiko,komatsu): Remove this flag, when the full EngineConverter
    //   refactoring is done and gets safer for future development/extensions.
    bool request_suggestion;
@@ -761,10 +753,9 @@ index f8e3b43..963ed50 100644
 +  const commands::Context* catj_context = nullptr;
 +  // Optional display text for this call only, including an unused-context status.
 +  std::string* catj_context_preview = nullptr;
-+  // Borrowed for this synchronous request. Prediction uses it as its text
-+  // context. Manual conversion uses it when live context is empty.
-+  std::string_view catj_input_history;
 +#ifdef _WIN32
++  // The profile shares this snapshot until its text changes.
++  std::shared_ptr<const catj::InputHistorySnapshot> catj_input_history;
 +  // Borrowed during Convert. The caller separately authorizes capture.
 +  const catj::CorrectionHistory* catj_corrections = nullptr;
 +  bool catj_learn_corrections = false;
@@ -785,7 +776,7 @@ index f8e3b43..963ed50 100644
    virtual bool Convert(const composer::Composer& composer,
                         const commands::Context& context,
 diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
-index 007fa62..61efb90 100644
+index 007fa62..fe8386f 100644
 --- a/src/engine/engine_converter_test.cc
 +++ b/src/engine/engine_converter_test.cc
 @@ -36,6 +36,7 @@
@@ -813,7 +804,7 @@ index 007fa62..61efb90 100644
    void SetUp() override {
      config_ = std::make_shared<Config>();
      config_->set_use_cascading_window(true);
-@@ -429,6 +440,278 @@ class EngineConverterTest : public testing::TestWithTempUserProfile {
+@@ -429,6 +440,282 @@ class EngineConverterTest : public testing::TestWithTempUserProfile {
  #define EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, indices) \
    EXPECT_PRED_FORMAT2(ExpectSelectedCandidateIndices, converter, indices);
 
@@ -864,7 +855,7 @@ index 007fa62..61efb90 100644
 +  std::string preview;
 +  ConversionPreferences preferences = converter.conversion_preferences();
 +  preferences.catj_context = &context;
-+  preferences.catj_input_history = history;
++  preferences.catj_input_history = std::make_shared<catj::InputHistorySnapshot>(history);
 +  preferences.catj_context_preview = &preview;
 +
 +  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance(),
@@ -967,7 +958,7 @@ index 007fa62..61efb90 100644
 +  std::string preview;
 +  ConversionPreferences preferences = converter.conversion_preferences();
 +  preferences.catj_context = &context;
-+  preferences.catj_input_history = history;
++  preferences.catj_input_history = std::make_shared<catj::InputHistorySnapshot>(history);
 +  preferences.catj_context_preview = &preview;
 +
 +  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance(),
@@ -1012,7 +1003,10 @@ index 007fa62..61efb90 100644
 +      ConversionPreferences preferences = converter.conversion_preferences();
 +      preferences.catj_context = &field;
 +      preferences.catj_context_preview = &preview;
-+      if (has_history) preferences.catj_input_history = history;
++      if (has_history) {
++        preferences.catj_input_history =
++            std::make_shared<catj::InputHistorySnapshot>(history);
++      }
 +
 +      ASSERT_TRUE(explicit_prediction
 +                      ? converter.Predict(*composer_, Context::default_instance(),
@@ -1042,7 +1036,8 @@ index 007fa62..61efb90 100644
 +  std::string preview;
 +  ConversionPreferences preferences = converter.conversion_preferences();
 +  preferences.catj_context = &field;
-+  preferences.catj_input_history = "アイウエオ";
++  preferences.catj_input_history =
++      std::make_shared<catj::InputHistorySnapshot>("アイウエオ");
 +  preferences.catj_context_preview = &preview;
 +
 +  ASSERT_TRUE(converter.Suggest(*composer_, Context::default_instance(),
@@ -1080,7 +1075,7 @@ index 007fa62..61efb90 100644
 +    SetCatjScoringDeadline(converter, ScoringTime::max());
 +    ConversionPreferences preferences = converter.conversion_preferences();
 +    preferences.catj_context = &context;
-+    preferences.catj_input_history = history;
++    preferences.catj_input_history = std::make_shared<catj::InputHistorySnapshot>(history);
 +    ASSERT_TRUE(converter.Suggest(*composer_, Context::default_instance(),
 +                                  preferences));
 +    EXPECT_EQ(GetSegments(converter).conversion_segment(0).candidate(0).value,
@@ -1092,7 +1087,7 @@ index 007fa62..61efb90 100644
  TEST_F(EngineConverterTest, Convert) {
    auto mock_converter = std::make_shared<MockConverter>();
    EngineConverter converter(mock_converter, request_, config_);
-@@ -3688,6 +3971,24 @@ TEST_F(EngineConverterTest, ResetByClientRevision) {
+@@ -3688,6 +3975,24 @@ TEST_F(EngineConverterTest, ResetByClientRevision) {
    converter.OnStartComposition(context);
  }
 

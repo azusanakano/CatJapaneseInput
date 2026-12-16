@@ -57,7 +57,9 @@ function Initialize-CatjPatchTree {
     $updates = @()
     if ($null -ne $model) {
         $components += 'brand', 'context-licenses', 'protocol', 'engine', 'session', 'tsf', 'settings', 'version'
-        $updates = 'upgrade-6381', 'upgrade-6382', 'upgrade-6382-context', 'upgrade-6382-review', 'upgrade-6383', 'upgrade-6383-tracker'
+        $updates = 'upgrade-6381', 'upgrade-6382', 'upgrade-6382-context', 'upgrade-6382-review',
+                   'upgrade-6383', 'upgrade-6383-tracker', 'upgrade-6383-prediction', 'upgrade-6383-segments',
+                   'upgrade-6383-rust', 'upgrade-6383-scoring'
     }
     [string[]] $patches = foreach ($name in $components + $updates) { Join-Path $PSScriptRoot "catj-$name.patch" }
     git -C $scratch init --quiet
@@ -129,7 +131,7 @@ function Copy-CatjSources {
             Copy-Item -Destination $destination
     }
     $target = Join-Path $scratch 'src/catj'
-    # Import one staticlib. Build only for a full Windows stage, never for
+    # Build the server and both TSF architectures only for a full stage, never for
     # the dictionary-only checkout used by the training pipeline.
     $crate = Join-Path $source 'rust'
     $targetDir = Join-Path $crate 'target'
@@ -137,6 +139,12 @@ function Copy-CatjSources {
     & cargo build --locked --offline --release --target $triple --target-dir $targetDir --manifest-path (Join-Path $crate 'Cargo.toml')
     if ($LASTEXITCODE -ne 0) { throw "Rust build failed with exit code $LASTEXITCODE." }
     Copy-Item -LiteralPath (Join-Path $targetDir "$triple/release/catj_core.lib") -Destination $target
+    foreach ($arch in 'x64', 'x86') {
+        $tipTriple = if ($arch -eq 'x86') { 'i686-pc-windows-msvc' } else { $triple }
+        & cargo build --locked --offline --release --target $tipTriple --target-dir $targetDir --manifest-path (Join-Path $crate 'tip/Cargo.toml')
+        if ($LASTEXITCODE) { throw "Rust TSF build failed for $tipTriple. Install this target with rustup target add $tipTriple." }
+        Copy-Item -LiteralPath (Join-Path $targetDir "$tipTriple/release/catj_tip.lib") -Destination (Join-Path $scratch "src/win32/catj/catj_tip_$arch.lib")
+    }
     $utf8proc = 'third_party/utf8proc'
     $vendor = Join-Path $target $utf8proc
     [void] [IO.Directory]::CreateDirectory($vendor)

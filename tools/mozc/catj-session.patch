@@ -48,10 +48,10 @@ index 3b384c0..c310164 100644
 
  mozc_cc_binary(
 diff --git a/src/session/session.cc b/src/session/session.cc
-index 1cde892..a7c61b6 100644
+index 1cde892..1ce89c6 100644
 --- a/src/session/session.cc
 +++ b/src/session/session.cc
-@@ -32,6 +32,7 @@
+@@ -32,10 +32,12 @@
  #include "session/session.h"
 
  #include <cstddef>
@@ -59,7 +59,12 @@ index 1cde892..a7c61b6 100644
  #include <cstdint>
  #include <memory>
  #include <optional>
-@@ -58,6 +59,11 @@
+ #include <string>
++#include <string_view>
+ #include <utility>
+ #include <vector>
+
+@@ -58,6 +60,11 @@
  #include "session/keymap.h"
  #include "transliteration/transliteration.h"
 
@@ -71,7 +76,7 @@ index 1cde892..a7c61b6 100644
  #ifdef __APPLE__
  #include <TargetConditionals.h>  // for TARGET_OS_IPHONE
  #endif                           // __APPLE__
-@@ -120,20 +126,128 @@ bool IsPureModifierKeyEvent(const commands::KeyEvent& key) {
+@@ -120,20 +127,76 @@ bool IsPureModifierKeyEvent(const commands::KeyEvent& key) {
    return true;
  }
 
@@ -83,6 +88,10 @@ index 1cde892..a7c61b6 100644
 +
  bool IsPureSpaceKey(const commands::KeyEvent& key) {
 -  if (key.has_key_code()) {
+-    return false;
+-  }
+-  if (key.modifier_keys_size() > 0) {
+-    return false;
 +  return IsUnmodifiedSpecialKey(key, commands::KeyEvent::SPACE);
 +}
 +
@@ -102,72 +111,16 @@ index 1cde892..a7c61b6 100644
 +         field.input_field_type() == commands::Context::NORMAL;
 +}
 +
-+// A complete single segment can be passed directly to the tracker. Partial
-+// suggestions and incomplete POS boundaries must not teach a correction.
-+bool IsSingleCatjCommit(const commands::Result& result) {
-+  if (result.tokens_size() > 1 || result.key().empty() || result.value().empty() ||
-+      result.key().size() > catj::CorrectionHistory::kMaxFieldBytes ||
-+      result.value().size() > catj::CorrectionHistory::kMaxFieldBytes) {
-     return false;
-   }
--  if (key.modifier_keys_size() > 0) {
--    return false;
-+  if (result.tokens_size() == 0) return true;
-+  const auto& token = result.tokens(0);
-+  if (token.key() != result.key() || token.value() != result.value()) return false;
-+  // CommitPreedit submits an unconverted reading with one untagged token.
-+  if (!token.has_lid() && !token.has_rid()) return result.key() == result.value();
-+  return token.has_lid() && token.has_rid();
-+}
-+
-+std::vector<catj::CommittedSegment> CatjCommitSegments(
-+    const commands::Result& result) {
-+  if (result.tokens_size() <= 1) return {};
-+  // Mozc marks the first and last token of each selected segment with its
-+  // left/right POS. Functional words can occupy tokens inside that segment.
-+  constexpr size_t kMaxSegments = 32;
-+  std::vector<catj::CommittedSegment> segments;
-+  std::string reading, text;
-+  bool inside = false;
-+  for (const auto& token : result.tokens()) {
-+    if (token.has_lid()) {
-+      if (inside || segments.size() == kMaxSegments) return {};
-+      segments.emplace_back();
-+      inside = true;
-+    }
-+    if (!inside) return {};
-+    auto& segment = segments.back();
-+    segment.reading.append(token.key());
-+    segment.value.append(token.value());
-+    if (segment.reading.size() > catj::CorrectionHistory::kMaxFieldBytes ||
-+        segment.value.size() > catj::CorrectionHistory::kMaxFieldBytes) {
-+      return {};
-+    }
-+    if (token.has_rid()) {
-+      if (segment.reading.empty() || segment.value.empty()) return {};
-+      reading.append(segment.reading);
-+      text.append(segment.value);
-+      inside = false;
-+    }
-   }
--  if (!key.has_special_key()) {
--    return false;
-+  // A suggestion may only consume part of a reading. Learn from complete
-+  // boundaries only, with the exact text the host acknowledged.
-+  if (inside || reading != result.key() || text != result.value()) return {};
-+  return segments;
-+}
-+
-+std::string ReadCatjInputHistory(win32::CatjInputHistory* history,
-+                                 const ImeContext& session,
-+                                 const commands::Context& field) {
++std::shared_ptr<const catj::InputHistorySnapshot> ReadCatjInputHistory(
++    win32::CatjInputHistory* history, const ImeContext& session,
++    const commands::Context& field) {
 +  if (history == nullptr || !IsVerifiedCatjField(field) ||
 +      session.GetConfig().history_learning_level() == config::Config::NO_HISTORY) {
 +    return {};
    }
--  if (key.special_key() != commands::KeyEvent::SPACE) {
+-  if (!key.has_special_key()) {
 -    return false;
-+  return history->Snapshot();
++  return history->ScoringSnapshot();
 +}
 +#endif
 +
@@ -197,18 +150,20 @@ index 1cde892..a7c61b6 100644
 +    captured.mutable_catj_caret_context()->clear_nearby_first();
 +    captured.mutable_catj_caret_context()->clear_nearby_second();
    }
--  return true;
+-  if (key.special_key() != commands::KeyEvent::SPACE) {
+-    return false;
 +#ifdef _WIN32
 +  if (captured.has_catj_capture_anchor()) {
 +    win32::MergeCatjCapture(input.id(), captured.revision(), include_visible,
 +                          captured);
-+  }
+   }
+-  return true;
 +#endif
 +  return captured;
  }
 
  // Set session state to the given state and also update related status.
-@@ -219,8 +333,62 @@ ImeContext::State GetEffectiveStateForTestSendKey(const commands::KeyEvent& key,
+@@ -219,8 +282,62 @@ ImeContext::State GetEffectiveStateForTestSendKey(const commands::KeyEvent& key,
 
  }  // namespace
 
@@ -254,14 +209,14 @@ index 1cde892..a7c61b6 100644
 +  const auto generation = catj_input_history_->CorrectionGeneration();
 +  const auto revision = context_->client_context().revision();
 +  auto corrections = std::exchange(catj_output_corrections_, {});
-+  if (IsSingleCatjCommit(result)) {
++  if (catj::IsSingleCommit(result)) {
 +    output->set_catj_correction_commit_id(catj_commits_.Prepare(
 +        generation, revision, result.value(), std::move(corrections),
 +        {{result.key(), result.value()}}));
 +  } else {
 +    output->set_catj_correction_commit_id(catj_commits_.Prepare(
 +        generation, revision, result.value(), std::move(corrections),
-+        CatjCommitSegments(result)));
++        catj::CommitSegments(result)));
 +  }
 +}
 +#else
@@ -271,7 +226,7 @@ index 1cde892..a7c61b6 100644
 
  std::unique_ptr<ImeContext> Session::CreateContext(
      const EngineInterface& engine) const {
-@@ -280,6 +448,43 @@ void Session::EnsureIMEIsOn() {
+@@ -280,6 +397,43 @@ void Session::EnsureIMEIsOn() {
  }
 
  bool Session::SendCommand(commands::Command* command) {
@@ -315,7 +270,7 @@ index 1cde892..a7c61b6 100644
    UpdateTime();
    UpdatePreferences(command);
    if (!command->input().has_command()) {
-@@ -403,10 +608,20 @@ bool Session::SendCommand(commands::Command* command) {
+@@ -403,10 +557,20 @@ bool Session::SendCommand(commands::Command* command) {
        break;
      }
      default:
@@ -337,7 +292,7 @@ index 1cde892..a7c61b6 100644
    MaybeSetUndoStatus(command);
    return result;
  }
-@@ -510,6 +725,14 @@ bool Session::TestSendKey(commands::Command* command) {
+@@ -510,6 +674,14 @@ bool Session::TestSendKey(commands::Command* command) {
  bool Session::SendKey(commands::Command* command) {
    UpdateTime();
    UpdatePreferences(command);
@@ -352,7 +307,7 @@ index 1cde892..a7c61b6 100644
    TransformInput(command->mutable_input());
    // To support indirect IME on/off by using KeyEvent::activated, use effective
    // state instead of directly using context_->state().
-@@ -538,6 +761,29 @@ bool Session::SendKey(commands::Command* command) {
+@@ -538,6 +710,29 @@ bool Session::SendKey(commands::Command* command) {
        break;
    }
 
@@ -382,7 +337,7 @@ index 1cde892..a7c61b6 100644
    MaybeSetUndoStatus(command);
    return result;
  }
-@@ -631,7 +877,10 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
+@@ -631,7 +826,10 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
    // context is updated only here. In other words, we will stop updating the
    // client context once a conversion starts (mainly for performance reasons).
    if (command->has_input() && command->input().has_context()) {
@@ -394,7 +349,7 @@ index 1cde892..a7c61b6 100644
    } else {
      context_->mutable_client_context()->Clear();
    }
-@@ -997,6 +1246,28 @@ bool Session::SendKeyConversionState(commands::Command* command) {
+@@ -997,6 +1195,28 @@ bool Session::SendKeyConversionState(commands::Command* command) {
 
  void Session::UpdatePreferences(commands::Command* command) {
    DCHECK(command);
@@ -423,7 +378,7 @@ index 1cde892..a7c61b6 100644
    const config::Config& config = command->input().config();
    if (command->input().has_capability()) {
      *context_->mutable_client_capability() = command->input().capability();
-@@ -1178,12 +1449,30 @@ void Session::SetTable(std::shared_ptr<const composer::Table> table) {
+@@ -1178,12 +1398,30 @@ void Session::SetTable(std::shared_ptr<const composer::Table> table) {
 
  void Session::SetConfig(std::shared_ptr<const config::Config> config) {
    DCHECK(config);
@@ -454,7 +409,7 @@ index 1cde892..a7c61b6 100644
    ClearUndoContext();
    context_->SetRequest(std::move(request));
  }
-@@ -1476,7 +1765,7 @@ absl::Time Session::last_command_time() const {
+@@ -1476,7 +1714,7 @@ absl::Time Session::last_command_time() const {
 
  bool Session::InsertCharacter(commands::Command* command) {
    if (!command->input().has_key()) {
@@ -463,7 +418,7 @@ index 1cde892..a7c61b6 100644
      return false;
    }
 
-@@ -1779,12 +2068,17 @@ bool Session::CommitInternal(commands::Command* command,
+@@ -1779,12 +2017,17 @@ bool Session::CommitInternal(commands::Command* command,
 
    PushUndoContext();
 
@@ -485,7 +440,7 @@ index 1cde892..a7c61b6 100644
    }
 
    SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
-@@ -1987,13 +2281,46 @@ bool Session::Suggest(const commands::Input& input) {
+@@ -1987,13 +2230,45 @@ bool Session::Suggest(const commands::Input& input) {
    // cases).
    //
    // TODO(komatsu): Move the logic into EngineConverter.
@@ -505,13 +460,11 @@ index 1cde892..a7c61b6 100644
 +    ClearCatjScoringContext(predictor_context);
 +
 +    ConversionPreferences preferences =
-         context_->converter().conversion_preferences();
--    conversion_preferences.request_suggestion = input.request_suggestion();
++        context_->converter().conversion_preferences();
 +    if (override_suggestion) {
 +      preferences.request_suggestion = input.request_suggestion();
 +    }
 +    commands::Context captured;
-+    std::string input_history;
 +    if (preferences.request_suggestion && input.type() == commands::Input::SEND_KEY &&
 +        context_->state() == ImeContext::COMPOSITION &&
 +        field.revision() == context_->client_context().revision() &&
@@ -520,8 +473,8 @@ index 1cde892..a7c61b6 100644
 +      // A capture can verify the field for history access.
 +      ClearCatjScoringText(captured);
 +      preferences.catj_context = &captured;
-+      input_history = ReadCatjInputHistory(catj_input_history_, *context_, captured);
-+      preferences.catj_input_history = input_history;
++      preferences.catj_input_history =
++          ReadCatjInputHistory(catj_input_history_, *context_, captured);
 +    }
 +    return context_->mutable_converter()->Suggest(
 +        context_->composer(), predictor_context, preferences);
@@ -529,7 +482,8 @@ index 1cde892..a7c61b6 100644
 +#endif
 +  if (override_suggestion) {
 +    ConversionPreferences preferences =
-+        context_->converter().conversion_preferences();
+         context_->converter().conversion_preferences();
+-    conversion_preferences.request_suggestion = input.request_suggestion();
 +    preferences.request_suggestion = input.request_suggestion();
      return context_->mutable_converter()->Suggest(
 -        context_->composer(), input.context(), conversion_preferences);
@@ -537,7 +491,7 @@ index 1cde892..a7c61b6 100644
    }
 
    return context_->mutable_converter()->Suggest(context_->composer(),
-@@ -2370,8 +2697,52 @@ bool Session::Convert(commands::Command* command) {
+@@ -2370,8 +2645,51 @@ bool Session::Convert(commands::Command* command) {
      }
    }
 
@@ -548,7 +502,6 @@ index 1cde892..a7c61b6 100644
 +  std::string context_preview;
 +  commands::Context captured;
 +#ifdef _WIN32
-+  std::string input_history;
 +  std::shared_ptr<const catj::CorrectionHistory> corrections;
 +#endif
 +  const commands::Input& input = command->input();
@@ -575,8 +528,8 @@ index 1cde892..a7c61b6 100644
 +      captured = CaptureCatjScoringContext(input, config);
 +      preferences.catj_context = &captured;
 +#ifdef _WIN32
-+      input_history = ReadCatjInputHistory(catj_input_history_, *context_, captured);
-+      preferences.catj_input_history = input_history;
++      preferences.catj_input_history =
++          ReadCatjInputHistory(catj_input_history_, *context_, captured);
 +      if (catj_input_history_ && IsVerifiedCatjField(captured) &&
 +          config.history_learning_level() != config::Config::NO_HISTORY) {
 +        corrections = catj_input_history_->CorrectionSnapshot();
@@ -592,7 +545,7 @@ index 1cde892..a7c61b6 100644
      LOG(ERROR) << "Conversion failed for some reasons.";
      OutputComposition(command);
      return true;
-@@ -2379,6 +2750,10 @@ bool Session::Convert(commands::Command* command) {
+@@ -2379,6 +2697,10 @@ bool Session::Convert(commands::Command* command) {
 
    SetSessionState(ImeContext::CONVERSION, context_.get());
    Output(command);
@@ -603,7 +556,7 @@ index 1cde892..a7c61b6 100644
    return true;
  }
 
-@@ -2690,8 +3065,28 @@ bool Session::PredictAndConvert(commands::Command* command) {
+@@ -2690,8 +3012,27 @@ bool Session::PredictAndConvert(commands::Command* command) {
    }
 
    command->mutable_output()->set_consumed(true);
@@ -620,9 +573,8 @@ index 1cde892..a7c61b6 100644
 +      ClearCatjScoringText(captured);
 +      ConversionPreferences preferences = context_->converter().conversion_preferences();
 +      preferences.catj_context = &captured;
-+      const std::string input_history =
++      preferences.catj_input_history =
 +          ReadCatjInputHistory(catj_input_history_, *context_, captured);
-+      preferences.catj_input_history = input_history;
 +      return context_->mutable_converter()->Predict(
 +          context_->composer(), context_->client_context(), preferences);
 +    }
@@ -634,7 +586,7 @@ index 1cde892..a7c61b6 100644
      SetSessionState(ImeContext::CONVERSION, context_.get());
      Output(command);
    } else {
-@@ -2710,8 +3105,13 @@ void Session::OutputFromState(commands::Command* command) {
+@@ -2710,8 +3051,13 @@ void Session::OutputFromState(commands::Command* command) {
 
  void Session::Output(commands::Command* command) {
    OutputMode(command);

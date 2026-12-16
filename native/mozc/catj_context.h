@@ -2,6 +2,7 @@
 #define MOZC_CATJ_CATJ_CONTEXT_H_
 
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -10,6 +11,28 @@
 #include "catj_context_model.h"
 
 namespace mozc::catj {
+
+// Only metadata enters the permission check. The caller must wait for an
+// affirmative result before normalizing or preparing the retained text.
+struct HistoryRequest {
+  std::size_t original_size;
+  bool has_document;
+  bool prediction;
+  bool preview;
+  bool single_segment;
+  bool has_alternatives;
+  bool use_history;
+  bool context_enabled;
+  bool learning_enabled;
+};
+extern "C" bool catj_use_history(const HistoryRequest*);
+extern "C" std::int64_t catj_budget_micros(std::size_t original_size);
+double ScoreRecurrence(std::string_view history, std::string_view surface,
+                       double score, bool prepared, bool& matched);
+enum class UnusedContext : std::uint8_t {
+  kUnavailable, kModel, kTimeout, kNoText, kNoCandidates,
+};
+std::string FormatUnusedContext(UnusedContext reason);
 
 struct ContextText {
   std::string_view utf16le;
@@ -32,10 +55,6 @@ class ExtractedContext {
     bool retention_truncated = false;
   };
   std::array<Line, kCaretLineCount> lines_;
-  static Line PrepareLine(std::u16string_view text, bool left_clipped,
-                          bool right_clipped, bool retain_suffix);
-
-  friend ExtractedContext ExtractContext(std::string_view, bool);
   friend ExtractedContext ExtractCaretContext(
       std::optional<ContextText>, std::optional<ContextText>,
       std::span<const ContextText>, std::optional<ContextText>);

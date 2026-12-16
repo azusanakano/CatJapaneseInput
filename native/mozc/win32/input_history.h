@@ -1,16 +1,14 @@
 #ifndef MOZC_WIN32_CATJ_INPUT_HISTORY_H_
 #define MOZC_WIN32_CATJ_INPUT_HISTORY_H_
 
-#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <thread>
 
+#include "catj/catj_context_model.h"
 #include "catj/catj_correction_history.h"
 
 namespace mozc::win32 {
@@ -29,6 +27,7 @@ class CatjInputHistory {
   bool Append(std::string_view confirmed_utf8, bool starts_new_run,
               std::optional<uint64_t> expected_generation = std::nullopt);
   std::string Snapshot();
+  std::shared_ptr<const catj::InputHistorySnapshot> ScoringSnapshot();
 
   // A commit prepared before Clear must not restore deleted learning data.
   uint64_t CorrectionGeneration();
@@ -41,22 +40,8 @@ class CatjInputHistory {
   bool Clear();
 
  private:
-  void Run();
-
-  const std::filesystem::path path_;
-  std::mutex clear_mutex_;
-  std::mutex mutex_;
-  std::condition_variable wake_;
-  std::string history_;
-  std::shared_ptr<const catj::CorrectionHistory> corrections_;
-  uint64_t revision_ = 0;
-  uint64_t clear_revision_ = 0;
-  uint64_t completed_clear_revision_ = 0;
-  bool clear_succeeded_ = false;
-  bool first_append_starts_new_run_ = false;
-  bool history_truncated_ = false;
-  bool stopping_ = false;
-  std::thread worker_;
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
 };
 
 }  // namespace mozc::win32

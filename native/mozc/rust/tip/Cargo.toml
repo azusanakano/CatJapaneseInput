@@ -1,0 +1,16 @@
+[package]
+name = "catj_tip"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+crate-type = ["staticlib"]
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+
+[profile.dev]
+panic = "abort"

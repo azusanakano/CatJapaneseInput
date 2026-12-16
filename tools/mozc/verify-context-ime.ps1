@@ -135,6 +135,8 @@ function Test-CatjMsi([string] $BinaryDirectory) {
 
 & cargo test --locked --offline --manifest-path (Join-Path $repository 'native/mozc/rust/Cargo.toml')
 if ($LASTEXITCODE -ne 0) { throw "Rust tests failed with exit code $LASTEXITCODE." }
+& cargo test --locked --offline --manifest-path (Join-Path $repository 'native/mozc/rust/tip/Cargo.toml')
+if ($LASTEXITCODE -ne 0) { throw "Rust TSF tests failed with exit code $LASTEXITCODE." }
 
 # Re-apply to the same pinned tree to exercise the upgrade and idempotent paths.
 foreach ($pass in 1..2) {

@@ -1,10 +1,20 @@
 //! Server-side CatJapaneseInput logic. See catj_rust.h for the borrowed C ABI.
 //! The caller owns all input arrays for the duration of a call. Views returned
-//! through callbacks are borrowed only until the callback returns.
+//! through callbacks are borrowed only until the callback returns. The tracker
+//! keeps queue indices and flags. Its payloads stay in the originating session.
 
+mod context;
 mod correction;
+mod history;
 mod model;
+mod rerank;
+mod scoring;
+mod segments;
 mod tracker;
+mod unicode;
+mod visible;
+
+use unicode::normalize;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -62,15 +72,20 @@ macro_rules! record {
                 Self { $( $field: value.$field.as_slice().into() ),+ }
             }
         }
-        impl $view {
-            unsafe fn to_owned_data(&self) -> $name {
-                $name { $( $field: unsafe { self.$field.as_slice() }.to_vec() ),+ }
-            }
-        }
     };
 }
 
 record!(Segment, SegmentView, reading, value);
+
+impl SegmentView {
+    unsafe fn to_owned_data(&self) -> Segment {
+        Segment {
+            reading: unsafe { self.reading.as_slice() }.to_vec(),
+            value: unsafe { self.value.as_slice() }.to_vec(),
+        }
+    }
+}
+
 record!(
     Correction,
     CorrectionView,
@@ -81,42 +96,3 @@ record!(
     following_reading,
     original_head
 );
-
-// Use the very same Unicode 17 tables and kana folding as the model. The
-// caller bounds each field before normalization. A decomposed anchor can grow.
-fn normalize(text: &[u8], reading: bool) -> Option<Vec<u8>> {
-    if text.is_ascii() {
-        return Some(text.to_vec());
-    }
-    #[cfg(not(test))]
-    {
-        extern "C" {
-            fn catj_normalize(
-                input: Bytes,
-                reading: bool,
-                output: *mut u8,
-                capacity: usize,
-            ) -> usize;
-        }
-        let mut output = Vec::with_capacity(text.len());
-        loop {
-            let n = unsafe {
-                catj_normalize(text.into(), reading, output.as_mut_ptr(), output.capacity())
-            };
-            if n == usize::MAX {
-                return None;
-            }
-            if n <= output.capacity() {
-                // The C++ shim filled the first n bytes on success.
-                unsafe { output.set_len(n) };
-                return Some(output);
-            }
-            output.reserve_exact(n);
-        }
-    }
-    #[cfg(test)]
-    {
-        let _ = reading;
-        panic!("Unicode normalization requires the linked native tests")
-    }
-}

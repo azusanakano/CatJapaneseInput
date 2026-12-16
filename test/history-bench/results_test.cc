@@ -39,6 +39,14 @@ int main(int argc, char** argv) {
        BudgetUs(32) == 8000);
   Reject([] { History(7); });
   Test(Classify(Make(0, true), 0, true) == Empty);
+  auto single = Make(32, true);
+  single.candidates = 1;
+  single.used_bytes = 0;
+  single.budget_us = BudgetUs(0);
+  single.prepared = single.compared = false;
+  Test(Classify(single, 32, true) == NoPair);
+  single.candidates = 2;
+  Reject([&] { Classify(single, 32, true); });
   auto t = Make(8, false);
   Test(Classify(t, 8, false) == AI);  // stable top
   t.promoted = true;
@@ -112,6 +120,12 @@ int main(int argc, char** argv) {
               e.compared = false;
             }
             if (kib > 0 && w == 2) e.promoted = true;
+            if (kib > 0 && pred && w == 3) {
+              e.candidates = 1;
+              e.used_bytes = 0;
+              e.budget_us = BudgetUs(0);
+              e.prepared = e.compared = false;
+            }
             // Large end-to-end latency does not imply an internal timeout.
             const int ms = (r * p.cycles + c) * 4 + w + 1 + kib;
             samples.push_back({r, pos, c, w, kib, pred, ms * 1'000'000LL, e,
@@ -124,7 +138,8 @@ int main(int argc, char** argv) {
        stats[0].mean == 64.5);
   Test(stats[0].maximum == 128 && stats[0].counts[Empty] == 128 &&
        stats[0].Failures() == 0);
-  Test(stats[3].Percent(stats[3].counts[AI]) == 75 &&
+  Test(stats[3].Percent(stats[3].counts[AI]) == 50 &&
+       stats[3].counts[NoPair] == 32 &&
        stats[3].counts[Deadline] == 32);
   Test(stats[7].promoted == 32 && stats[7].Failures() == 32);
   auto dup = samples;

@@ -1,0 +1,136 @@
+diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
+index a8a3dc8..06418fc 100644
+--- a/src/engine/engine_converter.cc
++++ b/src/engine/engine_converter.cc
+@@ -151,20 +151,6 @@ bool HasCatjText(std::span<const catj::ContextLine> lines) {
+   });
+ }
+
+-constexpr size_t kMaxInputHistoryBytes = 32 * 1024;
+-
+-std::string_view NormalizeCatjInputHistory(
+-    const ConversionRequest& request, const ConversionPreferences& preferences) {
+-  const auto& history = preferences.catj_input_history;
+-  if (!history || history->original_size() > kMaxInputHistoryBytes ||
+-      !preferences.use_history ||
+-      request.config().catj_context_scope() == Config::CATJ_CONTEXT_OFF ||
+-      request.config().history_learning_level() == Config::NO_HISTORY) {
+-    return {};
+-  }
+-  return history->normalized();
+-}
+-
+ bool HasFullCatjPrediction(const composer::Composer& composer,
+                           const ConversionRequest& request) {
+   return composer.GetCursor() == composer.GetLength() &&
+@@ -331,18 +317,18 @@ void EngineConverter::RerankCatjCandidates(
+   const commands::Context* snapshot = preferences.catj_context;
+   if (request.incognito_mode()) return;
+
+-  std::string_view unused_reason = "文章を取得できませんでした";
++  auto unused_reason = catj::UnusedContext::kUnavailable;
+   if (snapshot && snapshot->has_input_field_type() &&
+       snapshot->input_field_type() == commands::Context::NORMAL) {
+     const bool model_ready =
+         catj_context_model_ && catj_context_model_->Trained(mode);
+     if (!model_ready && !preferences.catj_input_history) {
+-      unused_reason = "対応するモデルを読み込めませんでした";
++      unused_reason = catj::UnusedContext::kModel;
+     } else {
+       // Both paths share one scoring budget and finish before assigning IDs.
+       static std::mutex scoring_mutex;
+       const std::unique_lock lock(scoring_mutex, std::try_to_lock);
+-      unused_reason = "処理時間内に採点できませんでした";
++      unused_reason = catj::UnusedContext::kTimeout;
+       if (lock.owns_lock()) {
+         const auto started = std::chrono::steady_clock::now();
+         bool from_commits = false;
+@@ -354,21 +340,23 @@ void EngineConverter::RerankCatjCandidates(
+         const auto lines = std::span(all_lines).first(
+             model_ready ? catj_context_model_->line_count() : all_lines.size());
+         const bool has_document_text = HasCatjText(lines);
+-        // A prediction with no alternative cannot be reranked. Keep the
+-        // original path when the caller requests a context explanation.
+-        const bool no_prediction_pair =
+-            mode == catj::Mode::kPrediction && !preferences.catj_context_preview &&
+-            segments_.conversion_segments_size() == 1 &&
+-            segments_.conversion_segment(0).candidates_size() < 2;
+-        const std::string_view history = no_prediction_pair || HasCatjText(all_lines)
+-            ? std::string_view()
+-            : NormalizeCatjInputHistory(request, preferences);
+-        // Preparing the full history takes longer than extracting caret text.
+-        // Scale the extra budget by the retained UTF-8 size before NFC.
+-        const size_t history_bytes =
+-            history.empty() ? 0 : preferences.catj_input_history->original_size();
+-        const auto budget = std::chrono::milliseconds(2) +
+-            std::chrono::microseconds(6000 * history_bytes / kMaxInputHistoryBytes);
++        const auto& retained = preferences.catj_input_history;
++        const bool single = segments_.conversion_segments_size() == 1;
++        const catj::HistoryRequest metadata{
++            .original_size = retained ? retained->original_size() : 0,
++            .has_document = HasCatjText(all_lines),
++            .prediction = mode == catj::Mode::kPrediction,
++            .preview = preferences.catj_context_preview != nullptr,
++            .single_segment = single,
++            .has_alternatives = single && segments_.conversion_segment(0).candidates_size() >= 2,
++            .use_history = preferences.use_history,
++            .context_enabled = request.config().catj_context_scope() != Config::CATJ_CONTEXT_OFF,
++            .learning_enabled = request.config().history_learning_level() != Config::NO_HISTORY,
++        };
++        const auto history = retained && catj::catj_use_history(&metadata)
++            ? retained->normalized() : std::string_view();
++        const size_t history_bytes = history.empty() ? 0 : metadata.original_size;
++        const auto budget = std::chrono::microseconds(catj::catj_budget_micros(history_bytes));
+         const auto deadline =
+             catj_scoring_deadline_for_testing_.value_or(started + budget);
+         const auto history_context = model_ready && !history.empty() &&
+@@ -378,9 +366,9 @@ void EngineConverter::RerankCatjCandidates(
+         const bool use_composition =
+             is_conversion && segments_.conversion_segments_size() > 1;
+         if (history.empty() && !model_ready) {
+-          unused_reason = "対応するモデルを読み込めませんでした";
++          unused_reason = catj::UnusedContext::kModel;
+         } else if (history.empty() && !has_document_text && !use_composition) {
+-          unused_reason = "採点に使える文章がありません";
++          unused_reason = catj::UnusedContext::kNoText;
+         } else {
+           std::optional<size_t> prepared_segment;
+           std::string before, after;
+@@ -424,14 +412,13 @@ void EngineConverter::RerankCatjCandidates(
+                     ? catj_context_model_->ScoreInputHistory(
+                           mode, candidate, *history_context, *surface)
+                     : 0.0;
+-                if (history.find(*surface) == std::string_view::npos) {
+-                  return score;
+-                }
+-                if (!history_context && preferences.catj_context_preview) {
++                bool matched = false;
++                const double adjusted = catj::ScoreRecurrence(
++                    history, *surface, score, history_context != nullptr, matched);
++                if (matched && !history_context && preferences.catj_context_preview) {
+                   history_matches.emplace_back(index, std::move(*surface));
+                 }
+-                // A recurrence in the retained history can break a close tie.
+-                return score + (history_context ? 0.25 : 1.0);
++                return adjusted;
+               },
+               deadline, &compared_segment);
+           if (compared_segment && preferences.catj_context_preview) {
+@@ -453,15 +440,14 @@ void EngineConverter::RerankCatjCandidates(
+             }
+           }
+           if (std::chrono::steady_clock::now() < deadline) {
+-            unused_reason = "比較できる候補がありません";
++            unused_reason = catj::UnusedContext::kNoCandidates;
+           }
+         }
+       }
+     }
+   }
+   if (preferences.catj_context_preview && preferences.catj_context_preview->empty()) {
+-    *preferences.catj_context_preview = "変換に使った文脈\r\n［文脈の使用なし］";
+-    preferences.catj_context_preview->append(unused_reason);
++    *preferences.catj_context_preview = catj::FormatUnusedContext(unused_reason);
+   }
+ }
+ #endif  // _WIN32

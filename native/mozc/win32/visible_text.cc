@@ -4,15 +4,12 @@
 #include <wil/resource.h>
 #include <wrl/implements.h>
 
-#include <algorithm>
 #include <array>
-#include <chrono>
-#include <cmath>
+#include <cstddef>
+#include <functional>
 #include <limits>
-#include <numeric>
-#include <string>
-#include <string_view>
-#include <tuple>
+#include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -22,11 +19,33 @@ namespace {
 using Element = wil::com_ptr_nothrow<IUIAutomationElement>;
 using Range = wil::com_ptr_nothrow<IUIAutomationTextRange>;
 using Text = wil::com_ptr_nothrow<IUIAutomationTextPattern>;
-using Clock = std::chrono::steady_clock;
 constexpr auto kStart = TextPatternRangeEndpoint_Start;
 constexpr auto kEnd = TextPatternRangeEndpoint_End;
-constexpr int kVisibleTextLimit = 256;
 constexpr int kMaxAncestors = 20;
+
+// UIA owns ranges and strings. Rust receives bounds and borrows each BSTR
+// for one call. The scan handle contains only geometry and range indices.
+static_assert(sizeof(wchar_t) == 2);
+extern "C" {
+bool catj_capture_current(uint64_t generation);
+void catj_capture_invalidate();
+void catj_capture_caret(void* result, POINT caret);
+int catj_capture_limit(bool before);
+void catj_capture_side(void* result, bool before, const wchar_t* text,
+                       std::size_t size, bool clipped);
+void catj_capture_line(void* result, const wchar_t* text, std::size_t size,
+                       bool left_clipped, bool right_clipped);
+bool catj_visible_rectangle(const double* values, RECT* out);
+bool catj_visible_area(RECT document, RECT client, POINT caret, UINT dpi, RECT* out);
+bool catj_visible_hits(RECT bounds, RECT edit, POINT* points);
+POINT catj_visible_edge(RECT bounds, bool left);
+bool catj_visible_clip(RECT bounds, RECT area, bool start, POINT* out);
+void* catj_scan_begin(RECT area, RECT edit, POINT caret, UINT dpi);
+void catj_scan_end(void* handle);
+bool catj_scan_point(void* handle, POINT* point);
+bool catj_scan_add(void* handle, RECT bounds);
+int catj_scan_next(void* handle, const void* result, std::size_t* index);
+}
 
 class DocumentEvents final : public Microsoft::WRL::RuntimeClass<
     Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
@@ -34,9 +53,6 @@ class DocumentEvents final : public Microsoft::WRL::RuntimeClass<
     IUIAutomationStructureChangedEventHandler,
     IUIAutomationPropertyChangedEventHandler> {
  public:
-  explicit DocumentEvents(std::shared_ptr<std::atomic<uint64_t>> events)
-      : events_(std::move(events)) {}
-
   IFACEMETHODIMP HandleFocusChangedEvent(IUIAutomationElement*) override {
     return OnChange();
   }
@@ -54,10 +70,9 @@ class DocumentEvents final : public Microsoft::WRL::RuntimeClass<
 
  private:
   HRESULT OnChange() {
-    events_->fetch_add(1, std::memory_order_relaxed);
+    catj_capture_invalidate();
     return S_OK;
   }
-  std::shared_ptr<std::atomic<uint64_t>> events_;
 };
 
 bool SameElement(IUIAutomation* uia, const Element& a, const Element& b) {
@@ -144,35 +159,26 @@ std::optional<RECT> SingleRectangle(const Range& range) {
   LONG lower = 0, upper = 0;
   if (FAILED(result) || !raw || SafeArrayGetDim(raw) != 1 ||
       FAILED(SafeArrayGetLBound(raw, 1, &lower)) ||
-      FAILED(SafeArrayGetUBound(raw, 1, &upper)) || upper - lower != 3) {
+      FAILED(SafeArrayGetUBound(raw, 1, &upper)) || static_cast<int64_t>(upper) - lower != 3) {
     return std::nullopt;
   }
-  std::array<double, 4> values;
-  for (double& value : values) {
-    if (FAILED(SafeArrayGetElement(raw, &lower, &value)) ||
-        !std::isfinite(value) || std::abs(value) > 1'000'000) {
-      return std::nullopt;
-    }
-    ++lower;
+  std::array<double, 4> values{};
+  for (LONG i = 0; i < 4; ++i) {
+    LONG index = lower + i;
+    if (FAILED(SafeArrayGetElement(raw, &index, &values[i]))) return std::nullopt;
   }
-  const auto [x, y, width, height] = values;
-  if (width < 0 || height <= 0) return std::nullopt;
-  return RECT{static_cast<LONG>(std::floor(x)), static_cast<LONG>(std::floor(y)),
-              static_cast<LONG>(std::ceil(x + width)),
-              static_cast<LONG>(std::ceil(y + height))};
-}
-
-POINT AtVerticalCenter(const RECT& rect, LONG x) {
-  return POINT{x, std::midpoint(rect.top, rect.bottom)};
+  RECT bounds{};
+  if (!catj_visible_rectangle(values.data(), &bounds)) return std::nullopt;
+  return bounds;
 }
 
 std::optional<POINT> GetCaret(const FocusedContent& content,
-                              const commands::CatjCaptureAnchor& anchor) {
+                              const CatjCaptureTarget& target) {
   // TSF may supply a current position even when the provider has no caret
   // pattern. Validate it against the focused element before using it.
-  const POINT tsf = {anchor.caret_x(), anchor.caret_y()};
-  if (anchor.has_caret_x() && anchor.has_caret_y() &&
-      PtInRect(&content.edit_bounds, tsf)) return tsf;
+  if (target.has_caret && PtInRect(&content.edit_bounds, target.caret)) {
+    return target.caret;
+  }
 
   wil::com_ptr_nothrow<IUIAutomationTextPattern2> pattern;
   BOOL active = FALSE;
@@ -182,7 +188,7 @@ std::optional<POINT> GetCaret(const FocusedContent& content,
       !pattern || FAILED(pattern->GetCaretRange(&active, &caret)) ||
       !active || !caret) return std::nullopt;
   if (const auto rect = SingleRectangle(caret)) {
-    const POINT point = AtVerticalCenter(*rect, rect->left);
+    const POINT point = catj_visible_edge(*rect, true);
     if (PtInRect(&content.edit_bounds, point)) return point;
   }
   // Use the edge of a neighboring glyph when the empty range has no box.
@@ -202,55 +208,45 @@ std::optional<POINT> GetCaret(const FocusedContent& content,
     }
     if (const auto rect = SingleRectangle(adjacent)) {
       const bool use_left_edge = following != (flow.lVal == FlowDirections_RightToLeft);
-      const POINT point = AtVerticalCenter(*rect, use_left_edge ? rect->left : rect->right);
+      const POINT point = catj_visible_edge(*rect, use_left_edge);
       if (PtInRect(&content.edit_bounds, point)) return point;
     }
   }
   return std::nullopt;
 }
 
-struct TextSide {
-  std::string utf16le;
-  bool clipped = false;
-};
-
-std::optional<TextSide> ReadFieldSide(const Range& field, const Range& composition,
-                                      bool before, const std::function<bool()>& current) {
-  const int limit = before ? 1024 : 512;
+void ReadFieldSide(const Range& field, const Range& composition, bool before,
+                   const std::function<bool()>& current, void* result) {
+  const int limit = catj_capture_limit(before);
   const auto anchor = before ? kStart : kEnd;
   const auto outside = before ? kEnd : kStart;
   int containment = 0;
   if (FAILED(composition->CompareEndpoints(anchor, field.get(), anchor, &containment)) ||
-      (before ? containment < 0 : containment > 0)) return std::nullopt;
+      (before ? containment < 0 : containment > 0)) return;
   Range side;
   if (FAILED(composition->Clone(&side)) || !side ||
       FAILED(side->MoveEndpointByRange(outside, composition.get(), anchor))) {
-    return std::nullopt;
+    return;
   }
   int moved = 0, remaining = 0;
   if (FAILED(side->MoveEndpointByUnit(
           anchor, TextUnit_Character, before ? -limit : limit, &moved)) ||
       FAILED(side->CompareEndpoints(anchor, field.get(), anchor, &remaining))) {
-    return std::nullopt;
+    return;
   }
   if (before ? remaining < 0 : remaining > 0) {
     if (FAILED(side->MoveEndpointByRange(anchor, field.get(), anchor))) {
-      return std::nullopt;
+      return;
     }
     remaining = 0;
   }
   wil::unique_bstr string;
-  // Reading the suffix with GetText would keep the wrong end on truncation.
-  // Reject a provider whose UTF-16 length exceeds the requested range.
-  if (!current() || FAILED(side->GetText(limit + 1, &string)) ||
-      SysStringLen(string.get()) > static_cast<UINT>(limit)) return std::nullopt;
-  return TextSide{
-      std::string(reinterpret_cast<const char*>(string ? string.get() : L""),
-                  SysStringLen(string.get()) * sizeof(wchar_t)), remaining != 0};
+  if (!current() || FAILED(side->GetText(limit + 1, &string))) return;
+  catj_capture_side(result, before, string.get(), SysStringLen(string.get()), remaining != 0);
 }
 
 void ReadField(const FocusedContent& content, const std::function<bool()>& current,
-               commands::Context& output) {
+               void* result) {
   wil::com_ptr_nothrow<IUIAutomationTextEditPattern> edit_pattern;
   Range composition, field;
   if (FAILED(content.edit->GetCurrentPatternAs(
@@ -260,16 +256,8 @@ void ReadField(const FocusedContent& content, const std::function<bool()>& curre
   int length = 0;
   if (FAILED(composition->CompareEndpoints(kStart, composition.get(), kEnd, &length)) ||
       length >= 0) return;
-  if (const auto before = ReadFieldSide(field, composition, true, current)) {
-    output.set_catj_preceding_utf16le(before->utf16le);
-    output.set_catj_left_clipped(before->clipped);
-  }
-  if (const auto after = ReadFieldSide(field, composition, false, current)) {
-    auto* data = output.mutable_catj_caret_context();
-    data->set_version(1);
-    data->set_following_utf16le(after->utf16le);
-    data->set_right_clipped(after->clipped);
-  }
+  ReadFieldSide(field, composition, true, current, result);
+  ReadFieldSide(field, composition, false, current, result);
 }
 
 bool IsBodyType(CONTROLTYPEID type) {
@@ -342,16 +330,15 @@ std::optional<VisibleLine> VisiblePart(const Range& line, const Range& visible,
       initial->right <= area.left || initial->left >= area.right) return std::nullopt;
   for (const auto endpoint : {kStart, kEnd}) {
     const bool start = endpoint == kStart;
-    if (start ? initial->left >= area.left : initial->right <= area.right) continue;
-    const POINT point = AtVerticalCenter(*initial, start ? area.left + 1 : area.right - 1);
+    POINT point{};
+    if (!catj_visible_clip(*initial, area, start, &point)) continue;
     Range edge;
     if (FAILED(pattern->RangeFromPoint(point, &edge)) || !edge ||
         !ClipEndpoint(result, edge, endpoint)) return std::nullopt;
   }
   const auto bounds = SingleRectangle(result.range);
-  if (!bounds || bounds->left < area.left || bounds->right > area.right ||
-      bounds->top < area.top || bounds->bottom > area.bottom ||
-      IsRectEmpty(&*bounds)) return std::nullopt;
+  // The Rust scan rejects empty, duplicate and out-of-area rectangles.
+  if (!bounds) return std::nullopt;
   result.bounds = *bounds;
   return result;
 }
@@ -389,16 +376,10 @@ Element ResolveHit(IUIAutomationTreeWalker* walker, Element hit, POINT point) {
 bool IsClearBodyLine(IUIAutomation* uia, IUIAutomationTreeWalker* walker,
                      HWND root, const FocusedContent& content,
                      const Text& pattern, const VisibleLine& line) {
-  RECT overlap;
-  if (IntersectRect(&overlap, &line.bounds, &content.edit_bounds)) return false;
   const auto& bounds = line.bounds;
-  const LONG middle = std::midpoint(bounds.left, bounds.right - 1);
-  // The integer rectangle rounds outward. Hit-test inside the endpoint glyphs.
-  const LONG inset = (std::min)(4L, (bounds.right - bounds.left) / 8);
-  const LONG left = (std::min)(bounds.left + inset, middle);
-  const LONG right = (std::max)(bounds.right - 1 - inset, middle);
-  for (const LONG x : {left, middle, right}) {
-    const POINT point = AtVerticalCenter(bounds, x);
+  std::array<POINT, 3> points{};
+  if (!catj_visible_hits(bounds, content.edit_bounds, points.data())) return false;
+  for (const auto point : points) {
     const HWND foreground = WindowFromPoint(point);
     Element hit;
     Range hit_text, point_range;
@@ -438,17 +419,11 @@ bool IsClearBodyLine(IUIAutomation* uia, IUIAutomationTreeWalker* walker,
   return true;
 }
 
-auto DistanceKey(const RECT& bounds, const POINT& caret) {
-  const long long dx = (std::max)({0L, bounds.left - caret.x, caret.x - bounds.right});
-  const long long dy = (std::max)({0L, bounds.top - caret.y, caret.y - bounds.bottom});
-  return std::tuple(dx * dx + dy * dy, bounds.top, bounds.left);
-}
-
 void ReadVisible(IUIAutomation* uia, IUIAutomationTreeWalker* walker, HWND root,
                  const FocusedContent& content, POINT caret,
                  const std::function<bool()>& current,
                  const std::function<bool()>& may_read,
-                 commands::Context& output) {
+                 void* result) {
   Text pattern;
   RECT document, client;
   if (!content.document ||
@@ -460,13 +435,8 @@ void ReadVisible(IUIAutomation* uia, IUIAutomationTreeWalker* walker, HWND root,
   MapWindowPoints(root, nullptr, corners, 2);
   client = {corners[0].x, corners[0].y, corners[1].x, corners[1].y};
   const UINT dpi = GetDpiForWindow(root);
-  if (dpi == 0) return;
-  const auto scale = [dpi](int dips) { return MulDiv(dips, dpi, 96); };
-  const RECT nearby_area = {caret.x - scale(360), caret.y - scale(240),
-                            caret.x + scale(360), caret.y + scale(96)};
-  RECT viewport, area;
-  if (!IntersectRect(&viewport, &document, &client) ||
-      !IntersectRect(&area, &viewport, &nearby_area)) return;
+  RECT area{};
+  if (!catj_visible_area(document, client, caret, dpi, &area)) return;
 
   wil::com_ptr_nothrow<IUIAutomationTextRangeArray> visible;
   int visible_count = 0;
@@ -481,78 +451,54 @@ void ReadVisible(IUIAutomation* uia, IUIAutomationTreeWalker* walker, HWND root,
     }
   }
 
-  const auto deadline = Clock::now() + std::chrono::milliseconds(160);
+  std::unique_ptr<void, decltype(&catj_scan_end)> scan(
+      catj_scan_begin(area, content.edit_bounds, caret, dpi), catj_scan_end);
+  if (!scan) return;
+
   std::vector<VisibleLine> lines;
-  // Prefer the column above the caret, then sample adjacent content columns.
-  const auto sample = [&](int x, int y) {
-    const POINT point = {caret.x + scale(x), caret.y + scale(y)};
-    if (!PtInRect(&area, point) || PtInRect(&content.edit_bounds, point)) return;
+  POINT point{};
+  while (catj_scan_point(scan.get(), &point) && current()) {
     Range line;
     if (FAILED(pattern->RangeFromPoint(point, &line)) || !line ||
-        FAILED(line->ExpandToEnclosingUnit(TextUnit_Line))) return;
-    auto bounds = SingleRectangle(line);
-    if (!bounds || point.y < bounds->top || point.y >= bounds->bottom) return;
+        FAILED(line->ExpandToEnclosingUnit(TextUnit_Line))) continue;
+    const auto bounds = SingleRectangle(line);
+    if (!bounds || point.y < bounds->top || point.y >= bounds->bottom) continue;
     for (const auto& range : visible_ranges) {
-      if (auto part = VisiblePart(line, range, pattern, area)) {
-        if (std::none_of(lines.begin(), lines.end(), [&](const VisibleLine& known) {
-              return EqualRect(&known.bounds, &part->bounds);
-            })) lines.push_back(std::move(*part));
+      if (auto part = VisiblePart(line, range, pattern, area);
+          part && catj_scan_add(scan.get(), part->bounds)) {
+        lines.push_back(std::move(*part));
       }
     }
-  };
-  for (int x : {0, -120, 120, -280, 280}) {
-    for (int y : {-16, -32, -48, -64, 16, 32, -80, -96, 48, -120, 64, -144, -168, -192, -224}) {
-      if (Clock::now() >= deadline || !current()) break;
-      sample(x, y);
-    }
   }
-  std::stable_sort(lines.begin(), lines.end(), [&](const VisibleLine& a, const VisibleLine& b) {
-    return DistanceKey(a.bounds, caret) < DistanceKey(b.bounds, caret);
-  });
-  int count = 0;
-  for (const auto& line : lines) {
-    if (count == 2 || Clock::now() >= deadline || !current()) break;
+  std::size_t index = 0;
+  while (const int limit = catj_scan_next(scan.get(), result, &index)) {
+    if (!current() || index >= lines.size()) break;
+    const auto& line = lines[index];
     if (!IsClearBodyLine(uia, walker, root, content, pattern, line) || !may_read()) continue;
     wil::unique_bstr text;
-    if (FAILED(line.range->GetText(kVisibleTextLimit, &text)) || !text) continue;
-    std::wstring_view value(text.get(), SysStringLen(text.get()));
-    const bool clipped = line.right_clipped || value.size() >= kVisibleTextLimit;
-    if (value.size() > kVisibleTextLimit) value = value.substr(0, kVisibleTextLimit);
-    while (!value.empty() && std::wstring_view(L"\r\n\u2028\u2029").find(value.back()) != value.npos) {
-      value.remove_suffix(1);
-    }
-    if (value.find_first_not_of(L" \t\u3000") == value.npos ||
-        value.find_first_of(L"\r\n\u2028\u2029\ufffc") != value.npos) continue;
-    auto* captured = output.mutable_catj_caret_context();
-    captured->set_version(1);
-    auto* fragment = count++ == 0 ? captured->mutable_nearby_first()
-                                 : captured->mutable_nearby_second();
-    fragment->set_utf16le(reinterpret_cast<const char*>(value.data()),
-                         value.size() * sizeof(wchar_t));
-    fragment->set_left_clipped(line.left_clipped);
-    fragment->set_right_clipped(clipped);
+    if (FAILED(line.range->GetText(limit, &text)) || !text) continue;
+    catj_capture_line(result, text.get(), SysStringLen(text.get()),
+                      line.left_clipped, line.right_clipped);
   }
 }
 
 }  // namespace
 
-HWND CatjForegroundRoot(const commands::CatjCaptureAnchor& anchor) {
-  if (!anchor.has_focus_window() ||
-      anchor.focus_window() > (std::numeric_limits<uintptr_t>::max)()) return nullptr;
-  const HWND focus = reinterpret_cast<HWND>(static_cast<uintptr_t>(anchor.focus_window()));
+HWND CatjForegroundRoot(const CatjCaptureTarget& target) {
+  if (!target.window ||
+      target.window > (std::numeric_limits<uintptr_t>::max)()) return nullptr;
+  const HWND focus = reinterpret_cast<HWND>(static_cast<uintptr_t>(target.window));
   const HWND root = GetAncestor(focus, GA_ROOT);
   DWORD process = 0;
   GUITHREADINFO info = {.cbSize = sizeof(GUITHREADINFO)};
   if (!root || root != GetForegroundWindow() || IsIconic(root) ||
-      GetWindowThreadProcessId(focus, &process) != anchor.thread_id() ||
-      process != anchor.process_id() || !GetGUIThreadInfo(anchor.thread_id(), &info) ||
+      GetWindowThreadProcessId(focus, &process) != target.thread ||
+      process != target.process || !GetGUIThreadInfo(target.thread, &info) ||
       info.hwndFocus != focus || (info.flags & (GUI_INMENUMODE | GUI_INMOVESIZE))) return nullptr;
   return root;
 }
 
-CatjVisibleText::CatjVisibleText(
-    IUIAutomation* automation, std::shared_ptr<std::atomic<uint64_t>> events)
-    : automation_(automation), events_(std::move(events)) {}
+CatjVisibleText::CatjVisibleText(IUIAutomation* automation) : automation_(automation) {}
 CatjVisibleText::~CatjVisibleText() { Reset(); }
 
 void CatjVisibleText::Reset() {
@@ -561,25 +507,27 @@ void CatjVisibleText::Reset() {
   edit_.reset();
 }
 
-std::optional<CatjCaptureResult> CatjVisibleText::Capture(
-    const commands::CatjCaptureAnchor& anchor, bool include_visible,
-    bool new_target, const std::function<bool()>& current) {
+bool CatjVisibleText::Capture(const CatjCaptureTarget& target, uint64_t generation,
+                              bool new_target, void* result) {
+  const auto current = [&] {
+    return catj_capture_current(generation) && CatjHasLease(target);
+  };
   if (new_target) Reset();
-  if (!current()) return std::nullopt;
-  const HWND root = CatjForegroundRoot(anchor);
+  if (!current()) return false;
+  const HWND root = CatjForegroundRoot(target);
   wil::com_ptr_nothrow<IUIAutomationTreeWalker> walker;
-  if (!root || FAILED(automation_->get_RawViewWalker(&walker)) || !walker) return std::nullopt;
-  const auto content = FindFocusedContent(automation_.get(), walker.get(), root, anchor.process_id());
-  if (!content || !current()) return std::nullopt;
+  if (!root || FAILED(automation_->get_RawViewWalker(&walker)) || !walker) return false;
+  const auto content = FindFocusedContent(automation_.get(), walker.get(), root, target.process);
+  if (!content || !current()) return false;
   if (edit_ && (!SameElement(automation_.get(), content->edit, edit_) ||
                 ((document_ || content->document) &&
                  !SameElement(automation_.get(), content->document, document_)))) {
-    return std::nullopt;
+    return false;
   }
   if (!edit_) {
     edit_ = content->edit;
     document_ = content->document;
-    const auto sink = Microsoft::WRL::Make<DocumentEvents>(events_);
+    const auto sink = Microsoft::WRL::Make<DocumentEvents>();
     IUIAutomationElement* watched = document_ ? document_.get() : edit_.get();
     PROPERTYID properties[] = {UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId,
                                UIA_IsPasswordPropertyId, UIA_ScrollVerticalScrollPercentPropertyId,
@@ -595,15 +543,14 @@ std::optional<CatjCaptureResult> CatjVisibleText::Capture(
             watched, TreeScope_Subtree, nullptr, sink.Get(), properties,
             static_cast<int>(std::size(properties))))) {
       Reset();
-      return std::nullopt;
+      return false;
     }
   }
 
-  CatjCaptureResult result;
-  result.caret = GetCaret(*content, anchor);
-  result.text.set_input_field_type(commands::Context::NORMAL);
+  const auto caret = GetCaret(*content, target);
+  if (caret) catj_capture_caret(result, *caret);
   const auto same_window = [&] {
-    return current() && CatjForegroundRoot(anchor) == root;
+    return current() && CatjForegroundRoot(target) == root;
   };
   const auto still_focused = [&] {
     Element focused;
@@ -612,16 +559,16 @@ std::optional<CatjCaptureResult> CatjVisibleText::Capture(
            SameElement(automation_.get(), focused, edit_) &&
            !IsPassword(focused.get());
   };
-  ReadField(*content, still_focused, result.text);
-  if (include_visible && result.caret) {
-    ReadVisible(automation_.get(), walker.get(), root, *content, *result.caret,
-                same_window, still_focused, result.text);
+  ReadField(*content, still_focused, result);
+  if (target.include_visible && caret) {
+    ReadVisible(automation_.get(), walker.get(), root, *content, *caret,
+                same_window, still_focused, result);
   }
-  const auto verified = FindFocusedContent(automation_.get(), walker.get(), root, anchor.process_id());
+  const auto verified = FindFocusedContent(automation_.get(), walker.get(), root, target.process);
   if (!verified || !SameElement(automation_.get(), verified->edit, edit_) ||
       (document_ && !SameElement(automation_.get(), verified->document, document_)) ||
-      !still_focused()) return std::nullopt;
-  return result;
+      !still_focused()) return false;
+  return true;
 }
 
 }  // namespace mozc::win32

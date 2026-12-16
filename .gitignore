@@ -4,6 +4,7 @@ cjb-*/
 CatjHistoryBench-*.exe
 /corrections.json
 /native/mozc/rust/target/
+/native/mozc/rust/tip/target/
 
 # 取り込み済みの評価ツールの元アーカイブ
 /CatJapaneseInput-6382-eval.zip

@@ -65,6 +65,11 @@ inline Reason Classify(const Trace& t, int kib, bool prediction) {
   Require(t.segments==1 && !t.has_text, "Expected one segment and no live context");
   Require(t.model, "No trained model for this mode. Check dictionary SHA-256 / model load");
   if (t.busy) return Busy;
+  if (prediction && kib && t.candidates < 2 && !t.used_bytes) {
+    Require(t.budget_us==BudgetUs(0) && !t.prepared && !t.compared &&
+            !t.promoted && !t.expired && !t.nonfinite, "Unexpected single-candidate path");
+    return NoPair;
+  }
   Require(t.budget_us==BudgetUs(kib) && t.used_bytes==t.bytes, "Unexpected budget or unused history");
   if (kib==0) {
     Require(!t.compared && !t.promoted && !t.prepared && !t.expired, "Unexpected scoring at 0 KiB");

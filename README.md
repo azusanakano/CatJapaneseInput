@@ -95,7 +95,7 @@ node --test
 
 固定版の原本から候補を採取した後、別の TSF プロファイルを持つ CatJapaneseInput としてビルドできます。パッチで TSF のクラスとプロファイル、MSI のアップグレード識別子、IPC、サービス、設定と学習データの保存場所を分けます。
 
-MSVC v143、x86/x64 の ATL、Windows 11 SDK、CMake、Python 3.12 以上、.NET SDK、Bazelisk を用意します。モデルを組み込む場合は Rust と Cargo（`x86_64-pc-windows-msvc`、検証版 1.100.1）も PATH に追加します。辞書だけの準備には Rust は不要です。次の例は、このリポジトリの隣に未改修の Mozc がある場合です。
+MSVC v143、x86/x64 の ATL、Windows 11 SDK、CMake、Python 3.12 以上、.NET SDK、Bazelisk を用意します。モデルを組み込む場合は Rust と Cargo（検証版 1.100.1）も PATH に追加し、`rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc` で両方のターゲットを用意します。辞書だけの準備には Rust は不要です。次の例は、このリポジトリの隣に未改修の Mozc がある場合です。
 
 ```powershell
 $mozcCheckout = (Resolve-Path '..\mozc').Path
@@ -128,11 +128,11 @@ Bazel がシンボリックリンク作成権限で停止する場合は、起�
 
 ## 入力カーソル周辺の文脈を使う INT8 試作
 
-> 3.35.6383.100 には、履歴復旧、機密欄の判定、再訂正、小窓の改善と、Rust に移行したモデル推論・訂正履歴・確定追跡の処理が含まれます。
+> 3.35.6383.100 の再ビルド版では、モデル推論・訂正履歴・確定追跡に加え、文脈の抽出、候補順位の決定、履歴の保存と復元を Rust に移行しました。32 ビット・64 ビットの入力モジュールでも再入力の判定と小窓の表示位置の計算に Rust を使います。
 
 Windows 11 で、未確定の文字を Space または専用の「変換」キーで変換するときに周辺の文章を使います。読み取りに対応する入力欄では、未確定範囲の前から3論理行、後ろから2論理行までを取得します。文脈の設定で欄外を有効にすると、同じウィンドウの表示中の本文から、入力カーソルに近い最大2行も候補の採点に使います。アプリが公開する文字データを端末内で扱い、書記素境界と NFC の処理には同梱の utf8proc を使います。モデルは変換サーバー内で辞書データの SHA-256 と照合します。[文脈の設計書](docs/superpowers/specs/2026-11-28-caret-context-design.md)・[utf8proc v2.11.3](https://github.com/JuliaStrings/utf8proc/releases/tag/v2.11.3)
 
-左側の文脈には、入力欄から読めた本文を優先します。Asteria を参考に、Windows の同期読み取りが遅いときは取得上限を UTF-16 で256単位から64、20へと縮め、速くなると段階的に戻します。本文を取得できなかったときは、同じ入力欄で直前に確定した文字列の末尾（UTF-8 で最大768バイト）を使います。確定位置と未確定範囲の先頭が一致することを確認し、フォーカスの移動や外部からの編集で同じ欄の一時記録を破棄します。[Asteria の文脈取得処理](https://github.com/aruiki/Asteria-Japanese-IME/blob/main/mozc/patches/0002-kotori-lm-rerank.patch)
+左側の文脈には、入力欄から読めた本文を優先します。Windows の同期読み取りが遅いときは取得上限を UTF-16 で256単位から64、20へと縮め、速くなると段階的に戻します。本文を取得できなかったときは、同じ入力欄で直前に確定した文字列の末尾（UTF-8 で最大768バイト）を使います。確定位置と未確定範囲の先頭が一致することを確認し、フォーカスの移動や外部からの編集で同じ欄の一時記録を破棄します。
 
 入力中の AI 予測では、入力済みの読み全体に対応する候補を、確定済みの入力履歴だけを文脈として比較します。履歴が空の場合は Mozc の通常の予測候補を表示します。Space／変換キーによる手動変換では、変換対象の文節の前後にある未確定文も採点に加え、周辺の文脈が空の場合は入力履歴も候補の比較に使います。
 
@@ -183,18 +183,31 @@ Windows の `session_handler_main --test` では、ビルド中の CPU 負荷に
 
 Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381 または 6382 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、6381・6382 からの更新を試します。
 
-### 変換サーバーの Rust コード
+### 変換サーバーと入力モジュールの Rust コード
 
-[モデルの読込と推論](native/mozc/rust/src/model.rs)、[訂正の記録・照合と保存形式](native/mozc/rust/src/correction.rs)、[確定通知の追跡](native/mozc/rust/src/tracker.rs)を1つの静的ライブラリにまとめています。外部クレートは使いません。C++ が Mozc の候補操作、utf8proc による文字正規化と Windows の暗号化・ファイル保存を担当します。既存の `CATJINT8` v1・v2 と `CATJC1` を引き続き読み込めます。
+[Rust に移した処理と変換結果の照合](docs/benchmarks/rust-native-6383.md)に、移行前後の候補、確定結果、履歴、32 ビット・64 ビットの入力欄の動作を比較した結果をまとめています。
+
+変換サーバーでは[モデルの読込と推論](native/mozc/rust/src/model.rs)、[正規化](native/mozc/rust/src/unicode.rs)、[文脈の抽出・表示](native/mozc/rust/src/context.rs)、[採点条件](native/mozc/rust/src/scoring.rs)、[候補順位の決定](native/mozc/rust/src/rerank.rs)、[文節の抽出](native/mozc/rust/src/segments.rs)、[確定通知の追跡](native/mozc/rust/src/tracker.rs)、[訂正の記録・照合](native/mozc/rust/src/correction.rs)、[履歴の非同期保存と復元](native/mozc/rust/src/history.rs)、[画面上の文脈の選択](native/mozc/rust/src/visible.rs)を Rust で処理します。`CATJINT8` v1・v2、`CATJC1`、入力履歴の V1・V2 に対応します。
+
+入力先アプリに読み込まれる TSF DLL には、[入力欄の追跡とプレビュー描画の計算](native/mozc/rust/tip/lib.rs)用の小さな Rust ライブラリを組み込みます。32 ビットと 64 ビットの両方で同じ実装を使います。変換サーバーのモデルや履歴ワーカーは DLL に含めません。
+
+Mozc の候補操作、セッション、Protobuf、Windows の TSF・COM・UI Automation・GDI・DPAPI・ファイル操作とは C++ で接続します。同梱の utf8proc は Cargo がビルドします。両ライブラリとも外部 Rust クレートは使いません。
 
 ```powershell
 cargo test --locked --offline --manifest-path native/mozc/rust/Cargo.toml
+cargo test --locked --offline --manifest-path native/mozc/rust/tip/Cargo.toml
 ```
 
-Rust コードを変更したら、`-ModelPath` を指定して `stage-context-ime.ps1` を再実行します。Cargo がリリース版を生成し、Bazel がステージ済みの `src/catj/catj_core.lib` をリンクします。日本語の正規化とモデルの点数を含むテストには、上記の `verify-context-ime.ps1` を使います。
+Rust コードを変更したら、`-ModelPath` を指定して `stage-context-ime.ps1` を再実行します。Bazel がサーバー用の `src/catj/catj_core.lib` と、各 DLL のアーキテクチャに合う `src/win32/catj/catj_tip_x86.lib` または `catj_tip_x64.lib` をリンクします。Mozc と結合したテストには、上記の `verify-context-ime.ps1` を使います。
 
 訂正照合・確定追跡・文脈変換の変更内容と計測条件は、[C++ 版と最適化前後の Rust 版の比較](docs/benchmarks/optimized-rust-6383.md)にまとめています。
 その後の訂正照合・確定追跡の改良については、[C++ 版・前回の Rust 版・今回の Rust 版の再測定](docs/benchmarks/rust-tracking-6383.md)に、読みが混在する履歴や複数文節での結果も記載しています。
+
+入力予測では、比較できる候補がないときに履歴処理を省き、内容が変わるまでは履歴の正規化とモデルの準備結果を再利用します。[入力予測の高速化と変換結果の比較](docs/benchmarks/rust-prediction-6383.md)では、履歴の更新頻度を変えた測定と、候補一覧・確定結果の一致を検証しています。
+
+履歴の更新直後は、正規化が必要な範囲を絞り、直近3行より前の文字をまとめて集計します。複数文節の確定時には、再入力の照合が必要になった時点で文節を読み出します。[複数文節の確定追跡と履歴更新の比較](docs/benchmarks/rust-history-commit-6383.md)に、文節数と訂正の有無による処理時間の違い、履歴を毎回変更した場合の採点時間、変換結果の照合結果を記載しています。
+
+その後、文節の抽出時に読みと表記を全文連結する処理を省き、確定待ちのデータを格納したまま Rust で通知の順序を管理するようにしました。[文節抽出と確定追跡の再測定](docs/benchmarks/rust-multisegment-6383.md)では、文節を取り出す処理まで含めた時間と、前回と同じ条件での確定追跡の時間を分けて比較しています。
 
 メモ帳で「川を渡るため、橋を探した。」または「夕食のため、箸を探した。」を1行目に置き、2行目で `h a s h i` → Space を押して先頭候補を比べます。ブラウザーでは、検証用ページを Edge または Chrome で開き、空の返信欄で同じ操作を試せます。URL の末尾に `?target=bridge` を付けると、欄の直上の発言が橋の話に切り替わります。同梱モデルは合成例で訓練した動作確認用です。[ブラウザーの検証用ページ](test/fixtures/caret-context-browser.html)
 
@@ -271,7 +284,7 @@ node tools/evaluate.mjs evaluation-capture.jsonl --model model.json
 
 ## 現在の実装範囲
 
-- 文脈抽出のオフライン実装は ICU の Unicode 17.0 を使います。Windows 版には C++ と utf8proc v2.11.3 を使います。左3行用の既存モデルも読み込めます。
+- 文脈抽出のオフライン実装は ICU の Unicode 17.0 を使います。Windows 版には Rust と utf8proc v2.11.3 を使います。左3行用の既存モデルも読み込めます。
 - 編集プロトコルの試作では、クライアント・サーバー・セッション・入力欄の ID、フォーカス・文書・読み・未確定文字列の世代、機密区分を開始時と受信時に確認します。
 - 編集プロトコルの試験は、Prepare の未着・応答消失、Ack の応答消失、書き込みの部分失敗、欄と機密区分の変更を模擬します。実アプリでの composition の所有と書き込みは未検証です。
 - 文脈モデル入りの TSF パッケージは、対応欄で入力中の予測と Space／「変換」キーによる手動変換にモデルを使います。アプリごとの対応状況と実データでの変換精度を引き続き測定します。

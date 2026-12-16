@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -85,21 +86,46 @@ class ContextModel final {
   // the caller can retain the original order for the group.
   double Score(Mode mode, const CandidateFeatures& candidate,
                std::span<const ContextLine> lines) const;
-  // Prepare all retained NFC text once per request. The result owns its text
+  // Prepare all retained NFC text. The result owns its text
   // and must be scored with the same model that prepared it.
   std::optional<PreparedInputHistory> PrepareInputHistory(
       std::string_view history) const;
+  // If supplied, nfc_surface must equal NormalizeNfc(candidate.candidate_value).
+  // The reading used for model features has different kana folding rules.
   double ScoreInputHistory(Mode mode, const CandidateFeatures& candidate,
-                           const PreparedInputHistory& history) const;
+                           const PreparedInputHistory& history,
+                           std::optional<std::string_view> nfc_surface = std::nullopt) const;
 
  private:
   ContextModel() = default;
   double ScoreImpl(Mode mode, const CandidateFeatures& candidate,
                    std::span<const ContextLine> lines,
-                   const rust::History* history) const;
+                   const rust::History* history,
+                   std::optional<std::string_view> nfc_surface = std::nullopt) const;
   std::shared_ptr<const rust::Model> model_;
   std::size_t line_count_ = kBeforeLineCount;
   std::uint8_t trained_modes_ = 0;
+};
+
+// One snapshot per retained text. Normalization and inference preparation
+// run lazily outside the profile lock, after the caller authorizes scoring.
+class InputHistorySnapshot final {
+ public:
+  explicit InputHistorySnapshot(std::string_view text)
+      : original_size_(text.size()), text_(text) {}
+
+  std::size_t original_size() const { return original_size_; }
+  std::string_view normalized() const;
+  std::shared_ptr<const PreparedInputHistory> Prepare(
+      const std::shared_ptr<const ContextModel>& model) const;
+
+ private:
+  const std::size_t original_size_;
+  mutable std::once_flag normalize_once_;
+  mutable std::string text_;
+  mutable std::mutex mutex_;
+  mutable std::weak_ptr<const ContextModel> model_;
+  mutable std::shared_ptr<const PreparedInputHistory> prepared_;
 };
 
 }  // namespace mozc::catj

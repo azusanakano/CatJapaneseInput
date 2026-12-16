@@ -1,0 +1,99 @@
+diff --git a/src/session/session.cc b/src/session/session.cc
+index 6cbaf54..1ce89c6 100644
+--- a/src/session/session.cc
++++ b/src/session/session.cc
+@@ -153,65 +153,6 @@ bool IsVerifiedCatjField(const commands::Context& field) {
+          field.input_field_type() == commands::Context::NORMAL;
+ }
+
+-// A complete single segment can be passed directly to the tracker. Partial
+-// suggestions and incomplete POS boundaries must not teach a correction.
+-bool IsSingleCatjCommit(const commands::Result& result) {
+-  if (result.tokens_size() > 1 || result.key().empty() || result.value().empty() ||
+-      result.key().size() > catj::CorrectionHistory::kMaxFieldBytes ||
+-      result.value().size() > catj::CorrectionHistory::kMaxFieldBytes) {
+-    return false;
+-  }
+-  if (result.tokens_size() == 0) return true;
+-  const auto& token = result.tokens(0);
+-  if (token.key() != result.key() || token.value() != result.value()) return false;
+-  // CommitPreedit submits an unconverted reading with one untagged token.
+-  if (!token.has_lid() && !token.has_rid()) return result.key() == result.value();
+-  return token.has_lid() && token.has_rid();
+-}
+-
+-std::vector<catj::CommittedSegment> CatjCommitSegments(
+-    const commands::Result& result) {
+-  if (result.tokens_size() <= 1) return {};
+-  // Mozc marks the first and last token of each selected segment with its
+-  // left/right POS. Functional words can occupy tokens inside that segment.
+-  constexpr size_t kMaxSegments = 32;
+-  std::vector<catj::CommittedSegment> segments;
+-  segments.reserve(std::min<size_t>(result.tokens_size(), kMaxSegments));
+-  // Check complete segments against the unconsumed part of the result
+-  // without constructing a second copy of the full reading and surface.
+-  std::string_view reading = result.key();
+-  std::string_view text = result.value();
+-  bool inside = false;
+-  for (const auto& token : result.tokens()) {
+-    if (token.has_lid()) {
+-      if (inside || segments.size() == kMaxSegments) return {};
+-      segments.emplace_back();
+-      inside = true;
+-    }
+-    if (!inside) return {};
+-    auto& segment = segments.back();
+-    segment.reading.append(token.key());
+-    segment.value.append(token.value());
+-    if (segment.reading.size() > catj::CorrectionHistory::kMaxFieldBytes ||
+-        segment.value.size() > catj::CorrectionHistory::kMaxFieldBytes) {
+-      return {};
+-    }
+-    if (token.has_rid()) {
+-      if (segment.reading.empty() || segment.value.empty() ||
+-          !reading.starts_with(segment.reading) || !text.starts_with(segment.value)) {
+-        return {};
+-      }
+-      reading.remove_prefix(segment.reading.size());
+-      text.remove_prefix(segment.value.size());
+-      inside = false;
+-    }
+-  }
+-  // A suggestion may only consume part of a reading. Learn from complete
+-  // boundaries only, with the exact text the host acknowledged.
+-  if (inside || !reading.empty() || !text.empty()) return {};
+-  return segments;
+-}
+-
+ std::shared_ptr<const catj::InputHistorySnapshot> ReadCatjInputHistory(
+     win32::CatjInputHistory* history, const ImeContext& session,
+     const commands::Context& field) {
+@@ -383,14 +324,14 @@ void Session::PrepareCatjCommit(commands::Command* command) {
+   const auto generation = catj_input_history_->CorrectionGeneration();
+   const auto revision = context_->client_context().revision();
+   auto corrections = std::exchange(catj_output_corrections_, {});
+-  if (IsSingleCatjCommit(result)) {
++  if (catj::IsSingleCommit(result)) {
+     output->set_catj_correction_commit_id(catj_commits_.Prepare(
+         generation, revision, result.value(), std::move(corrections),
+         {{result.key(), result.value()}}));
+   } else {
+     output->set_catj_correction_commit_id(catj_commits_.Prepare(
+         generation, revision, result.value(), std::move(corrections),
+-        CatjCommitSegments(result)));
++        catj::CommitSegments(result)));
+   }
+ }
+ #else
+diff --git a/src/win32/tip/BUILD.bazel b/src/win32/tip/BUILD.bazel
+index 4681845..9d55700 100644
+--- a/src/win32/tip/BUILD.bazel
++++ b/src/win32/tip/BUILD.bazel
+@@ -502,6 +502,7 @@ mozc_cc_library(
+     tags = MOZC_TAGS.WIN_ONLY,
+     target_compatible_with = ["@platforms//os:windows"],
+     deps = [
++        "//win32/catj:catj_tip",
+         "//bazel/win32:gdi32",
+         "//bazel/win32:user32",
+         "@com_microsoft_wil//:wil",

@@ -1,4 +1,4 @@
-//! CATJINT8 v1/v2. The C++ caller supplies normalized candidate features.
+//! CATJINT8 v1/v2. Normalize candidate features before computing scores.
 //! No pointer into a caller's model, history, or feature strings is retained.
 
 use crate::{guard, slice, Bytes};
@@ -92,6 +92,10 @@ impl Model {
 
 type Embedding = [f64; EMBEDDING];
 
+fn line_break(c: char) -> bool {
+    matches!(c, '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
 #[derive(Clone, Default)]
 struct Sum {
     values: [i32; EMBEDDING],
@@ -101,7 +105,7 @@ struct Sum {
 impl Sum {
     // Hash Unicode scalars, restarting at line boundaries. Integer pooling
     // retains the exact contribution of repeated 1-, 2- and 3-grams.
-    fn add(&mut self, line: &str, weights: &Tensor) {
+    fn add<const BACKGROUND: bool>(&mut self, line: &str, weights: &Tensor) {
         const ZERO: [i8; EMBEDDING] = [0; EMBEDDING];
         let row = |hash: u32| {
             let start = (hash as usize & (BUCKETS - 1)) * EMBEDDING;
@@ -109,23 +113,40 @@ impl Sum {
         };
         let mut previous_one = 0;
         let mut previous_two = 0;
-        for (i, point) in line.chars().enumerate() {
-            let hash = |seed: u32| (seed ^ point as u32).wrapping_mul(16_777_619);
-            let one = hash(2_166_136_261);
-            let two = hash(previous_one);
-            let a = row(one);
-            let b = if i > 0 { row(two) } else { &ZERO };
-            let c = if i > 1 {
-                row(hash(previous_two))
-            } else {
-                &ZERO
-            };
-            for j in 0..EMBEDDING {
-                self.values[j] += i32::from(a[j]) + i32::from(b[j]) + i32::from(c[j]);
+        // Pack more independent channels into a vector. Even three rows
+        // per scalar fit in i16 for this many points. Only the partial
+        // sums restart at a block boundary, not the rolling n-grams.
+        const BLOCK: usize = i16::MAX as usize / (3 * 128);
+        let mut chars = line.chars();
+        let mut i = 0;
+        while !chars.as_str().is_empty() {
+            let mut partial = [0i16; EMBEDDING];
+            for point in chars.by_ref().take(BLOCK) {
+                if BACKGROUND && line_break(point) {
+                    i = 0;
+                    continue;
+                }
+                let hash = |seed: u32| (seed ^ point as u32).wrapping_mul(16_777_619);
+                let one = hash(2_166_136_261);
+                let two = hash(previous_one);
+                let a = row(one);
+                let b = if i > 0 { row(two) } else { &ZERO };
+                let c = if i > 1 {
+                    row(hash(previous_two))
+                } else {
+                    &ZERO
+                };
+                for j in 0..EMBEDDING {
+                    partial[j] += i16::from(a[j]) + i16::from(b[j]) + i16::from(c[j]);
+                }
+                i += 1;
+                self.count += i.min(3);
+                previous_one = one;
+                previous_two = two;
             }
-            self.count += (i + 1).min(3);
-            previous_one = one;
-            previous_two = two;
+            for (sum, value) in self.values.iter_mut().zip(partial) {
+                *sum += i32::from(value);
+            }
         }
     }
 
@@ -235,28 +256,24 @@ impl Model {
             return None;
         }
         let mut ranges: [Option<Range<usize>>; BEFORE] = [None, None, None];
-        let mut earlier_end = 0;
-        let mut earlier = Sum::default();
-        let mut push = |range| {
-            if let Some(old) = ranges[0].take() {
-                earlier_end = old.end;
-                earlier.add(&text[old], &self.embedding);
-            }
-            ranges.rotate_left(1);
-            ranges[BEFORE - 1] = Some(range);
-        };
-        let mut start = 0;
-        let mut chars = text.char_indices().peekable();
-        while let Some((end, c)) = chars.next() {
-            if matches!(c, '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}') {
-                push(start..end);
-                start = end + c.len_utf8();
-                if c == '\r' && chars.next_if(|&(_, c)| c == '\n').is_some() {
-                    start += 1;
-                }
+        // Find only the three visible ranges. Everything before them
+        // shares one embedding, so pool it in one pass across line breaks.
+        let mut earlier_end = text.len();
+        let mut chars = text.char_indices().rev().peekable();
+        for slot in ranges.iter_mut().rev() {
+            let Some((i, c)) = chars.find(|&(_, c)| line_break(c)) else {
+                *slot = Some(0..earlier_end);
+                earlier_end = 0;
+                break;
+            };
+            *slot = Some(i + c.len_utf8()..earlier_end);
+            earlier_end = i;
+            if c == '\n' && chars.next_if(|&(_, c)| c == '\r').is_some() {
+                earlier_end -= 1;
             }
         }
-        push(start..text.len());
+        let mut earlier = Sum::default();
+        earlier.add::<true>(&text[..earlier_end], &self.embedding);
 
         // Both completed slots share older background. The current line
         // never inherits its n-grams or its surface matches.
@@ -268,7 +285,7 @@ impl Model {
                 Sum::default()
             };
             if let Some(range) = &ranges[i] {
-                sum.add(&text[range.clone()], &self.embedding);
+                sum.add::<false>(&text[range.clone()], &self.embedding);
             }
             has_text |= sum.count != 0;
             sum.finish(self.embedding.scale)
@@ -287,7 +304,7 @@ impl Model {
             return None;
         }
         let mut sum = Sum::default();
-        sum.add(text, &self.embedding);
+        sum.add::<false>(text, &self.embedding);
         Some(sum.finish(self.embedding.scale))
     }
 
@@ -310,6 +327,11 @@ impl Model {
                 continue;
             }
             let offset = (self.line_count + i) * EMBEDDING;
+            // The segment and candidate commonly have identical readings.
+            if i == 1 && field == candidate.fields[0] {
+                input.copy_within(offset - EMBEDDING..offset, offset);
+                continue;
+            }
             input[offset..offset + EMBEDDING].copy_from_slice(&self.embed(field)?);
         }
         let earlier_match = earlier.contains(candidate.surface);
@@ -378,6 +400,7 @@ struct ModelFeatures {
     next_fixed: u8,
     has_index: u8,
     has_cost: u8,
+    has_surface: u8,
 }
 
 #[repr(C)]
@@ -401,6 +424,12 @@ unsafe extern "C" fn catj_model_load(
     modes: *mut u8,
 ) -> *mut Model {
     guard(ptr::null_mut(), || {
+        extern "C" {
+            fn utf8proc_unicode_version() -> *const std::ffi::c_char;
+        }
+        if std::ffi::CStr::from_ptr(utf8proc_unicode_version()).to_bytes() != b"17.0.0" {
+            return ptr::null_mut();
+        }
         let Some(model) = Model::load(binary.as_slice(), dictionary.as_slice()) else {
             return ptr::null_mut();
         };
@@ -444,13 +473,37 @@ unsafe extern "C" fn catj_model_score(
     guard(None, || {
         let model = model.as_ref()?;
         let raw = candidate.as_ref()?;
-        let mut fields = [""; FIELDS];
-        for (field, view) in fields.iter_mut().zip(&raw.fields) {
-            *field = decode(view)?;
+        // Reuse identical readings. Malformed optional neighbors have no
+        // features, while invalid required fields cancel the comparison.
+        let same = raw.fields[0].as_slice() == raw.fields[1].as_slice();
+        let mut values: [Vec<u8>; FIELDS] = array::from_fn(|_| Vec::new());
+        for (i, value) in values.iter_mut().enumerate() {
+            if i == 1 && same {
+                continue;
+            }
+            match crate::unicode::bounded_feature(raw.fields[i].as_slice()) {
+                Some(bytes) => *value = bytes,
+                None if i < 3 => return None,
+                None => {}
+            }
         }
+        let mut fields = [""; FIELDS];
+        for (field, value) in fields.iter_mut().zip(&values) {
+            *field = str::from_utf8(value).ok()?;
+        }
+        if same {
+            fields[1] = fields[0];
+        }
+        let nfc;
+        let surface = if raw.has_surface != 0 {
+            decode(&raw.surface)?
+        } else {
+            nfc = crate::normalize(raw.fields[2].as_slice(), false)?;
+            str::from_utf8(&nfc).ok()?
+        };
         let candidate = Candidate {
             fields,
-            surface: decode(&raw.surface)?,
+            surface,
             index: (raw.has_index != 0).then_some(raw.index),
             costs: (raw.has_cost != 0).then_some((raw.cost, raw.baseline)),
             previous_fixed: raw.previous_fixed != 0,
@@ -500,6 +553,85 @@ mod tests {
             scale.copy_from_slice(&1.0_f64.to_le_bytes());
         }
         bytes
+    }
+
+    #[test]
+    fn history_ranges_match_forward_scan_with_empty_and_mixed_lines() {
+        let model = Model::load(&fixture(CARET), &HASH).unwrap();
+        let check = |text: &str| {
+            let mut lines = Vec::new();
+            let mut start = 0;
+            let mut chars = text.char_indices().peekable();
+            while let Some((end, c)) = chars.next() {
+                if matches!(c, '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+                    lines.push(start..end);
+                    start = end + c.len_utf8();
+                    if c == '\r' && chars.next_if(|&(_, c)| c == '\n').is_some() {
+                        start += 1;
+                    }
+                }
+            }
+            lines.push(start..text.len());
+            let actual = model.prepare(text).unwrap();
+            for (i, range) in actual.ranges.iter().rev().enumerate() {
+                assert_eq!(range.as_ref(), lines.iter().rev().nth(i), "{text:?}");
+            }
+            let earlier_end = lines.iter().rev().nth(BEFORE).map_or(0, |r| r.end);
+            assert_eq!(actual.earlier_end, earlier_end, "{text:?}");
+        };
+        check("字");
+        check("字\r\n");
+        check("\r\n字\r\n");
+        let breaks = ["\r", "\n", "\r\n", "\u{85}", "\u{2028}", "\u{2029}"];
+        for a in breaks {
+            for b in breaks {
+                for c in breaks {
+                    check(&format!("古{a}魚{b}😀{c}今"));
+                    check(&format!("古{a}{b}魚{c}"));
+                    check(&format!("古{b}魚{a}{b}{c}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blocked_pooling_matches_independent_ngrams() {
+        let weights = Tensor {
+            values: (0..BUCKETS * EMBEDDING)
+                .map(|i| match i % EMBEDDING {
+                    0 => 127,
+                    1 => -127,
+                    _ => ((i * 137 + i / 7) % 255) as i8,
+                })
+                .collect(),
+            scale: 1.0,
+        };
+        for n in [1, 84, 85, 86, 170, 1024] {
+            let text = format!(
+                "{}\r\n肉\u{85}魚\u{2028}野菜\u{2029}a\rb\n\n",
+                "字".repeat(n)
+            );
+            let mut actual = Sum::default();
+            actual.add::<true>(&text, &weights);
+            let mut expected = Sum::default();
+            for line in text.split(line_break) {
+                let chars: Vec<_> = line.chars().collect();
+                for len in 1..=3 {
+                    for gram in chars.windows(len) {
+                        let hash = gram.iter().fold(2_166_136_261_u32, |h, &c| {
+                            (h ^ c as u32).wrapping_mul(16_777_619)
+                        });
+                        let start = hash as usize % BUCKETS * EMBEDDING;
+                        for (j, sum) in expected.values.iter_mut().enumerate() {
+                            *sum += i32::from(weights.values[start + j]);
+                        }
+                        expected.count += 1;
+                    }
+                }
+            }
+            assert_eq!(actual.count, expected.count);
+            assert_eq!(actual.values, expected.values);
+        }
     }
 
     #[test]

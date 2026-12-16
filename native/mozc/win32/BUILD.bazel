@@ -1,11 +1,22 @@
 load("//:build_defs.bzl", "mozc_cc_library", "mozc_cc_test")
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
 
 package(default_visibility = ["//visibility:private"])
+
+cc_import(
+    name = "catj_tip",
+    static_library = select({
+        "@platforms//cpu:x86_32": "catj_tip_x86.lib",
+        "@platforms//cpu:x86_64": "catj_tip_x64.lib",
+    }),
+    visibility = ["//win32/tip:__pkg__"],
+)
 
 mozc_cc_library(
     name = "field_context",
     hdrs = ["field_context.h"],
     visibility = ["//win32/tip:__pkg__"],
+    deps = [":catj_tip"],
 )
 
 mozc_cc_test(
@@ -28,7 +39,8 @@ mozc_cc_library(
     target_compatible_with = ["@platforms//os:windows"],
     visibility = ["//session:__pkg__"],
     deps = [
-        "//base/strings:unicode",
+        "//catj:rust_bridge",
+        "//catj:context_model",
         "//catj:correction_history",
         "@com_google_absl//absl/log",
         "@com_microsoft_wil//:wil",
@@ -57,6 +69,7 @@ mozc_cc_library(
     visibility = ["//session:__pkg__"],
     deps = [
         ":capture_lease",
+        "//catj:rust_bridge",
         "//protocol:commands_cc_proto",
         "@com_microsoft_wil//:wil",
     ],

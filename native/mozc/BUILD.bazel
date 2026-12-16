@@ -14,6 +14,7 @@ cc_import(
 mozc_cc_library(
     name = "rust_bridge",
     hdrs = ["catj_rust.h"],
+    visibility = ["//win32/catj:__pkg__"],
     linkopts = [
         "kernel32.lib",
         "ntdll.lib",
@@ -26,20 +27,11 @@ mozc_cc_library(
 )
 
 mozc_cc_library(
-    name = "utf8proc",
-    srcs = ["third_party/utf8proc/utf8proc.c"],
-    hdrs = ["third_party/utf8proc/utf8proc.h"],
-    textual_hdrs = ["third_party/utf8proc/utf8proc_data.c"],
-    defines = ["UTF8PROC_STATIC"],
-    includes = ["third_party/utf8proc"],
-)
-
-mozc_cc_library(
     name = "context_model",
     srcs = ["catj_context_model.cc"],
-    hdrs = ["catj_context_model.h"],
-    visibility = ["//engine:__pkg__"],
-    deps = [":rust_bridge", ":utf8proc"],
+    hdrs = ["catj_context_model.h", "catj_rust.h"],
+    visibility = ["//engine:__pkg__", "//win32/catj:__pkg__"],
+    deps = [":rust_bridge"],
 )
 
 mozc_cc_library(
@@ -47,7 +39,7 @@ mozc_cc_library(
     srcs = ["catj_context.cc"],
     hdrs = ["catj_context.h"],
     visibility = ["//engine:__pkg__"],
-    deps = [":context_model", ":utf8proc"],
+    deps = [":context_model", ":rust_bridge"],
 )
 
 mozc_cc_test(
@@ -77,7 +69,7 @@ mozc_cc_test(
 mozc_cc_library(
     name = "commit_tracker",
     srcs = ["catj_commit_tracker.cc"],
-    hdrs = ["catj_commit_tracker.h"],
+    hdrs = ["catj_commit_tracker.h", "catj_rust.h"],
     visibility = ["//session:__pkg__"],
     deps = [":correction_history", ":rust_bridge"],
 )

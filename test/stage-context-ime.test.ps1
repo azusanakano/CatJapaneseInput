@@ -87,6 +87,7 @@ try {
     & $stage -MozcCheckout $checkout -ModelPath $model
     if ([IO.File]::ReadAllText($version).Contains("`r")) { throw 'Mozc line endings changed.' }
     foreach ($file in 'catj/catj_commit_tracker.cc', 'catj/catj_core.lib',
+             'win32/catj/catj_tip_x86.lib', 'win32/catj/catj_tip_x64.lib',
              'catj/catj_rust.h', 'catj/catj_rust.cc', 'win32/catj/history_storage.cc',
              'engine/catj_reranker.cc', 'win32/tip/catj_context_preview_window.cc') {
         if (!(Test-Path -LiteralPath "$checkout/src/$file")) { throw "Missing $file" }
@@ -106,8 +107,9 @@ try {
     & $stage -MozcCheckout $checkout -ModelPath $model
     Invoke-TestGit diff --exit-code --stat
 
-    # Recreate earlier stages, starting with the original 6383 session.
-    $rollbacks = '6383-tracker', '6383', '6382-review', '6382-context', '6382', '6381'
+    # Recreate earlier stages, starting with cached history and copied commit text.
+    $rollbacks = '6383-scoring', '6383-rust', '6383-segments', '6383-prediction', '6383-tracker', '6383',
+                 '6382-review', '6382-context', '6382', '6381'
     for ($i = 0; $i -lt $rollbacks.Count; $i++) {
         foreach ($delta in $rollbacks[0..$i]) {
             Invoke-TestGit apply --reverse (Join-Path $repo "tools/mozc/catj-upgrade-$delta.patch")
