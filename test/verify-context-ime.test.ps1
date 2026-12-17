@@ -1,5 +1,6 @@
 #Requires -Version 7.0
 $ErrorActionPreference = 'Stop'
+& (Join-Path $PSScriptRoot 'select-input-method.test.ps1')
 $repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $verify = Get-Item -LiteralPath (Join-Path $repository 'tools/mozc/verify-context-ime.ps1')
 $temp = (Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName
@@ -16,6 +17,142 @@ function Assert-VerificationFailure([string] $pattern) {
         return
     }
     throw "Expected verification failure matching $pattern"
+}
+
+# Only edit the temporary copy in the test build directory.
+function Set-TestMsi([string[]] $Statements, [string] $StreamPath) {
+    (Get-Item -LiteralPath $msi).IsReadOnly = $false
+    $installer = $db = $null
+    try {
+        $installer = New-Object -ComObject WindowsInstaller.Installer
+        $db = $installer.OpenDatabase($msi, 1)
+        foreach ($statement in $Statements) {
+            $view = $record = $null
+            try {
+                $view = $db.OpenView($statement)
+                if ($statement.Contains('?')) {
+                    $record = $installer.CreateRecord(1)
+                    $record.SetStream(1, $StreamPath)
+                    $view.Execute($record)
+                } else { $view.Execute() }
+                $view.Close()
+            } finally {
+                foreach ($item in $record, $view) {
+                    if ($null -ne $item) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($item) }
+                }
+            }
+        }
+        $db.Commit()
+    } finally {
+        foreach ($item in $db, $installer) {
+            if ($null -ne $item) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($item) }
+        }
+    }
+}
+
+function Test-InputMethodActions([string] $Path) {
+    # Evaluate the compiled MSI conditions without executing any actions.
+    $installer = $session = $db = $view = $record = $null
+    try {
+        $installer = New-Object -ComObject WindowsInstaller.Installer
+        $session = $installer.OpenPackage($Path, 1) # Ignore the machine's installed products.
+        $db = $installer.OpenDatabase($Path, 0)
+        foreach ($action in 'EnableTipProfile', 'SelectCatjInputMethod') {
+            $view = $db.OpenView("SELECT Condition FROM InstallExecuteSequence WHERE Action='$action'")
+            $view.Execute()
+            $record = $view.Fetch()
+            if (!$record) { throw "Missing input method action $action." }
+            $condition = $record.StringData(1)
+            foreach ($case in @(
+                @('New install', '', '', '', '', 1),
+                @('Upgrade', '', '{OLD}', '', '', 1),
+                @('Repair', '1', '', '', '', 0),
+                @('Uninstall', '1', '', 'ALL', '', 0),
+                @('Remove previous product', '1', '', 'ALL', '{NEW}', 0)
+            )) {
+                $session.Property('Installed') = $case[1]
+                $session.Property('UPGRADING') = $case[2]
+                $session.Property('REMOVE') = $case[3]
+                $session.Property('UPGRADINGPRODUCTCODE') = $case[4]
+                if ($session.EvaluateCondition($condition) -ne $case[5]) {
+                    throw "$($case[0]) has the wrong condition for $action."
+                }
+            }
+            $view.Close()
+            foreach ($item in $record, $view) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($item) }
+            $record = $view = $null
+        }
+    } finally {
+        foreach ($item in $record, $view, $db, $session, $installer) {
+            if ($null -ne $item) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($item) }
+        }
+    }
+}
+
+function Test-UpdatePreparation {
+    # Use a disposable signing identity in the temporary repository. The MSI
+    # is the actual checked package, and the client's signature checks are real.
+    foreach ($file in 'tools/mozc/sign-update.ps1', 'native/mozc/update/Updater.cs',
+                      'test/updater.test.ps1', 'test/updater/UpdaterTests.cs') {
+        $target = Join-Path $root $file
+        [void] [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+        Copy-Item -LiteralPath (Join-Path $repository $file) -Destination $target
+    }
+    $dist = Join-Path $root 'dist'
+    [void] [IO.Directory]::CreateDirectory($dist)
+    $manifest = Join-Path $dist 'latest-x64.txt'
+    $name = "CatJapaneseInput-$version"
+    $candidate = Join-Path $dist "$name/$name-Windows-x64-unsigned.msi"
+    $sign = Join-Path $root 'tools/mozc/sign-update.ps1'
+    $testLocal = Join-Path $root 'Local'
+    $key = Join-Path $testLocal 'CatJapaneseInput/ReleaseSigning/update-key.dpapi'
+    $other = Join-Path $root 'other.dpapi'
+    & $sign -Initialize -KeyPath $key
+    & $sign -Initialize -KeyPath $other -PublicKeyPath (Join-Path $root 'other.xml')
+    $previous = Get-ChildItem -LiteralPath (Join-Path $repository 'dist') -Recurse -Filter '*-Windows-x64-unsigned.msi' |
+        Where-Object { [version] $_.BaseName.Split('-')[1] -lt $version } |
+        Sort-Object { [version] $_.BaseName.Split('-')[1] } | Select-Object -Last 1
+    & $sign -MsiPath $previous.FullName -KeyPath $key | Out-Null
+    $original = [IO.File]::ReadAllText($manifest)
+    # Exercise the documented defaults for the sibling Mozc tree and staged model.
+    $release = @{ BaselineCheckout = $options.BaselineCheckout; PrepareUpdate = $true }
+    try {
+        & $scriptPath @release -KeyPath $other | Out-Null
+        throw 'Published an update using the wrong key.'
+    } catch {
+        if ($_.Exception.Message -notmatch 'does not match the RSA') { throw }
+    }
+    if ([IO.File]::ReadAllText($manifest) -cne $original -or @(Get-ChildItem -LiteralPath $dist -Force).Count -ne 1) {
+        throw 'A failed release changed the existing distribution.'
+    }
+    $savedLocal = $env:LOCALAPPDATA
+    $savedCheckout = $env:CATJ_MOZC_CHECKOUT
+    try {
+        $env:LOCALAPPDATA = $testLocal
+        $env:CATJ_MOZC_CHECKOUT = $options.BaselineCheckout
+        $result = & $scriptPath -PrepareUpdate | Out-String
+    } finally {
+        $env:LOCALAPPDATA = $savedLocal
+        $env:CATJ_MOZC_CHECKOUT = $savedCheckout
+    }
+    $digest = (Get-FileHash -LiteralPath $msi).Hash.ToLowerInvariant()
+    if (!$result.Contains("Verified update from $($previous.Name.Split('-')[1]) to $version") -or
+        !$result.Contains("$candidate.sha256") -or !$result.Contains($manifest) -or
+        (Get-FileHash -LiteralPath $candidate).Hash -ne $digest -or
+        [IO.File]::ReadAllText("$candidate.sha256") -cne "$digest  $([IO.Path]::GetFileName($candidate))`n" -or
+        [IO.File]::ReadAllLines($manifest)[2] -cne $digest -or @(Get-ChildItem -LiteralPath $dist -Force).Count -ne 2) {
+        throw 'The signed update package does not match the verified installer.'
+    }
+    & (Join-Path $root 'test/updater.test.ps1') -ManifestPath $manifest | Out-Null
+    $published = [IO.File]::ReadAllText($manifest)
+    try {
+        & $scriptPath @release -KeyPath $key | Out-Null
+        throw 'Replaced an existing release.'
+    } catch {
+        if ($_.Exception.Message -notmatch 'already exists') { throw }
+    }
+    if ([IO.File]::ReadAllText($manifest) -cne $published) { throw 'Replaced existing signed metadata.' }
+    Write-Output "Verified packaging and signing in a temporary repository for $version."
 }
 
 function Test-InstalledComparison([string] $Tool, [string] $Root, [string] $Version, [string[]] $Names) {
@@ -50,8 +187,10 @@ function Test-InstalledComparison([string] $Tool, [string] $Root, [string] $Vers
 }
 
 try {
-    $root = $sandbox.FullName
-    foreach ($dir in 'tools/mozc', 'test/fixtures', '入力 作業/src/catj', 'baseline',
+    $root = Join-Path $sandbox.FullName '入力 作業/CatJapaneseInput'
+    $checkout = Join-Path $sandbox.FullName '入力 作業/mozc-catj'
+    [void] [IO.Directory]::CreateDirectory((Join-Path $checkout 'src/catj'))
+    foreach ($dir in 'tools/mozc', 'test/fixtures', 'baseline',
                      'out/catj', 'out/session', 'out/data_manager/oss', 'out/win32/installer') {
         [void] [IO.Directory]::CreateDirectory((Join-Path $root $dir))
     }
@@ -59,7 +198,8 @@ try {
     Copy-Item -LiteralPath $verify.FullName -Destination $scriptPath
     [IO.File]::WriteAllText((Join-Path $root 'tools/mozc/stage-context-ime.ps1'), @'
 param([string] $MozcCheckout, [string] $ModelPath)
-Copy-Item -LiteralPath $ModelPath -Destination (Join-Path $MozcCheckout 'src/catj/catj-model.bin') -Force
+$target = Join-Path $MozcCheckout 'src/catj/catj-model.bin'
+if ($ModelPath -ne $target) { Copy-Item -LiteralPath $ModelPath -Destination $target -Force }
 if (Test-Path -LiteralPath (Join-Path $MozcCheckout 'tamper')) {
     $path = Join-Path $MozcCheckout 'src/catj/catj-model.bin'
     $bytes = [IO.File]::ReadAllBytes($path)
@@ -68,7 +208,6 @@ if (Test-Path -LiteralPath (Join-Path $MozcCheckout 'tamper')) {
 }
 Add-Content -LiteralPath (Join-Path $MozcCheckout 'staged') -Value $ModelPath
 '@)
-    $checkout = Join-Path $root '入力 作業'
     $dictionary = Join-Path $root 'out/data_manager/oss/mozc.data'
     [IO.File]::WriteAllText($dictionary, 'test dictionary')
     $hash = (Get-FileHash -LiteralPath $dictionary).Hash.ToLowerInvariant()
@@ -164,7 +303,8 @@ class Tool {
     Remove-Item -LiteralPath $unread.FullName
     $msi = Join-Path $root 'out/win32/installer/CatJapaneseInput64.msi'
     $sample = Get-ChildItem -LiteralPath (Join-Path $repository 'dist') -Recurse -Filter '*-Windows-x64-unsigned.msi' |
-        Sort-Object { [version] $_.BaseName.Split('-')[1] } | Select-Object -Last 1
+        Sort-Object { [version] $_.BaseName.Split('-')[1] } |
+        Select-Object -Last 1
     $version = [version] $sample.BaseName.Split('-')[1]
     $versionFile = Join-Path $checkout 'src/version.bzl'
     [IO.File]::WriteAllLines($versionFile, @(
@@ -173,28 +313,37 @@ class Tool {
     [IO.File]::WriteAllText($msi, 'invalid')
     Assert-VerificationFailure 'MSI'
     Copy-Item -LiteralPath $sample.FullName -Destination $msi -Force
+    if ($version -eq [version] '3.35.6386.100') {
+        # Before the first 6387 release a clean pull has only the previous MSI.
+        # Reject it, then exercise the verifier on a non-installable test copy.
+        # Once 6387 exists the actual package must pass these checks unchanged.
+        Assert-VerificationFailure 'condition for EnableTipProfile'
+        $selector = Join-Path $root 'selector.exe'
+        & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 "/out:$selector" `
+            (Join-Path $repository 'native/mozc/installer/SelectInputMethod.cs')
+        if ($LASTEXITCODE) { throw 'Fixture selector compilation failed.' }
+        $condition = 'NOT Installed AND NOT REMOVE AND NOT UPGRADINGPRODUCTCODE'
+        Set-TestMsi @(
+            "INSERT INTO LaunchCondition (Condition, Description) VALUES ('0', 'Test fixture only')"
+            "UPDATE InstallExecuteSequence SET Condition='$condition' WHERE Action='EnableTipProfile'"
+            "UPDATE InstallExecuteSequence SET Sequence=6603 WHERE Action='ScheduleReboot'"
+            "INSERT INTO InstallExecuteSequence (Action, Condition, Sequence) VALUES ('SelectCatjInputMethod', '$condition', 6602)"
+            "INSERT INTO CustomAction (Action, Type, Source, Target) VALUES ('SelectCatjInputMethod', 66, 'catj_select_ime.exe', '--select')"
+            "INSERT INTO Binary (Name, Data) VALUES ('catj_select_ime.exe', ?)"
+        ) $selector
+        $sample = Copy-Item -LiteralPath $msi -Destination (Join-Path $root 'fixture.msi') -PassThru
+    }
+    Test-InputMethodActions $msi
     $result = & $scriptPath @options -BuildMsi | Out-String
     if (!$result.Contains((Get-FileHash -LiteralPath $msi).Hash) -or
         !(Select-String -LiteralPath (Join-Path $root 'log') -SimpleMatch '//:package' -Quiet)) {
         throw 'MSI build or digest missing.'
     }
+    if (Test-Path -LiteralPath (Join-Path $root 'dist')) { throw '-BuildMsi must not prepare updates.' }
+    Test-UpdatePreparation
     # Change only the temporary MSI copy. Keep ProductVersion intact.
     function Assert-MsiMutationFails([string] $Sql, [string] $Pattern) {
-        # Copy-Item preserves the read-only attribute of a Bazel build output.
-        (Get-Item -LiteralPath $msi).IsReadOnly = $false
-        $installer = $db = $view = $null
-        try {
-            $installer = New-Object -ComObject WindowsInstaller.Installer
-            $db = $installer.OpenDatabase($msi, 1)
-            $view = $db.OpenView($Sql)
-            $view.Execute()
-            $view.Close()
-            $db.Commit()
-        } finally {
-            foreach ($item in $view, $db, $installer) {
-                if ($null -ne $item) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($item) }
-            }
-        }
+        Set-TestMsi $Sql
         Assert-VerificationFailure $Pattern
         Copy-Item -LiteralPath $sample.FullName -Destination $msi -Force
     }
@@ -204,10 +353,14 @@ class Tool {
     Assert-MsiMutationFails "UPDATE File SET Version='0.0.0.0' WHERE File='mozc_tip32.dll'" 'mozc_tip32\.dll'
     Assert-MsiMutationFails "UPDATE File SET Version='0.0.0.0' WHERE File='catj_update.exe'" 'catj_update\.exe'
     Assert-MsiMutationFails "DELETE FROM Upgrade WHERE ActionProperty='UPGRADING'" 'UPGRADING'
-    foreach ($action in 'CheckUpgradeFiles', 'SuppressUpgradeReboot', 'RestartCatjServer', 'ScheduleReboot') {
+    foreach ($action in 'CheckUpgradeFiles', 'SuppressUpgradeReboot', 'EnableTipProfile', 'RestartCatjServer',
+             'SelectCatjInputMethod', 'ScheduleReboot') {
         Assert-MsiMutationFails "UPDATE InstallExecuteSequence SET Condition='1' WHERE Action='$action'" "condition for $action"
     }
     Assert-MsiMutationFails "UPDATE InstallExecuteSequence SET Sequence=6500 WHERE Action='RestartCatjServer'" 'order at RestartCatjServer'
+    Assert-MsiMutationFails "UPDATE InstallExecuteSequence SET Sequence=6500 WHERE Action='SelectCatjInputMethod'" 'order at SelectCatjInputMethod'
+    Assert-MsiMutationFails "UPDATE CustomAction SET Type=3138 WHERE Action='SelectCatjInputMethod'" 'custom action SelectCatjInputMethod'
+    Assert-MsiMutationFails "DELETE FROM Binary WHERE Name='catj_select_ime.exe'" 'catj_select_ime.exe'
     Assert-MsiMutationFails "UPDATE CustomAction SET Target='Force' WHERE Action='SuppressUpgradeReboot'" 'custom action SuppressUpgradeReboot'
     Assert-MsiMutationFails "UPDATE CustomAction SET Target='--auto' WHERE Action='RestartCatjServer'" 'custom action RestartCatjServer'
     Assert-MsiMutationFails "UPDATE CustomAction SET Type=3154 WHERE Action='RestartCatjServer'" 'custom action RestartCatjServer'

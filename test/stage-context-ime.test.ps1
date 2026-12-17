@@ -93,11 +93,11 @@ try {
     Copy-Item -LiteralPath (Join-Path $repo 'native/mozc/catj_commit_tracker.cc') -Destination $copy
     & $stage -MozcCheckout $checkout -ModelPath $model
     if ([IO.File]::ReadAllText($version).Contains("`r")) { throw 'Mozc line endings changed.' }
-    if ([IO.File]::ReadAllText($version) -notmatch '(?m)^BUILD_OSS = 6386$') {
-        throw 'Expected BUILD_OSS = 6386 after staging.'
+    if ([IO.File]::ReadAllText($version) -notmatch '(?m)^BUILD_OSS = 6387$') {
+        throw 'Expected BUILD_OSS = 6387 after staging.'
     }
     foreach ($file in 'catj/catj_commit_tracker.cc', 'catj/catj_core.lib',
-             'catj/update/Updater.cs', 'catj/update/public-key.xml',
+             'catj/update/Updater.cs', 'catj/update/public-key.xml', 'catj/installer/SelectInputMethod.cs',
              'win32/catj/catj_tip_x86.lib', 'win32/catj/catj_tip_x64.lib',
              'catj/catj_rust.h', 'catj/catj_rust.cc', 'win32/catj/history_storage.cc',
              'engine/catj_reranker.cc', 'win32/tip/catj_context_preview_window.cc') {
@@ -118,8 +118,15 @@ try {
     & $stage -MozcCheckout $checkout -ModelPath $model
     Invoke-TestGit diff --exit-code --stat
 
+    # The original 6386 installer may already be staged.
+    Invoke-TestGit apply --reverse (Join-Path $tools 'catj-input-method.patch')
+    Invoke-TestGit apply --reverse (Join-Path $tools 'catj-upgrade-6387.patch')
+    & $stage -MozcCheckout $checkout -ModelPath (Join-Path $checkout 'src/catj/catj-model.bin')
+    Invoke-TestGit diff --exit-code --stat
+
     # Recreate every earlier stage by undoing the production sequence in reverse.
     for ($i = 0; $i -lt $rollbacks.Count; $i++) {
+        Invoke-TestGit apply --reverse (Join-Path $tools 'catj-input-method.patch')
         Invoke-TestGit apply --reverse (Join-Path $tools 'catj-installer.patch')
         foreach ($delta in $rollbacks[0..$i]) {
             Invoke-TestGit apply --reverse (Join-Path $tools "catj-$delta.patch")
@@ -127,7 +134,7 @@ try {
         & $stage -MozcCheckout $checkout -ModelPath $model
         Invoke-TestGit diff --exit-code --stat
     }
-    Write-Output 'Dictionary, full, repeated and 6381/6382/6383/6384/6385 upgrade stages passed.'
+    Write-Output 'Dictionary, full, repeated and 6381/6382/6383/6384/6385/6386 upgrade stages passed.'
 } finally {
     if ($work.Parent.FullName -eq $temp -and $work.Name -match '^catj-stage-[0-9a-f]{32}$') {
         Remove-Item -LiteralPath $work.FullName -Recurse -Force

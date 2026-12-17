@@ -7,7 +7,7 @@ using CatJapaneseInput;
 internal static class UpdaterTests {
     // SHA-256 of the three ASCII bytes "abc".
     const string Hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    const string Payload = "CatJapaneseInput-Windows-x64\n3.35.6386.100\n" + Hash + "\n";
+    const string Payload = "CatJapaneseInput-Windows-x64\n3.35.6387.100\n" + Hash + "\n";
 
     static byte[] Sign(RSA key, string payload) {
         byte[] signature = key.SignData(Encoding.ASCII.GetBytes(payload),
@@ -26,24 +26,25 @@ internal static class UpdaterTests {
             string xml = key.ToXmlString(false);
             byte[] wire = Sign(key, Payload);
             Update update = Update.Parse(wire, xml);
-            if (update.Version != new Version("3.35.6386.100") || update.Hash != Hash ||
+            if (update.Version != new Version("3.35.6387.100") || update.Hash != Hash ||
                 update.Url != "https://raw.githubusercontent.com/azusanakano/CatJapaneseInput/main/dist/" +
-                    "CatJapaneseInput-3.35.6386.100/CatJapaneseInput-3.35.6386.100-Windows-x64-unsigned.msi")
+                    "CatJapaneseInput-3.35.6387.100/CatJapaneseInput-3.35.6387.100-Windows-x64-unsigned.msi")
                 throw new Exception("Unexpected update fields or download URL.");
-            if (!update.IsNewerThan(new Version("3.35.6385.999")) ||
-                update.IsNewerThan(new Version("3.35.6386.99")) ||
-                update.IsNewerThan(update.Version) || update.IsNewerThan(new Version("3.35.6387.0")))
+            if (!update.IsNewerThan(new Version("3.35.6386.100")) ||
+                !update.IsNewerThan(new Version("3.35.6386.999")) ||
+                update.IsNewerThan(new Version("3.35.6387.99")) ||
+                update.IsNewerThan(update.Version) || update.IsNewerThan(new Version("3.35.6388.0")))
                 throw new Exception("Unexpected MSI version comparison.");
 
             update.Verify(new MemoryStream(Encoding.ASCII.GetBytes("abc")));
             Reject("altered MSI", () => update.Verify(new MemoryStream(Encoding.ASCII.GetBytes("abd"))));
             Reject("untrusted key", () => Update.Parse(wire, releaseKey));
-            var tampered = Encoding.ASCII.GetString(wire).Replace("6386", "6387");
+            var tampered = Encoding.ASCII.GetString(wire).Replace("6387", "6388");
             Reject("altered metadata", () => Update.Parse(Encoding.ASCII.GetBytes(tampered), xml));
 
             // Sign malformed inputs so a signature failure cannot mask parser errors.
             foreach (string invalid in new[] {
-                Payload.Replace("x64", "x86"), Payload.Replace("6386", "06386"),
+                Payload.Replace("x64", "x86"), Payload.Replace("6387", "06387"),
                 Payload.Replace(Hash, Hash.ToUpperInvariant()), Payload.Replace("\n", "\r\n")
             }) {
                 byte[] signed = Sign(key, invalid);
@@ -58,8 +59,14 @@ internal static class UpdaterTests {
         try {
             string publicKey = File.ReadAllText(args[0]);
             TestClient(publicKey);
-            if (args.Length == 2) {
+            if (args.Length >= 2) {
                 Update update = Update.Parse(File.ReadAllBytes(args[1]), publicKey);
+                if (args.Length == 3) {
+                    Update previous = Update.Parse(File.ReadAllBytes(args[2]), publicKey);
+                    if (!update.IsNewerThan(previous.Version))
+                        throw new InvalidDataException("Expected a newer MSI than " + previous.Version);
+                    Console.WriteLine("Verified update from " + previous.Version + " to " + update.Version);
+                }
                 string name = "CatJapaneseInput-" + update.Version;
                 string msi = Path.Combine(Path.GetDirectoryName(args[1]), name, name + "-Windows-x64-unsigned.msi");
                 using (var file = File.OpenRead(msi)) update.Verify(file);

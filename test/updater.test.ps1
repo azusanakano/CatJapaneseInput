@@ -1,12 +1,16 @@
 #Requires -Version 7.0
 [CmdletBinding()]
-param([string] $ManifestPath)
+param([string] $ManifestPath, [string] $PreviousManifestPath)
 
 $ErrorActionPreference = 'Stop'
 $source = Join-Path $PSScriptRoot '../native/mozc/update'
 $key = (Get-Item -LiteralPath (Join-Path $source 'public-key.xml')).FullName
 $arguments = @($key)
 if ($ManifestPath) { $arguments += (Get-Item -LiteralPath $ManifestPath).FullName }
+if ($PreviousManifestPath) {
+    if (!$ManifestPath) { throw 'PreviousManifestPath requires a candidate ManifestPath.' }
+    $arguments += (Get-Item -LiteralPath $PreviousManifestPath).FullName
+}
 $temp = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())
 $work = New-Item -ItemType Directory -Path (Join-Path $temp ('catj-updater-' + [guid]::NewGuid().ToString('N')))
 try {

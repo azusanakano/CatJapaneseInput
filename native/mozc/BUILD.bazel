@@ -5,7 +5,7 @@ load("@rules_cc//cc:cc_import.bzl", "cc_import")
 package(default_visibility = ["//visibility:private"])
 
 exports_files(
-    ["update/Updater.cs", "update/public-key.xml"],
+    ["installer/SelectInputMethod.cs", "update/Updater.cs", "update/public-key.xml"],
     visibility = ["//win32/installer:__pkg__"],
 )
 
