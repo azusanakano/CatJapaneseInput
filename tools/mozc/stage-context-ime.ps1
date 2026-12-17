@@ -10,6 +10,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 $checkout = (Resolve-Path -LiteralPath $MozcCheckout).Path
 $repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $source = Join-Path $repository 'native/mozc'
+$installerPatches = @('installer', 'input-method')
 
 # Match ContextModel::Load. The actual dictionary digest is checked after Bazel builds mozc.data.
 function Read-CatjModel([string] $Path) {
@@ -61,7 +62,7 @@ function Initialize-CatjPatchTree {
         $updates = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'catj-upgrades.txt')
     }
     $names = $components + $updates
-    if ($null -ne $model) { $names += 'installer' }
+    if ($null -ne $model) { $names += $installerPatches }
     [string[]] $patches = foreach ($name in $names) {
         $patch = Join-Path $PSScriptRoot "catj-$name.patch"
         if (!(Test-Path -LiteralPath $patch -PathType Leaf)) { throw "Missing required Mozc patch: $patch" }
@@ -83,14 +84,15 @@ function Initialize-CatjPatchTree {
         Copy-Item -LiteralPath (Join-Path $checkout $path) -Destination $copy
         $original[$path] = (Get-FileHash -LiteralPath $copy).Hash
     }
-    # Installer changes overlap the brand and settings WiX hunks. Peel them
-    # off in the scratch copy only, then reapply after checking those patches.
+    # Peel off the overlapping WiX patches newest first. A 6386 checkout
+    # may already have the original installer patch without input selection.
     if ($null -ne $model) {
-        $overlay = Join-Path $PSScriptRoot 'catj-installer.patch'
-        git -C $scratch apply --check --reverse $overlay 2>$null
-        if ($LASTEXITCODE -eq 0) {
+        for ($i = $installerPatches.Count - 1; $i -ge 0; --$i) {
+            $overlay = Join-Path $PSScriptRoot "catj-$($installerPatches[$i]).patch"
+            git -C $scratch apply --check --reverse $overlay 2>$null
+            if ($LASTEXITCODE) { continue }
             git -C $scratch apply --reverse $overlay
-            if ($LASTEXITCODE) { throw 'Cannot prepare the existing installer patch.' }
+            if ($LASTEXITCODE) { throw "Cannot prepare the existing installer patch: $overlay" }
         }
     }
     # Check all current components together on repeat runs. Older or partial
@@ -157,6 +159,8 @@ function Copy-CatjSources {
     foreach ($name in 'Updater.cs', 'public-key.xml') {
         Copy-Item -LiteralPath (Join-Path $source "update/$name") -Destination $update.FullName
     }
+    $installer = [IO.Directory]::CreateDirectory((Join-Path $target 'installer'))
+    Copy-Item -LiteralPath (Join-Path $source 'installer/SelectInputMethod.cs') -Destination $installer.FullName
     # Build the server and both TSF architectures only for a full stage, never for
     # the dictionary-only checkout used by the training pipeline.
     $crate = Join-Path $source 'rust'
@@ -228,7 +232,9 @@ $scratch = $work.FullName
 $original = @{}
 try {
     Initialize-CatjPatchTree
-    if ($null -ne $model) { Apply-CatjPatch 'catj-installer.patch' }
+    if ($null -ne $model) {
+        foreach ($name in $installerPatches) { Apply-CatjPatch "catj-$name.patch" }
+    }
     Write-CatjDictionary
     if ($null -ne $model) { Copy-CatjSources }
     Publish-CatjStage

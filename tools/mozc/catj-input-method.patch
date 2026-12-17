@@ -1,0 +1,85 @@
+diff --git a/src/win32/installer/BUILD.bazel b/src/win32/installer/BUILD.bazel
+index 1c12401..d7776d0 100644
+--- a/src/win32/installer/BUILD.bazel
++++ b/src/win32/installer/BUILD.bazel
+@@ -89,6 +89,7 @@ genrule(
+         "//win32/tip:mozc_tip32",
+         "//win32/tip:mozc_tip64",
+         "//win32/custom_action",
++        "//catj:installer/SelectInputMethod.cs",
+         "//catj:update/Updater.cs",
+         "//catj:update/public-key.xml",
+         _WXS_FILE,
+@@ -117,6 +118,7 @@ genrule(
+         "--mozc_tip32=$(location //win32/tip:mozc_tip32)",
+         "--mozc_tip64=$(location //win32/tip:mozc_tip64)",
+         "--custom_action=$(location //win32/custom_action)",
++        "--select_ime=$(location //catj:installer/SelectInputMethod.cs)",
+         "--updater=$(location //catj:update/Updater.cs)",
+         "--update_key=$(location //catj:update/public-key.xml)",
+         "--icon_path=$(location //data/images/win:product_icon.ico)",
+diff --git a/src/win32/installer/build_installer.py b/src/win32/installer/build_installer.py
+index cb7ea3d..208a0de 100644
+--- a/src/win32/installer/build_installer.py
++++ b/src/win32/installer/build_installer.py
+@@ -185,10 +185,19 @@ def run_wix4(args) -> None:
+           f'[assembly: System.Reflection.AssemblyVersion("{version.GetVersionString()}")]',
+           encoding='utf-8',
+       )
+-      updater = pathlib.Path(tmp, 'catj_update.exe')
+-      exec_command([
++      compiler = [
+           str(csc), '/nologo', '/utf8output', '/codepage:65001', '/optimize+',
+-          '/target:winexe', '/platform:x64', f'/out:{updater}',
++          '/target:winexe', '/platform:x64',
++      ]
++      selector = pathlib.Path(tmp, 'catj_select_ime.exe')
++      exec_command(compiler + [
++          f'/out:{selector}', str(pathlib.Path(args.select_ime).resolve()),
++          str(info),
++      ], cwd=os.getcwd())
++      commands += ['-define', f'CatjSelectImePath={selector}']
++      updater = pathlib.Path(tmp, 'catj_update.exe')
++      exec_command(compiler + [
++          f'/out:{updater}',
+           f'/resource:{pathlib.Path(args.update_key).resolve()},public-key.xml',
+           f'/win32icon:{icon_path}', str(pathlib.Path(args.updater).resolve()),
+           str(info),
+@@ -211,6 +220,7 @@ def main():
+   parser.add_argument('--mozc_tip64arm', type=str)
+   parser.add_argument('--mozc_tip64x', type=str)
+   parser.add_argument('--custom_action', type=str)
++  parser.add_argument('--select_ime', type=str)
+   parser.add_argument('--updater', type=str)
+   parser.add_argument('--update_key', type=str)
+   parser.add_argument('--icon_path', type=str)
+diff --git a/src/win32/installer/installer_oss_64bit.wxs b/src/win32/installer/installer_oss_64bit.wxs
+index d45466d..db51747 100644
+--- a/src/win32/installer/installer_oss_64bit.wxs
++++ b/src/win32/installer/installer_oss_64bit.wxs
+@@ -184,6 +184,8 @@
+     </StandardDirectory>
+
+     <Binary Id="mozc_installer_helper.dll" SourceFile="$(var.CustomActions64Path)" />
++    <Binary Id="catj_select_ime.exe" SourceFile="$(var.CatjSelectImePath)" />
++    <CustomAction Id="SelectCatjInputMethod" BinaryRef="catj_select_ime.exe" ExeCommand="--select" Impersonate="yes" Return="ignore" />
+
+     <CustomAction Id="RegisterTIP64" DllEntry="RegisterTIP" Execute="deferred" Impersonate="no" BinaryRef="mozc_installer_helper.dll" />
+     <CustomAction Id="RegisterTIPRollback64" DllEntry="RegisterTIPRollback" Execute="rollback" Impersonate="no" BinaryRef="mozc_installer_helper.dll" />
+@@ -251,11 +253,14 @@
+       <Custom Action="EnsureAllApplicationPackagesPermisssions" Before="InitialInstallationCommit" Condition="(NOT (REMOVE=&quot;ALL&quot;))" />
+       <Custom Action="InitialInstallationCommit" Before="FixupConfigFilePermission" Condition="(NOT (REMOVE=&quot;ALL&quot;)) AND (NOT UPGRADING)" />
+       <Custom Action="FixupConfigFilePermission" Before="EnableTipProfile" Condition="NOT (REMOVE=&quot;ALL&quot;)" />
+-      <Custom Action="EnableTipProfile" Before="InstallFinalize" Condition="(NOT (REMOVE=&quot;ALL&quot;)) AND (NOT UPGRADING)" />
++      <Custom Action="EnableTipProfile" Before="InstallFinalize" Condition="NOT Installed AND NOT REMOVE AND NOT UPGRADINGPRODUCTCODE" />
+       <!-- The old product also shuts down the server. Start the new broker
+            in the installing user's session only after a successful commit. -->
+       <Custom Action="RestartCatjServer" After="InstallFinalize" Condition="UPGRADING AND CatjServerReady AND NOT REMOVE AND NOT UPGRADINGPRODUCTCODE" />
++      <!-- Select the newly registered TIP once per installation, including
++           the new side of a major upgrade. Leave repairs and removal alone. -->
++      <Custom Action="SelectCatjInputMethod" After="RestartCatjServer" Condition="NOT Installed AND NOT REMOVE AND NOT UPGRADINGPRODUCTCODE" />
+       <?if ($(var.VSConfigurationName) = "Release") ?>
+-        <ScheduleReboot After="RestartCatjServer" Condition="(REMOVE=&quot;ALL&quot;) AND (NOT UPGRADINGPRODUCTCODE)" />
++        <ScheduleReboot After="SelectCatjInputMethod" Condition="(REMOVE=&quot;ALL&quot;) AND (NOT UPGRADINGPRODUCTCODE)" />
+       <?endif?>
+     </InstallExecuteSequence>

@@ -1,17 +1,32 @@
 #Requires -Version 7.0
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string] $MozcCheckout,
-    [Parameter(Mandatory)][string] $ModelPath,
+    [string] $MozcCheckout = (Join-Path $PSScriptRoot '../../../mozc-catj'),
+    [string] $ModelPath,
     [string] $BaselineCheckout,
-    [switch] $BuildMsi
+    [switch] $BuildMsi,
+    [switch] $PrepareUpdate,
+    [string] $KeyPath = (Join-Path $env:LOCALAPPDATA 'CatJapaneseInput/ReleaseSigning/update-key.dpapi')
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+if (!(Test-Path -LiteralPath $MozcCheckout -PathType Container)) {
+    throw "Cannot find the Mozc build directory at $MozcCheckout. Specify the existing checkout with -MozcCheckout."
+}
 $checkout = (Resolve-Path -LiteralPath $MozcCheckout).Path
 $source = Join-Path $checkout 'src'
+if ($PrepareUpdate) {
+    if (!(Test-Path -LiteralPath $KeyPath -PathType Leaf)) {
+        throw "Use the original signing account and update key (-KeyPath). Missing key at $KeyPath."
+    }
+    $KeyPath = (Resolve-Path -LiteralPath $KeyPath).Path
+}
+if (!$ModelPath) { $ModelPath = Join-Path $source 'catj/catj-model.bin' }
+if (!(Test-Path -LiteralPath $ModelPath -PathType Leaf)) {
+    throw "Cannot find the trained model at $ModelPath. Specify the existing model with -ModelPath."
+}
 $model = (Resolve-Path -LiteralPath $ModelPath).Path
 $modelHash = (Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash
 if ($BaselineCheckout) { $BaselineCheckout = (Resolve-Path -LiteralPath $BaselineCheckout).Path }
@@ -112,6 +127,43 @@ function Read-CatjMsiRow($Database, [string] $Query, [int] $ColumnCount) {
     }
 }
 
+function New-CatjUpdate([string] $MsiPath, [string] $Version, [string] $Hash) {
+    $dist = Join-Path $repository 'dist'
+    $latest = Join-Path $dist 'latest-x64.txt'
+    $name = "CatJapaneseInput-$Version"
+    $destination = Join-Path $dist $name
+    if (Test-Path -LiteralPath $destination) { throw "Release directory already exists: $destination" }
+    $previousHash = (Get-FileHash -LiteralPath $latest).Hash
+    # Reproduce the client's download layout in a private staging directory.
+    # Keep the published manifest intact until the same updater accepts both
+    # signatures, the version increase and the exact MSI bytes.
+    $work = New-Item -ItemType Directory -Path (Join-Path $dist ('.catj-update-' + [guid]::NewGuid().ToString('N')))
+    try {
+        $folder = [IO.Directory]::CreateDirectory((Join-Path $work.FullName $name))
+        $fileName = "$name-Windows-x64-unsigned.msi"
+        $package = Join-Path $folder.FullName $fileName
+        $manifest = Join-Path $work.FullName 'latest-x64.txt'
+        [IO.File]::Copy($MsiPath, $package)
+        (Get-Item -LiteralPath $package).IsReadOnly = $false
+        $digest = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($digest -ne $Hash) { throw 'MSI changed after verification.' }
+        [IO.File]::WriteAllText("$package.sha256", "$digest  $fileName`n", [Text.Encoding]::ASCII)
+        & (Join-Path $PSScriptRoot 'sign-update.ps1') -MsiPath $package -KeyPath $KeyPath -OutputPath $manifest | Out-Null
+        & (Join-Path $repository 'test/updater.test.ps1') -ManifestPath $manifest -PreviousManifestPath $latest
+        if ((Get-FileHash -LiteralPath $latest).Hash -cne $previousHash) { throw 'Update metadata changed during signing.' }
+        [IO.Directory]::Move($folder.FullName, $destination)
+        [IO.File]::Move($manifest, $latest, $true)
+        Write-Output "Prepared CatJapaneseInput $Version for publication."
+        Write-Output (Join-Path $destination $fileName)
+        Write-Output (Join-Path $destination "$fileName.sha256")
+        Write-Output $latest
+    } finally {
+        if ($work.Parent.FullName -eq $dist -and $work.Name -match '^\.catj-update-[0-9a-f]{32}$') {
+            Remove-Item -LiteralPath $work.FullName -Recurse -Force
+        }
+    }
+}
+
 function Test-CatjMsi([string] $BinaryDirectory) {
     $msi = Get-Item -LiteralPath (Join-Path $BinaryDirectory 'win32/installer/CatJapaneseInput64.msi')
     $versionFile = Get-Content -LiteralPath (Join-Path $source 'version.bzl') -Raw
@@ -164,8 +216,10 @@ function Test-CatjMsi([string] $BinaryDirectory) {
             RemoveExistingProducts = ''
             RestoreServiceState = '(NOT (REMOVE="ALL"))'
             RegisterTIP64 = '(NOT (REMOVE="ALL")) AND (VersionNT64)'
+            EnableTipProfile = 'NOT Installed AND NOT REMOVE AND NOT UPGRADINGPRODUCTCODE'
             InstallFinalize = ''
             RestartCatjServer = 'UPGRADING AND CatjServerReady AND NOT REMOVE AND NOT UPGRADINGPRODUCTCODE'
+            SelectCatjInputMethod = 'NOT Installed AND NOT REMOVE AND NOT UPGRADINGPRODUCTCODE'
             ScheduleReboot = '(REMOVE="ALL") AND (NOT UPGRADINGPRODUCTCODE)'
         }
         $previous = 0
@@ -176,15 +230,17 @@ function Test-CatjMsi([string] $BinaryDirectory) {
             if ($condition -cne $steps[$action]) { throw "Unexpected MSI condition for $action [$condition]." }
             $previous = [int] $sequence
         }
-        # Exact MSI types enforce immediate execution as the installing user.
-        # Types 1, 18 and 51 are DLL, installed EXE and set-property actions.
-        # Flag 0x40 ignores a non-zero result. No action can use NoImpersonate.
+        # EnableTipProfile runs at commit (0x600). SelectCatjInputMethod is
+        # an embedded EXE (2) executed synchronously as the installing user.
+        # Flag 0x40 keeps a desktop preference failure from failing the MSI.
         $actions = @{
             NewerVersionError = @(19, '', '4000')  # Type 19 stops installation with MSI error 4000.
             ShutdownServer = @((1 -bor 0x40), 'mozc_installer_helper.dll', 'ShutdownServer')
             CheckUpgradeFiles = @(1, 'mozc_installer_helper.dll', 'CheckUpgradeFiles')
             SuppressUpgradeReboot = @(51, 'REBOOT', 'ReallySuppress')
+            EnableTipProfile = @((1 -bor 0x600), 'mozc_installer_helper.dll', 'EnableTipProfile')
             RestartCatjServer = @((18 -bor 0x40), 'catj_broker.exe', '--mode=prelaunch_processes')
+            SelectCatjInputMethod = @((2 -bor 0x40), 'catj_select_ime.exe', '--select')
         }
         foreach ($action in $actions.Keys) {
             $sql = "SELECT Type, Source, Target FROM CustomAction WHERE Action='$action'"
@@ -194,6 +250,7 @@ function Test-CatjMsi([string] $BinaryDirectory) {
                 throw "Unexpected MSI custom action $action [$type, $origin, $target]."
             }
         }
+        [void] (Read-CatjMsiRow $db "SELECT Name FROM Binary WHERE Name='catj_select_ime.exe'" 1)
         $versionedFiles = 'mozc_tip32.dll', 'mozc_tip64.dll', 'catj_update.exe'
         $fixedFiles = 'catj_server.exe', 'catj_broker.exe', 'catj_cache_service.exe', 'catj_renderer.exe', 'catj_tool.exe'
         foreach ($id in $fixedFiles + $versionedFiles) {
@@ -231,6 +288,7 @@ function Test-CatjMsi([string] $BinaryDirectory) {
     }
     $hash = (Get-FileHash -LiteralPath $msi.FullName -Algorithm SHA256).Hash
     Write-Output "$hash  $($msi.FullName)"
+    if ($PrepareUpdate) { New-CatjUpdate $msi.FullName $version $hash }
 }
 
 & cargo test --locked --offline --manifest-path (Join-Path $repository 'native/mozc/rust/Cargo.toml')
@@ -255,7 +313,7 @@ Invoke-CatjBazel test @(
 )
 Invoke-CatjNodeTests $bin
 Invoke-CatjSmokeTests $bin
-if ($BuildMsi) {
+if ($BuildMsi -or $PrepareUpdate) {
     Invoke-CatjBazel build '//:package'
     Test-CatjMsi $bin
 }
