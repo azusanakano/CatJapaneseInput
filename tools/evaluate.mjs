@@ -1,6 +1,6 @@
-import { open } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { evaluateCases } from '../lib/evaluate.mjs';
+import { readModelFile } from './model-file.mjs';
 import { readSampleFile } from './samples.mjs';
 
 const marginOptions = [
@@ -53,13 +53,7 @@ async function main() {
 
 async function readModel(path, values, firstSample) {
   const { loadModel } = await import('../lib/model.mjs');
-  const modelBytes = await readModelBytes(path);
-  let data;
-  try {
-    data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(modelBytes));
-  } catch {
-    throw new Error('model must be a valid UTF-8 JSON file');
-  }
+  const data = await readModelFile(path);
   const dictionarySha256 = firstSample?.provenance?.dictionarySha256;
   const thresholds = {};
   for (const mode of ['conversion', 'prediction']) {
@@ -72,23 +66,6 @@ async function readModel(path, values, firstSample) {
   }
   const score = loadModel(data, { dictionarySha256 });
   return { dictionarySha256, thresholds, score };
-}
-
-async function readModelBytes(path) {
-  const file = await open(path);
-  try {
-    const limit = 2 * 1_024 ** 2;
-    const buffer = Buffer.allocUnsafe(limit + 1);
-    let offset = 0;
-    while (offset <= limit) {
-      const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, offset);
-      if (!bytesRead) return buffer.subarray(0, offset);
-      offset += bytesRead;
-    }
-    throw new Error('model file exceeds 2 MiB');
-  } finally {
-    await file.close();
-  }
 }
 
 main().catch(error => {

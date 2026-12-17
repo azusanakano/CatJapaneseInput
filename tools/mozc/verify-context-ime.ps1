@@ -96,13 +96,16 @@ function Read-CatjMsiRow($Database, [string] $Query, [int] $ColumnCount) {
     # The caller selects a single row. Return plain strings
     # so no record or view has to outlive the query.
     $view = $Database.OpenView($Query)
-    $record = $null
+    $record = $extra = $null
     try {
         [void] $view.Execute()
         $record = $view.Fetch()
         if (!$record) { throw "Missing MSI row for $Query." }
+        $extra = $view.Fetch()
+        if ($extra) { throw "Multiple MSI rows for $Query." }
         for ($i = 1; $i -le $ColumnCount; ++$i) { $record.StringData($i) }
     } finally {
+        if ($extra) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($extra) }
         if ($record) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($record) }
         try { [void] $view.Close() }
         finally { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($view) }
@@ -131,16 +134,27 @@ function Test-CatjMsi([string] $BinaryDirectory) {
         }
         # Retain the UpgradeCode of the x64 packages shipped since 6383.
         $family = Read-CatjMsiRow $db "SELECT Value FROM Property WHERE Property='UpgradeCode'" 1
-        $rule = "SELECT UpgradeCode, VersionMin, VersionMax, Attributes FROM Upgrade WHERE ActionProperty='UPGRADING'"
-        $code, $min, $max, $flags = Read-CatjMsiRow $db $rule 4
-        if ($family -ne '{14DD2EDC-A59A-48B3-B176-F9EED6F26772}' -or $code -ne $family -or
-            $min -ne '0.0.0.0' -or $max -ne $version -or ([int] $flags -band 2)) {
-            throw 'Expected an UPGRADING rule that replaces earlier CatJapaneseInput versions.'
+        if ($family -ne '{14DD2EDC-A59A-48B3-B176-F9EED6F26772}') { throw 'Unexpected MSI UpgradeCode.' }
+        # Match both WiX UpgradeVersion ranges. The existing package includes
+        # both endpoints (0x100 | 0x200) and only detects newer versions (2).
+        $rules = @{
+            UPGRADING = @('0.0.0.0', $version, 0x300)
+            NEWERVERSIONDETECTED = @($version, '', 2)
+        }
+        foreach ($property in $rules.Keys) {
+            $sql = "SELECT UpgradeCode, VersionMin, VersionMax, Attributes, Language, Remove FROM Upgrade WHERE ActionProperty='$property'"
+            $code, $min, $max, $flags, $language, $remove = Read-CatjMsiRow $db $sql 6
+            $expectedMin, $expectedMax, $expectedFlags = $rules[$property]
+            if ($code -ne $family -or $min -ne $expectedMin -or $max -ne $expectedMax -or
+                [int] $flags -ne $expectedFlags -or $language -or $remove) {
+                throw "Unexpected MSI upgrade rule for $property."
+            }
         }
         # Conditions are case-sensitive for MSI properties. Check the compiled
         # sequence too, including the boundaries where the new files go live.
         $steps = [ordered] @{
             FindRelatedProducts = ''
+            NewerVersionError = 'NEWERVERSIONDETECTED'
             ShutdownServer = ''
             InstallValidate = ''
             InstallFiles = ''
@@ -166,6 +180,7 @@ function Test-CatjMsi([string] $BinaryDirectory) {
         # Types 1, 18 and 51 are DLL, installed EXE and set-property actions.
         # Flag 0x40 ignores a non-zero result. No action can use NoImpersonate.
         $actions = @{
+            NewerVersionError = @(19, '', '4000')  # Type 19 stops installation with MSI error 4000.
             ShutdownServer = @((1 -bor 0x40), 'mozc_installer_helper.dll', 'ShutdownServer')
             CheckUpgradeFiles = @(1, 'mozc_installer_helper.dll', 'CheckUpgradeFiles')
             SuppressUpgradeReboot = @(51, 'REBOOT', 'ReallySuppress')

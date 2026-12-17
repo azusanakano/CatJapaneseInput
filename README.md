@@ -181,6 +181,8 @@ node tools/mozc/export-model.mjs smoke-model.json catj-model.bin
 .\tools\mozc\stage-context-ime.ps1 -MozcCheckout $mozcCheckout -ModelPath catj-model.bin
 ```
 
+モデルの評価とバイナリ変換には、2 MiB 以下の UTF-8 JSON を使用します。`export-model.mjs` は既存の出力ファイルを上書きしません。
+
 ステージングはモデルのヘッダー、尺度、重みを検査し、一時フォルダーでパッチとコピー対象を準備してから反映します。Git 管理領域の `catj-staged-files.json` にコピーしたファイルの SHA-256 を記録します。手作業で変更したファイルや出所を確認できない旧版がある場合は、上書きを止めます。必要なファイルを別の場所に退避するか、新しいチェックアウトを使ってください。
 
 上記の Windows ビルド手順で依存関係と Qt を準備し、このリポジトリのルートで次のコマンドを実行します。PowerShell 7 と Bazelisk を使います。
@@ -202,6 +204,8 @@ Windows の `session_handler_main --test` では、ビルド中の CPU 負荷に
 Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381・6382・6383・6384・6385 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、旧版からの更新を試します。
 
 ### 自動更新の配布手順
+
+自動更新でダウンロードできる MSI の上限は 100 MiB です。上限を超えた場合や更新情報の差し替えに失敗した場合、署名スクリプトは既存の `latest-x64.txt` を残して停止します。
 
 モデル入りの Windows x64 パッケージで利用できます。更新ツールは Windows 11 付属の .NET Framework コンパイラーでビルドされます。配布時には [Windows Installer が比較する先頭3項目](https://learn.microsoft.com/ja-jp/windows/win32/msi/productversion)のいずれかを増やしてください。4項目目だけの変更は自動更新の対象外です。
 

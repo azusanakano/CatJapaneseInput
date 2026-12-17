@@ -7,7 +7,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { once, prepare } from '../tools/benchmarks/history/build.mjs';
+import { once, prepare, rustRelease } from '../tools/benchmarks/history/build.mjs';
 import { check } from '../tools/benchmarks/history/check-results.mjs';
 
 const roots = process.argv.slice(2);
@@ -28,9 +28,21 @@ test('history instrumentation requires a unique source anchor', () => {
   assert.equal(once('abcd', 'bc', 'Z'), 'aZd');
 });
 
+test('shared Rust sources retain their own release and reject ambiguous version data', () => {
+  const version = build => `MAJOR = 3\r\nMINOR = 35\r\nBUILD_OSS = ${build}\r\nBUILD = BUILD_OSS\r\nREVISION = 100`;
+  assert.deepEqual(rustRelease(version(6384)), { tag: '6384-rust', ref: '0d1bea7 + review-2026-12-17' });
+  for (const build of [6385, 6386, 6387]) {
+    assert.deepEqual(rustRelease(version(build)), { tag: build + '-rust', ref: `3.35.${build}.100` });
+  }
+  assert.throws(() => rustRelease('BUILD_OSS = 6386'), /MAJOR/);
+  for (const build of [6383, '6386x', 'bad = 6386', '6386\nBUILD_OSS = 6385']) {
+    assert.throws(() => rustRelease(version(build)), /BUILD_OSS/);
+  }
+});
+
 test('history traces, report and independent CSV verification', {
   skip: missing && !roots.length && 'requires a C++20 compiler on PATH',
-}, t => {
+}, async t => {
   assert.ok(!missing, windows ? 'Run in an x64 Native Tools Command Prompt with cl.exe on PATH'
     : 'A C++20 compiler (c++) is required on PATH');
   const cwd = scratch(t);
@@ -44,6 +56,23 @@ test('history traces, report and independent CSV verification', {
   run(exe, ['tables']);
   const dir = join(cwd, 'tables');
   assert.equal(check(dir).n, 128);
+
+  await t.test('requires an unambiguous plan with complete decimal counts', () => {
+    const path = join(dir, 'environment.txt');
+    const plan = readFileSync(path, 'utf8');
+    const withWarmup = plan.replace('N/cell', 'warmup cycles/block = 2   N/cell');
+    writeFileSync(path, withWarmup);
+    assert.equal(check(dir).n, 128);
+    for (const changed of [
+      plan.replace('N/cell = 128', 'N/cell = 128.5'),
+      plan.replace('cycles/block', 'warmup cycles/block'),
+      plan + plan,
+    ]) {
+      writeFileSync(path, changed);
+      assert.throws(() => check(dir), /measurement plan/);
+    }
+    writeFileSync(path, plan);
+  });
 
   const csv = join(dir, 'samples.csv');
   const raw = readFileSync(csv, 'utf8');
@@ -59,13 +88,39 @@ test('history traces, report and independent CSV verification', {
   corrupt('deadline_hit', '1');
   corrupt('entered', '2');
   corrupt('snapshot_bytes', '');
+  await t.test('rejects unsafe integer counters even when they are not aggregated', () => {
+    corrupt('candidates', '9007199254740993');
+  });
+  await t.test('an unentered engine cannot report candidate or model state', () => {
+    const index = lines.findIndex(line => line.includes(',not_entered,'));
+    assert.ok(index > 0);
+    for (const field of ['candidates', 'segment_count', 'model_ready', 'lock_busy']) {
+      const row = lines[index].split(',');
+      row[header.indexOf(field)] = '1';
+      writeFileSync(csv, lines.with(index, row.join(',')).join('\n'));
+      assert.throws(() => check(dir), assert.AssertionError, field);
+    }
+  });
   writeFileSync(csv, raw.replace(',deadline,', ',ai,'));
   assert.throws(() => check(dir), assert.AssertionError);
   writeFileSync(csv, raw.trimEnd().split(/\r?\n/).slice(0, -1).join('\n'));
   assert.throws(() => check(dir), /incomplete run/);
   writeFileSync(csv, raw);
   const summary = join(dir, 'summary.csv');
-  writeFileSync(summary, readFileSync(summary, 'utf8').replace(',122.000000,', ',1.000000,'));
+  const valid = readFileSync(summary, 'utf8');
+  for (const [field, value] of [
+    ['history_kib', ''], ['ai_n', ' '], ['ai_n', '0.0000001'], ['delta_p95_ms_vs_0', ' '], ['n', '0x80'],
+  ]) {
+    await t.test(`rejects summary ${field}=${JSON.stringify(value)}`, () => {
+      const table = valid.trimEnd().split(/\r?\n/);
+      const row = table[1].split(',');
+      row[table[0].split(',').indexOf(field)] = value;
+      table[1] = row.join(',');
+      writeFileSync(summary, table.join('\n'));
+      assert.throws(() => check(dir), assert.AssertionError);
+    });
+  }
+  writeFileSync(summary, valid.replace(',122.000000,', ',1.000000,'));
   assert.throws(() => check(dir), /p95_ms/);
 });
 
@@ -93,8 +148,11 @@ for (const root of roots) {
     const before = readdirSync(fixture, { recursive: true }).sort();
     assert.throws(() => prepare(fixture, fixture), /outside the source tree/);
     const { src, version, core } = prepare(fixture, tmp);
-    if (/^BUILD_OSS = 6385$/m.test(readFileSync(copy('version.bzl'), 'utf8'))) {
-      assert.equal(version.tag, '6385-rust');
+    const build = readFileSync(copy('version.bzl'), 'utf8').match(/^BUILD_OSS = (\d+)$/m)?.[1];
+    if (Number(build) >= 6385) {
+      assert.equal(version.tag, build + '-rust');
+      assert.equal(version.ref, `3.35.${build}.100`);
+      assert.ok(readFileSync(join(src, 'session/catj_bench_build.h'), 'utf8').includes(version.ref));
     }
     if (version.tag.endsWith('-rust')) {
       assert.match(core, /^[a-f0-9]{64}$/);

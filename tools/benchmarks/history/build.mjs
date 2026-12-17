@@ -5,6 +5,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {isDeepStrictEqual} from 'node:util';
 
 const home = path.dirname(fileURLToPath(import.meta.url));
 const sha = data => createHash('sha256').update(data).digest('hex');
@@ -46,7 +47,6 @@ const reviewed6384 = {...rustContext, tag:'6384-rust', ref:'60ed404 + review-202
    session:'3096db637c27fc918f7600a28284a2b64d2a99748cfd3a16dcfb6c518d12ffcd'};
 const optimized6384 = {...reviewed6384, ref:'0d1bea7 + review-2026-12-17',
    modelSource:'be980cba7833da33f016a4be7696fc211c73b2ee0296c8f4e161302b49d1e1a7'};
-const release6385 = {...optimized6384, tag:'6385-rust', ref:'3.35.6385.100'};
 const versions = [
   optimized6384,
   reviewed6384,
@@ -76,6 +76,25 @@ const versions = [
    modelSource:optimizedModelSource},
 ];
 
+// Optimized 6384 and later releases can share the six instrumented files.
+// Keep the historical development label for the original 6384 tree.
+export function rustRelease(source) {
+  const lines = source.split(/\r?\n/).map(line => line.split('=').map(part => part.trim()));
+  const parts = ['MAJOR', 'MINOR', 'BUILD_OSS', 'REVISION'].map(field => {
+    const matches = lines.filter(([name]) => name === field);
+    const value = matches[0]?.[1];
+    if (matches.length !== 1 || matches[0].length !== 2 ||
+        !/^(0|[1-9]\d*)$/.test(value) || !Number.isSafeInteger(Number(value))) {
+      throw Error('Invalid ' + field + ' in version.bzl');
+    }
+    return value;
+  });
+  const build = parts[2];
+  if (Number(build) < 6384) throw Error('Unexpected BUILD_OSS in version.bzl');
+  const ref = parts.join('.');
+  return {tag:build + '-rust', ref:ref === '3.35.6384.100' ? optimized6384.ref : ref};
+}
+
 export function inspect(src) {
   const hash = file => sha(read(path.join(src, file)));
   const digest = hash('engine/engine_converter.cc');
@@ -83,9 +102,8 @@ export function inspect(src) {
   const session = hash('session/session.cc');
   let version = versions.find(v => v.converter === digest && v.modelSource === modelSource && v.session === session);
   if (!version) throw Error('Unsupported engine_converter.cc, catj_context_model.cc and session.cc combination. See docs/benchmarks/history-evaluation.md.');
-  // The optimized 6384 and 6385 builds share the same instrumented sources.
-  if (version === optimized6384 && /^BUILD_OSS = 6385$/m.test(read(path.join(src, 'version.bzl')))) {
-    version = release6385;
+  if (version === optimized6384) {
+    version = {...version, ...rustRelease(read(path.join(src, 'version.bzl')))};
   }
   const expected = {
     'win32/catj/input_history.cc':version.history,
@@ -225,7 +243,7 @@ export function prepare(checkout, parent) {
     if (fs.existsSync(p)) fs.copyFileSync(p, path.join(work,file));
   }
   const check = inspect(src);
-  if (check.model !== match.model || check.version !== match.version || check.core !== match.core)
+  if (!isDeepStrictEqual(check, match))
     throw Error('Source changed during copy.');
   instrument(src, match);
   return {src, work, ...match};

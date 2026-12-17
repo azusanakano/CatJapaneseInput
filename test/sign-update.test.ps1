@@ -82,6 +82,17 @@ try {
         }
     } finally { $rsa.Dispose() }
 
+    # Replace the previous metadata, then verify that a sharing violation
+    # preserves the complete signed file and cleans up the staging file.
+    [IO.File]::WriteAllText($manifest, 'previous')
+    & $sign @keys -MsiPath $msi -OutputPath $manifest | Out-Null
+    if ([IO.File]::ReadAllText($manifest) -cne $text) { throw 'Incomplete replacement.' }
+    $locked = [IO.File]::OpenRead($manifest)
+    try {
+        Assert-SigningFailure { & $sign @keys -MsiPath $msi -OutputPath $manifest } 'Cannot publish'
+    } finally { $locked.Dispose() }
+    if (Get-ChildItem -LiteralPath $work.FullName -Filter '*.tmp' -Force) { throw 'Leftover manifest file.' }
+
     & $sign -Initialize -KeyPath other.dpapi -PublicKeyPath other.xml
     Assert-SigningFailure {
         & $sign -KeyPath other.dpapi -PublicKeyPath client/public.xml -MsiPath $msi -OutputPath $manifest
@@ -91,6 +102,15 @@ try {
         Copy-Item -LiteralPath $msi -Destination $badName
         Assert-SigningFailure { & $sign @keys -MsiPath $badName -OutputPath $manifest } 'canonical'
     }
+    (Get-Item -LiteralPath $msi).IsReadOnly = $false
+    $padded = [IO.File]::OpenWrite($msi)
+    try { $padded.SetLength(100MB) }
+    finally { $padded.Dispose() }
+    & $sign @keys -MsiPath $msi -OutputPath 'at-limit.txt' | Out-Null
+    $padded = [IO.File]::Open($msi, 'Append', 'Write')
+    try { $padded.WriteByte(0) }
+    finally { $padded.Dispose() }
+    Assert-SigningFailure { & $sign @keys -MsiPath $msi -OutputPath $manifest } '100 MiB'
     foreach ($property in 'ProductName', 'ProductVersion', 'UpgradeCode') {
         Set-TestMsiField $property 'invalid'
         Assert-SigningFailure { & $sign @keys -MsiPath $msi -OutputPath $manifest } $property

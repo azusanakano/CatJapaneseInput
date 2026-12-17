@@ -57,8 +57,13 @@ inline constexpr const char* names[] = {"ai","empty_history","deadline","lock_bu
 static_assert(std::size(names)==ReasonCount);
 inline Reason Classify(const Trace& t, int kib, bool prediction) {
   Require(t.snapshots==1 && t.bytes==std::size_t(kib)*1024, "Wrong history snapshot count or byte length");
+  const bool unscored = !t.prepared && !t.compared && !t.promoted && !t.expired && !t.nonfinite;
+  if (!t.entries || t.busy) {
+    Require(!t.used_bytes && !t.budget_us && unscored, "Unexpected scoring without a lock");
+  }
   if (t.entries==0) {
     Require(prediction, "Manual conversion did not reach the Catj engine");
+    Require(!t.segments && !t.candidates && !t.model && !t.busy, "Unexpected state before engine entry");
     return NotEntered;
   }
   Require(t.entries==1 && t.prediction==prediction && t.normal, "Wrong engine path or field");
@@ -66,13 +71,12 @@ inline Reason Classify(const Trace& t, int kib, bool prediction) {
   Require(t.model, "No trained model for this mode. Check dictionary SHA-256 / model load");
   if (t.busy) return Busy;
   if (prediction && kib && t.candidates < 2 && !t.used_bytes) {
-    Require(t.budget_us==BudgetUs(0) && !t.prepared && !t.compared &&
-            !t.promoted && !t.expired && !t.nonfinite, "Unexpected single-candidate path");
+    Require(t.budget_us==BudgetUs(0) && unscored, "Unexpected single-candidate path");
     return NoPair;
   }
   Require(t.budget_us==BudgetUs(kib) && t.used_bytes==t.bytes, "Unexpected budget or unused history");
   if (kib==0) {
-    Require(!t.compared && !t.promoted && !t.prepared && !t.expired, "Unexpected scoring at 0 KiB");
+    Require(unscored, "Unexpected scoring at 0 KiB");
     return Empty;
   }
   // The last deadline gate can fail AFTER compared_segment is set.

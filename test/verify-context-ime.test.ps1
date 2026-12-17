@@ -203,6 +203,13 @@ class Tool {
     }
     Assert-MsiMutationFails "UPDATE File SET Version='0.0.0.0' WHERE File='mozc_tip32.dll'" 'mozc_tip32\.dll'
     Assert-MsiMutationFails "UPDATE File SET Version='0.0.0.0' WHERE File='catj_update.exe'" 'catj_update\.exe'
+    # ActionProperty is not a unique key. A second rule can cover other versions.
+    Assert-MsiMutationFails ("INSERT INTO Upgrade (UpgradeCode, VersionMin, VersionMax, Attributes, ActionProperty) " +
+        "VALUES ('{14DD2EDC-A59A-48B3-B176-F9EED6F26772}', '1.0.0.0', '99.0.0.0', 768, 'UPGRADING')") 'Multiple MSI rows.*UPGRADING'
+    Assert-MsiMutationFails "UPDATE Upgrade SET Remove='OtherFeature' WHERE ActionProperty='UPGRADING'" 'UPGRADING'
+    Assert-MsiMutationFails "DELETE FROM Upgrade WHERE ActionProperty='NEWERVERSIONDETECTED'" 'NEWERVERSIONDETECTED'
+    Assert-MsiMutationFails "UPDATE InstallExecuteSequence SET Condition='1' WHERE Action='NewerVersionError'" 'condition for NewerVersionError'
+    Assert-MsiMutationFails "UPDATE CustomAction SET Target='4001' WHERE Action='NewerVersionError'" 'custom action NewerVersionError'
     Assert-MsiMutationFails "DELETE FROM Upgrade WHERE ActionProperty='UPGRADING'" 'UPGRADING'
     foreach ($action in 'CheckUpgradeFiles', 'SuppressUpgradeReboot', 'RestartCatjServer', 'ScheduleReboot') {
         Assert-MsiMutationFails "UPDATE InstallExecuteSequence SET Condition='1' WHERE Action='$action'" "condition for $action"

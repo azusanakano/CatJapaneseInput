@@ -23,6 +23,7 @@ void Reject(F f) {
 Trace Make(int kib, bool pred) {
   Trace t{};
   t.snapshots = t.entries = t.segments = 1;
+  t.candidates = 2;
   t.prediction = pred;
   t.bytes = t.used_bytes = kib * 1024;
   t.budget_us = BudgetUs(kib);
@@ -30,7 +31,7 @@ Trace Make(int kib, bool pred) {
   t.prepared = t.compared = (kib > 0);
   return t;
 }
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
   Test(History(0).empty());
   Test(History(8).size() == 8192 && History(16).size() == 16384 &&
        History(32).size() == 32768);
@@ -58,6 +59,8 @@ int main(int argc, char** argv) {
   t.busy = true;
   t.budget_us = 0;
   t.used_bytes = 0;
+  Reject([&] { Classify(t, 8, false); });  // A busy engine cannot have compared candidates.
+  t.prepared = t.compared = false;
   Test(Classify(t, 8, false) == Busy);
   t = Make(8, false);
   t.prepared = false;
@@ -72,6 +75,13 @@ int main(int argc, char** argv) {
   t.bytes = 8192;
   Test(Classify(t, 8, true) == NotEntered);
   Reject([&] { Classify(t, 8, false); });
+  t.candidates = 1;
+  Reject([&] { Classify(t, 8, true); });
+  Reject([] {
+    auto e = Make(0, true);
+    e.nonfinite = true;
+    Classify(e, 0, true);
+  });
   Reject([] { Classify(Make(8, true), 16, true); });
   Reject([] {
     auto e = Make(8, true);
@@ -120,6 +130,11 @@ int main(int argc, char** argv) {
               e.compared = false;
             }
             if (kib > 0 && w == 2) e.promoted = true;
+            if (kib == 8 && pred && w == 1 && r == 0 && c == 0) {
+              e = Trace{};
+              e.snapshots = 1;
+              e.bytes = 8192;
+            }
             if (kib > 0 && pred && w == 3) {
               e.candidates = 1;
               e.used_bytes = 0;
@@ -169,4 +184,8 @@ int main(int argc, char** argv) {
         << '\n';
   }
   std::cout << checks << " checks passed (synthetic)\n";
+  return 0;
+} catch (const std::exception& e) {
+  std::cerr << e.what() << '\n';
+  return 1;
 }

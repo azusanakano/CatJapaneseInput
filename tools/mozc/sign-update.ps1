@@ -90,6 +90,8 @@ if ($OutputPath -in $KeyPath, $PublicKeyPath, $msi.FullName) { throw 'Output mus
 # Keep the MSI read-locked across both verification and hashing.
 $file = [IO.File]::OpenRead($msi.FullName)
 try {
+    # Match the maximum download size in native/mozc/update/Updater.cs.
+    if ($file.Length -gt 100MB) { throw 'MSI exceeds the updater download limit of 100 MiB.' }
     Test-CatjUpdateMsi $msi.FullName $version
     $hash = (Get-FileHash -InputStream $file -Algorithm SHA256).Hash.ToLowerInvariant()
 } finally { $file.Dispose() }
@@ -117,5 +119,19 @@ try {
 }
 
 $manifest = $payload + [Convert]::ToBase64String($signature) + "`n"
-[IO.File]::WriteAllText($OutputPath, $manifest, [Text.Encoding]::ASCII)
+# Publish only a complete manifest. A failed write or replacement must
+# leave the last signed version available to readers.
+$temporary = "$OutputPath.$([guid]::NewGuid().ToString('N')).tmp"
+$stream = [IO.File]::Open($temporary, 'CreateNew', 'Write', 'None')
+try {
+    try {
+        $bytes = [Text.Encoding]::ASCII.GetBytes($manifest)
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush($true)
+    } finally { $stream.Dispose() }
+    try { [IO.File]::Move($temporary, $OutputPath, $true) }
+    catch { throw "Cannot publish updated manifest to $OutputPath. $($_.Exception.Message)" }
+} finally {
+    [IO.File]::Delete($temporary)
+}
 Write-Output "Signed CatJapaneseInput $version update metadata in $OutputPath"
