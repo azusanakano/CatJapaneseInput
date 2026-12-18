@@ -2,7 +2,7 @@
 //! callbacks. All file access, XPRESS and DPAPI calls run outside the lock.
 //! Snapshot readers get immutable copies only when their revision changes.
 
-use crate::{correction, guard, Bytes, Correction, CorrectionView};
+use crate::{correction, guard, words, Bytes, Correction, CorrectionView, SegmentView};
 use std::ffi::c_void;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -15,6 +15,8 @@ const MAX_PAYLOAD: usize = 4 + READABLE + correction::MAX_SERIALIZED;
 const MAX_FILE: usize = MAX_PAYLOAD + 16 * 1024;
 const V1: &[u8; 17] = b"CatjInputHistory1";
 const V2: &[u8; 17] = b"CatjInputHistory2";
+const WORDS: &[u8; 17] = b"CatjWordHistory01";
+const MAX_WORD_FILE: usize = words::MAX_BYTES + words::MAX_BYTES / 8 + 16 * 1024;
 const WRITE_DELAY: Duration = Duration::from_millis(250);
 const MAX_DELAY: Duration = Duration::from_secs(30);
 
@@ -22,6 +24,7 @@ const MAX_DELAY: Duration = Duration::from_secs(30);
 struct Contents {
     text: String,
     corrections: Arc<Vec<Correction>>,
+    words: words::Memory,
 }
 
 impl Contents {
@@ -77,6 +80,7 @@ impl Contents {
                 .map_err(|_| Status::Corrupt)?
                 .to_owned(),
             corrections: Arc::new(corrections),
+            words: words::Memory::default(),
         })
     }
 
@@ -129,38 +133,73 @@ struct Storage {
 unsafe impl Send for Storage {}
 
 impl Storage {
-    fn restore(&self) -> Result<Contents, Status> {
-        let mut data = vec![0u8; MAX_FILE];
+    // Grow once using the encrypted file size or XPRESS's output size.
+    // A missing or small word file shouldn't reserve space for 100,000 words.
+    fn load_buffer(
+        limit: usize,
+        mut fill: impl FnMut(*mut u8, usize, &mut usize) -> Status,
+    ) -> Result<Vec<u8>, Status> {
+        let mut data = vec![0; limit.min(64 * 1024)];
         let mut n = 0;
-        let status = (self.read)(self.context, data.as_mut_ptr(), data.len(), &mut n);
+        let mut status = fill(data.as_mut_ptr(), data.len(), &mut n);
+        if status == Status::Unsupported && n > data.len() && n <= limit {
+            data.resize(n, 0);
+            n = 0;
+            status = fill(data.as_mut_ptr(), data.len(), &mut n);
+        }
         if status != Status::Loaded {
             return Err(status);
         }
-        if n <= V1.len() || n > MAX_FILE {
+        if n > data.len() {
             return Err(Status::Corrupt);
         }
-        let (format, compressed) = data[..n].split_at(V1.len());
-        let capacity = if format == V1 {
+        data.truncate(n);
+        Ok(data)
+    }
+
+    fn restore(&self, word_file: bool) -> Result<Contents, Status> {
+        let limit = if word_file { MAX_WORD_FILE } else { MAX_FILE };
+        let data = Self::load_buffer(limit, |out, len, n| (self.read)(self.context, out, len, n))?;
+        if data.len() <= V1.len() {
+            return Err(Status::Corrupt);
+        }
+        let (format, compressed) = data.split_at(V1.len());
+        let capacity = if word_file {
+            if format != WORDS {
+                return Err(Status::Unsupported);
+            }
+            words::MAX_BYTES
+        } else if format == V1 {
             READABLE
         } else if format == V2 {
             MAX_PAYLOAD
         } else {
             return Err(Status::Unsupported);
         };
-        let mut payload = vec![0; capacity];
-        let mut size = 0;
-        let status =
-            (self.decompress)(compressed.into(), payload.as_mut_ptr(), capacity, &mut size);
-        if status != Status::Loaded {
-            return Err(status);
+        let payload = Self::load_buffer(capacity, |out, len, n| {
+            (self.decompress)(compressed.into(), out, len, n)
+        })?;
+        let bytes = payload.as_slice();
+        if word_file {
+            return Ok(Contents {
+                words: words::Memory::decode(bytes).ok_or(Status::Corrupt)?,
+                ..Contents::default()
+            });
         }
-        Contents::decode(
-            payload.get(..size).ok_or(Status::Unsupported)?,
-            format == V1,
-        )
+        Contents::decode(bytes, format == V1)
     }
 
-    fn save(&self, contents: &Contents) -> bool {
+    fn save(&self, contents: &Contents, word_file: bool) -> bool {
+        if word_file {
+            let bytes = contents.words.encode();
+            let capacity = bytes.len() + bytes.len() / 8 + 16 * 1024;
+            return (self.write)(
+                self.context,
+                WORDS.as_slice().into(),
+                bytes.as_slice().into(),
+                capacity,
+            );
+        }
         let encoded;
         let (tag, payload) = if contents.corrections.is_empty() {
             (V1, contents.text.as_bytes())
@@ -194,6 +233,12 @@ struct State {
 
 impl State {
     fn merge(&mut self, mut restored: Contents) {
+        if !restored.words.is_empty() {
+            restored
+                .words
+                .merge(std::mem::take(&mut self.contents.words));
+            self.contents.words = std::mem::take(&mut restored.words);
+        }
         // If startup appends already pushed out a prefix, the disk text
         // predates the entire retained window, even after UTF-8 alignment.
         if !self.truncated {
@@ -244,14 +289,14 @@ impl Shared {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn run(&self, storage: &Storage) {
+    fn run(&self, storage: &Storage, word_file: bool) {
         let mut state = self.lock();
         let mut delay = WRITE_DELAY;
         let waiting = |s: &mut State| !s.stopping && s.clear_revision == 0;
         while state.clear_revision == 0 {
             let last = state.stopping;
             drop(state);
-            let restored = storage.restore();
+            let restored = storage.restore(word_file);
             state = self.lock();
             if state.clear_revision != 0 {
                 break;
@@ -286,7 +331,13 @@ impl Shared {
         }
 
         let mut persisted = 0;
-        delay = WRITE_DELAY;
+        // Batch larger snapshots. Shutdown and explicit clears skip the wait.
+        let interval = if word_file {
+            Duration::from_secs(2)
+        } else {
+            WRITE_DELAY
+        };
+        delay = interval;
         loop {
             state = self
                 .wake
@@ -309,16 +360,20 @@ impl Shared {
             let snapshot = Contents {
                 text: state.contents.text.clone(),
                 corrections: Arc::clone(&state.contents.corrections),
+                words: state.contents.words.clone(),
             };
             drop(state);
             let deleted = clear_target > persisted && (storage.clear)(storage.context);
-            let saved = if snapshot.text.is_empty() && snapshot.corrections.is_empty() {
+            let saved = if snapshot.text.is_empty()
+                && snapshot.corrections.is_empty()
+                && (!word_file || (snapshot.words.is_empty() && clear_target == target))
+            {
                 deleted
             } else {
-                storage.save(&snapshot)
+                storage.save(&snapshot, word_file)
             };
             drop(snapshot);
-            if !saved && (delay == WRITE_DELAY || last) {
+            if !saved && (delay == interval || last) {
                 (storage.warn)(Warning::Write);
             }
 
@@ -335,7 +390,7 @@ impl Shared {
             }
             if saved {
                 persisted = target;
-                delay = WRITE_DELAY;
+                delay = interval;
             } else {
                 // Deletion and saving later input can succeed independently.
                 if deleted {
@@ -356,14 +411,14 @@ struct Profile {
 // The owner never destroys the handle concurrently with a call. Borrowed
 // inputs are valid for one call only. Outputs are copied during the callback.
 #[no_mangle]
-extern "C" fn catj_history_new(storage: Storage) -> *mut Profile {
+extern "C" fn catj_history_new(storage: Storage, word_file: bool) -> *mut Profile {
     guard(std::ptr::null_mut(), || {
         let shared = Arc::new(Shared::default());
         let worker_state = Arc::clone(&shared);
         let warn = storage.warn;
         let worker = thread::Builder::new().spawn(move || {
             let finished = guard(false, || {
-                worker_state.run(&storage);
+                worker_state.run(&storage, word_file);
                 true
             });
             // A failed worker must not strand callers waiting for Clear.
@@ -422,6 +477,94 @@ unsafe extern "C" fn catj_history_append(
             profile.shared.wake.notify_all();
         }
         changed
+    })
+}
+
+#[no_mangle]
+unsafe extern "C" fn catj_words_learn(
+    profile: &Profile,
+    generation: u64,
+    previous: Bytes,
+    segments: *const SegmentView,
+    len: usize,
+) {
+    guard((), || {
+        if !(1..=32).contains(&len) {
+            return;
+        }
+        let mut prev = std::str::from_utf8(unsafe { previous.as_slice() }).unwrap_or_default();
+        let mut state = profile.shared.lock();
+        if state.exited || state.clear_revision != generation {
+            return;
+        }
+        let mut changed = false;
+        for segment in unsafe { crate::slice(segments, len) } {
+            let reading =
+                std::str::from_utf8(unsafe { segment.reading.as_slice() }).unwrap_or_default();
+            let value =
+                std::str::from_utf8(unsafe { segment.value.as_slice() }).unwrap_or_default();
+            let accepted = state.contents.words.learn(reading, value, prev);
+            changed |= accepted;
+            prev = if accepted { value } else { "" };
+        }
+        if changed {
+            state.revision += 1;
+            drop(state);
+            profile.shared.wake.notify_all();
+        }
+    })
+}
+
+#[no_mangle]
+unsafe extern "C" fn catj_words_lookup(
+    profile: &Profile,
+    reading: Bytes,
+    previous: Bytes,
+    output: *mut c_void,
+    emit: extern "C" fn(*mut c_void, SegmentView, u32, u32),
+) {
+    guard((), || {
+        let Ok(query) = std::str::from_utf8(unsafe { reading.as_slice() }) else {
+            return;
+        };
+        let prev = std::str::from_utf8(unsafe { previous.as_slice() }).unwrap_or_default();
+        // A concurrent update should never stall a keystroke.
+        let Ok(state) = profile.shared.state.try_lock() else {
+            return;
+        };
+        let snapshot = state.contents.words.clone();
+        drop(state);
+        for word in snapshot.lookup(query, prev) {
+            emit(
+                output,
+                SegmentView {
+                    reading: word.reading.as_bytes().into(),
+                    value: word.value.as_bytes().into(),
+                },
+                word.hits,
+                word.paired(prev),
+            );
+        }
+    })
+}
+
+#[no_mangle]
+unsafe extern "C" fn catj_words_forget(profile: &Profile, reading: Bytes, value: Bytes) -> bool {
+    guard(false, || {
+        let Ok(key) = std::str::from_utf8(unsafe { reading.as_slice() }) else {
+            return false;
+        };
+        let Ok(value) = std::str::from_utf8(unsafe { value.as_slice() }) else {
+            return false;
+        };
+        let mut state = profile.shared.lock();
+        if state.exited || !state.contents.words.remove(key, value) {
+            return false;
+        }
+        state.revision += 1;
+        drop(state);
+        profile.shared.wake.notify_all();
+        true
     })
 }
 

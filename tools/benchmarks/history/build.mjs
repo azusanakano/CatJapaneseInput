@@ -47,7 +47,14 @@ const reviewed6384 = {...rustContext, tag:'6384-rust', ref:'60ed404 + review-202
    session:'3096db637c27fc918f7600a28284a2b64d2a99748cfd3a16dcfb6c518d12ffcd'};
 const optimized6384 = {...reviewed6384, ref:'0d1bea7 + review-2026-12-17',
    modelSource:'be980cba7833da33f016a4be7696fc211c73b2ee0296c8f4e161302b49d1e1a7'};
+const wordMemory = {...optimized6384,
+   converter:'3b849b36494ac8dd3005af9b29305a93c873025154bcc4c739a94c5b45f6cd5d',
+   session:'d6d88d6f6c0a9a834262b2ec42eccdd7859f7f7f73cf3645217a4ffd59aa7e71',
+   handler:'07c513a02cec5ca0dbf260f63399e5be9eae0b47195648bbba01affd2202c202',
+   reranker:'310c42172c27eb2e48d7438ac3580b3e781d48528e75a1173fc9dc3cfba7065a',
+   history:'54e4314b2ce1fb5128ad4491ab154c4e6ae43cb229341b884c8d213c13211e78'};
 const versions = [
+  wordMemory,
   optimized6384,
   reviewed6384,
   rustContext,
@@ -102,7 +109,7 @@ export function inspect(src) {
   const session = hash('session/session.cc');
   let version = versions.find(v => v.converter === digest && v.modelSource === modelSource && v.session === session);
   if (!version) throw Error('Unsupported engine_converter.cc, catj_context_model.cc and session.cc combination. See docs/benchmarks/history-evaluation.md.');
-  if (version === optimized6384) {
+  if (version === optimized6384 || version === wordMemory) {
     version = {...version, ...rustRelease(read(path.join(src, 'version.bzl')))};
   }
   const expected = {

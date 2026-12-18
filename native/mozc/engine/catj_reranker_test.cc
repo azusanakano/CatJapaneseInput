@@ -31,6 +31,58 @@ void AddCandidate(Segment& segment, const char* value,
   candidate->attributes = attributes;
 }
 
+TEST(CatjRerankerTest, WordCompletionIsSelectableAndPreservesExistingMetadata) {
+  Segments segments;
+  auto& s = AddSegment(segments);
+  s.set_key("せんた");
+  AddCandidate(s, "選択");
+  s.mutable_candidate(0)->key = "せんたく";
+  AddCandidate(s, "選択肢");
+  const catj::WordPrediction wash[] = {{"せんたく", "洗濯", 3, 1}};
+  ApplyWordPrediction(segments, wash, 3);
+  ASSERT_EQ(s.candidates_size(), 3);
+  EXPECT_EQ(s.candidate(0).value, "洗濯");
+  EXPECT_EQ(s.candidate(0).content_key, "せんたく");
+  EXPECT_TRUE(s.candidate(0).attributes & Attribute::USER_HISTORY_PREDICTION);
+  s.mutable_candidate(1)->lid = 55;
+  const catj::WordPrediction choice[] = {{"せんたく", "選択", 1, 2}};
+  ApplyWordPrediction(segments, choice, 3);
+  EXPECT_EQ(s.candidate(0).lid, 55);
+  EXPECT_EQ(s.candidates_size(), 3);
+  s.mutable_candidate(0)->attributes = Attribute::USER_DICTIONARY;
+  ApplyWordPrediction(segments, wash, 3);
+  EXPECT_EQ(s.candidate(0).value, "選択");
+}
+
+TEST(CatjRerankerTest, IneligibleWordCannotReplaceOrDropAProtectedCandidate) {
+  Segments segments;
+  auto& s = AddSegment(segments);
+  s.set_key("せんた");
+  AddCandidate(s, "選択");
+  AddCandidate(s, "固定", Attribute::NO_MODIFICATION);
+  const catj::WordPrediction wash[] = {{"せんたく", "洗濯", 3, 1}};
+  ApplyWordPrediction(segments, wash, 2);
+  EXPECT_EQ(s.candidate(1).value, "固定");
+  EXPECT_EQ(s.candidates_size(), 2);
+  s.set_key("ふく");
+  ApplyWordPrediction(segments, wash, 3);
+  EXPECT_EQ(s.candidate(0).value, "選択");
+}
+
+TEST(CatjRerankerTest, ClearerPrefixMatchCanWinWithoutRelearningEverySynonym) {
+  Segments segments;
+  auto& s = AddSegment(segments);
+  s.set_key("かい");
+  AddCandidate(s, "会場");
+  s.mutable_candidate(0)->key = "かいじょう";
+  AddCandidate(s, "会議");
+  s.mutable_candidate(1)->key = "かいぎ";
+  const catj::WordPrediction learned[] = {
+      {"かいぎ", "会議", 1, 0}, {"かいじょう", "会場", 1, 0}};
+  ApplyWordPrediction(segments, learned, 3);
+  EXPECT_EQ(s.candidate(0).value, "会議");
+}
+
 TEST(CatjRerankerTest, PromotesLeftmostAndPreservesProtectedPositions) {
   Segments segments;
   Segment& fixed = AddSegment(segments, Segment::FIXED_VALUE);

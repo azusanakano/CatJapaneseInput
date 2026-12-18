@@ -13,6 +13,7 @@ mod segments;
 mod tracker;
 mod unicode;
 mod visible;
+mod words;
 
 use unicode::normalize;
 

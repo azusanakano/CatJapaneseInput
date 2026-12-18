@@ -1,5 +1,6 @@
 #include "win32/catj/input_history.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -13,10 +14,15 @@ namespace {
 
 using catj::rust::Bytes;
 using catj::rust::CorrectionView;
+using catj::rust::SegmentView;
 
 struct Profile;
 extern "C" {
-Profile* catj_history_new(CatjHistoryStorage::Callbacks);
+Profile* catj_history_new(CatjHistoryStorage::Callbacks, bool);
+void catj_words_learn(const Profile*, uint64_t, Bytes, const SegmentView*, size_t);
+void catj_words_lookup(const Profile*, Bytes, Bytes, void*,
+                       void (*)(void*, SegmentView, uint32_t, uint32_t) noexcept);
+bool catj_words_forget(const Profile*, Bytes, Bytes);
 void catj_history_drop(Profile*);
 uint64_t catj_history_generation(const Profile*);
 bool catj_history_append(const Profile*, Bytes, bool, bool, uint64_t);
@@ -35,11 +41,18 @@ bool catj_history_clear(const Profile*);
 // immutable Mozc snapshots here so accesses on every key need no conversion.
 struct CatjInputHistory::Impl {
   explicit Impl(const std::filesystem::path& path)
-      : storage(path), profile(catj_history_new(storage.callbacks())) {}
-  ~Impl() { catj_history_drop(profile); }
+      : storage(path), word_storage(path.wstring() + L".words"),
+        profile(catj_history_new(storage.callbacks(), false)),
+        words(catj_history_new(word_storage.callbacks(), true)) {}
+  ~Impl() {
+    catj_history_drop(words);
+    catj_history_drop(profile);
+  }
 
   CatjHistoryStorage storage;
+  CatjHistoryStorage word_storage;
   Profile* const profile;
+  Profile* const words;
   std::mutex cache;
   uint64_t text_revision = 0;
   uint64_t corrections_revision = 0;
@@ -57,9 +70,11 @@ bool CatjInputHistory::Append(std::string_view confirmed_utf8,
                               std::optional<uint64_t> expected_generation) {
   if (!impl_->profile) return false;
   const std::lock_guard lock(impl_->cache);
+  const auto generation = catj_history_generation(impl_->profile);
+  if (expected_generation && *expected_generation != generation +
+          (impl_->words ? catj_history_generation(impl_->words) : 0)) return false;
   if (!catj_history_append(impl_->profile, Bytes(confirmed_utf8), starts_new_run,
-                           expected_generation.has_value(),
-                           expected_generation.value_or(0))) {
+                           expected_generation.has_value(), generation)) {
     return false;
   }
   impl_->text.reset();
@@ -92,15 +107,53 @@ CatjInputHistory::ScoringSnapshot() {
 }
 
 uint64_t CatjInputHistory::CorrectionGeneration() {
-  return impl_->profile ? catj_history_generation(impl_->profile) : 0;
+  // Both generations are monotone. Either clear invalidates outstanding IDs.
+  return (impl_->profile ? catj_history_generation(impl_->profile) : 0) +
+         (impl_->words ? catj_history_generation(impl_->words) : 0);
+}
+
+void CatjInputHistory::LearnWords(std::span<const catj::CommittedSegment> parts,
+                                  std::string_view previous,
+                                  uint64_t expected_generation) {
+  std::array<SegmentView, 32> views;
+  if (!impl_->words || !impl_->profile || parts.empty() ||
+      parts.size() > views.size()) return;
+  const auto generation = catj_history_generation(impl_->words);
+  if (generation + catj_history_generation(impl_->profile) != expected_generation)
+    return;
+  for (size_t i = 0; i < parts.size(); ++i) views[i] = catj::rust::View(parts[i]);
+  catj_words_learn(impl_->words, generation, Bytes(previous), views.data(), parts.size());
+}
+
+std::vector<catj::WordPrediction> CatjInputHistory::PredictWords(
+    std::string_view reading, std::string_view previous) {
+  std::vector<catj::WordPrediction> results;
+  if (impl_->words && !reading.empty()) {
+    catj_words_lookup(impl_->words, Bytes(reading), Bytes(previous), &results,
+        [](void* out, SegmentView word, uint32_t hits, uint32_t pairs) noexcept {
+          static_cast<std::vector<catj::WordPrediction>*>(out)->push_back(
+              {word.reading.str(), word.value.str(), hits, pairs});
+        });
+  }
+  return results;
+}
+
+bool CatjInputHistory::ForgetWord(std::string_view reading, std::string_view value) {
+  return impl_->words && catj_words_forget(impl_->words, Bytes(reading), Bytes(value));
+}
+
+bool CatjInputHistory::ClearWords() {
+  return impl_->words && catj_history_clear(impl_->words);
 }
 
 void CatjInputHistory::RecordCorrection(catj::Correction correction,
                                         uint64_t expected_generation) {
   if (!impl_->profile) return;
   const std::lock_guard lock(impl_->cache);
-  if (catj_history_record(impl_->profile, catj::rust::View(correction),
-                          expected_generation)) {
+  const auto generation = catj_history_generation(impl_->profile);
+  if (expected_generation != generation +
+          (impl_->words ? catj_history_generation(impl_->words) : 0)) return;
+  if (catj_history_record(impl_->profile, catj::rust::View(correction), generation)) {
     impl_->corrections.reset();
   }
 }
@@ -128,6 +181,7 @@ CatjInputHistory::CorrectionSnapshot() {
 }
 
 bool CatjInputHistory::Clear() {
+  const bool words_cleared = ClearWords();
   if (!impl_->profile) return false;
   // Do not block other callers on file I/O. The Rust revisions invalidate
   // stale cached views immediately, even before the worker finishes.
@@ -137,7 +191,7 @@ bool CatjInputHistory::Clear() {
   impl_->corrections.reset();
   impl_->text_revision = 0;
   impl_->corrections_revision = 0;
-  return cleared;
+  return cleared && words_cleared;
 }
 
 }  // namespace mozc::win32

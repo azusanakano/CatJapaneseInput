@@ -1,0 +1,170 @@
+diff --git a/src/engine/engine_converter_interface.h b/src/engine/engine_converter_interface.h
+index ad9586a..5656e34 100644
+--- a/src/engine/engine_converter_interface.h
++++ b/src/engine/engine_converter_interface.h
+@@ -79,6 +79,8 @@ struct ConversionPreferences {
+   // Borrowed during Convert. The caller separately authorizes capture.
+   const catj::CorrectionHistory* catj_corrections = nullptr;
+   bool catj_learn_corrections = false;
++  // Per-request predictions. Never cache a previous session's predecessor.
++  std::vector<catj::WordPrediction> catj_words;
+ #endif
+ };
+
+diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
+index a35618e..bf3ee6e 100644
+--- a/src/engine/engine_converter.cc
++++ b/src/engine/engine_converter.cc
+@@ -858,6 +858,15 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+   if (preferences.catj_context &&
+       HasFullCatjPrediction(composer, conversion_request)) {
+     RerankCatjCandidates(conversion_request, preferences, catj::Mode::kPrediction);
++    if (!preferences.catj_words.empty() && preferences.use_history &&
++        !conversion_request.incognito_mode() && config_->use_history_suggest() &&
++        config_->history_learning_level() != Config::NO_HISTORY &&
++        config_->catj_context_scope() != Config::CATJ_CONTEXT_OFF &&
++        preferences.catj_context->has_input_field_type() &&
++        preferences.catj_context->input_field_type() == commands::Context::NORMAL &&
++        !preferences.catj_context->catj_private_input()) {
++      ApplyWordPrediction(segments_, preferences.catj_words, config_->suggestions_size());
++    }
+   }
+ #endif
+
+@@ -937,6 +946,15 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+   if (predict_first && preferences.catj_context &&
+       HasFullCatjPrediction(composer, conversion_request)) {
+     RerankCatjCandidates(conversion_request, preferences, catj::Mode::kPrediction);
++    if (!preferences.catj_words.empty() && preferences.use_history &&
++        !conversion_request.incognito_mode() && config_->use_history_suggest() &&
++        config_->history_learning_level() != Config::NO_HISTORY &&
++        config_->catj_context_scope() != Config::CATJ_CONTEXT_OFF &&
++        preferences.catj_context->has_input_field_type() &&
++        preferences.catj_context->input_field_type() == commands::Context::NORMAL &&
++        !preferences.catj_context->catj_private_input()) {
++      ApplyWordPrediction(segments_, preferences.catj_words, config_->suggestions_size());
++    }
+   }
+ #endif
+
+diff --git a/src/session/session.cc b/src/session/session.cc
+index 5198732..7510f4d 100644
+--- a/src/session/session.cc
++++ b/src/session/session.cc
+@@ -163,6 +163,20 @@ std::shared_ptr<const catj::InputHistorySnapshot> ReadCatjInputHistory(
+   }
+   return history->ScoringSnapshot();
+ }
++
++void ReadCatjPredictions(win32::CatjInputHistory* history, const ImeContext& session,
++                         const catj::CommitTracker& commits, const commands::Context& field,
++                         ConversionPreferences& preferences) {
++  preferences.catj_input_history = ReadCatjInputHistory(history, session, field);
++  if (!history || !preferences.use_history || !IsVerifiedCatjField(field) ||
++      !session.GetConfig().use_history_suggest() ||
++      session.GetConfig().history_learning_level() == config::Config::NO_HISTORY) {
++    return;
++  }
++  const auto previous = commits.LastWord(history->CorrectionGeneration(), field.revision());
++  preferences.catj_words = history->PredictWords(
++      session.composer().GetQueryForConversion(), previous);
++}
+ #endif
+
+ void ClearCatjScoringText(commands::Context& field) {
+@@ -297,6 +311,12 @@ void Session::DrainCatjCommits(bool skip_gaps) {
+   while (auto record = catj_commits_.TakeReady(skip_gaps)) {
+     if (catj_input_history_->Append(record->text, record->starts_new_run,
+                                     record->generation)) {
++      if (context_->GetConfig().use_history_suggest()) {
++        catj_input_history_->LearnWords(catj_commits_.LastSegments(),
++                                        record->previous_word, record->generation);
++      } else {
++        catj_commits_.BreakWordRun();
++      }
+       for (auto& correction : record->corrections) {
+         catj_input_history_->RecordCorrection(std::move(correction),
+                                               record->generation);
+@@ -1374,6 +1394,9 @@ bool Session::Revert(commands::Command* command) {
+ }
+
+ bool Session::ResetContext(commands::Command* command) {
++#ifdef _WIN32
++  catj_commits_.BreakWordRun();
++#endif
+   if (context_->state() == ImeContext::PRECOMPOSITION) {
+     context_->mutable_converter()->Reset();
+     return EchoBackAndClearUndoContext(command);
+@@ -1400,6 +1423,7 @@ void Session::SetTable(std::shared_ptr<const composer::Table> table) {
+ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
+   DCHECK(config);
+ #ifdef _WIN32
++  if (!config->use_history_suggest()) catj_commits_.BreakWordRun();
+   if (config->incognito_mode() ||
+       config->catj_context_scope() == config::Config::CATJ_CONTEXT_OFF ||
+       config->history_learning_level() != config::Config::DEFAULT_HISTORY) {
+@@ -2257,8 +2281,8 @@ bool Session::Suggest(const commands::Input& input) {
+       // A capture can verify the field for history access.
+       ClearCatjScoringText(captured);
+       preferences.catj_context = &captured;
+-      preferences.catj_input_history =
+-          ReadCatjInputHistory(catj_input_history_, *context_, captured);
++      ReadCatjPredictions(catj_input_history_, *context_, catj_commits_,
++                          captured, preferences);
+     }
+     return context_->mutable_converter()->Suggest(
+         context_->composer(), predictor_context, preferences);
+@@ -2600,7 +2624,23 @@ bool Session::DeleteCandidateFromHistory(commands::Command* command) {
+   if (command->input().has_command() && command->input().command().has_id()) {
+     id = command->input().command().id();
+   }
+-  if (!context_->mutable_converter()->DeleteCandidateFromHistory(id)) {
++  bool removed = false;
++#ifdef _WIN32
++  if (catj_input_history_ && AllowsCatjContext(*context_, command->input().context()) &&
++      context_->GetConfig().history_learning_level() == config::Config::DEFAULT_HISTORY) {
++    commands::Output current;
++    context_->converter().FillOutput(context_->composer(), &current);
++    const auto& list = current.all_candidate_words();
++    for (const auto& item : list.candidates()) {
++      if (id ? item.id() == *id :
++               (list.has_focused_index() && item.index() == list.focused_index())) {
++        removed = catj_input_history_->ForgetWord(item.key(), item.value());
++        break;
++      }
++    }
++  }
++#endif
++  if (!context_->mutable_converter()->DeleteCandidateFromHistory(id) && !removed) {
+     return DoNothing(command);
+   }
+   return ConvertCancel(command);
+@@ -3025,8 +3065,8 @@ bool Session::PredictAndConvert(commands::Command* command) {
+       ClearCatjScoringText(captured);
+       ConversionPreferences preferences = context_->converter().conversion_preferences();
+       preferences.catj_context = &captured;
+-      preferences.catj_input_history =
+-          ReadCatjInputHistory(catj_input_history_, *context_, captured);
++      ReadCatjPredictions(catj_input_history_, *context_, catj_commits_,
++                          captured, preferences);
+       return context_->mutable_converter()->Predict(
+           context_->composer(), context_->client_context(), preferences);
+     }
+diff --git a/src/session/session_handler.cc b/src/session/session_handler.cc
+index 0331900..83a8dc2 100644
+--- a/src/session/session_handler.cc
++++ b/src/session/session_handler.cc
+@@ -273,7 +273,12 @@ bool SessionHandler::ClearUserHistory(commands::Command* command) {
+
+ bool SessionHandler::ClearUserPrediction(commands::Command* command) {
+   MOZC_VLOG(1) << "Clearing user prediction";
+-  return engine_->ClearUserPrediction();
++  const bool cleared = engine_->ClearUserPrediction();
++#ifdef _WIN32
++  return catj_input_history_->ClearWords() && cleared;
++#else
++  return cleared;
++#endif
+ }
+
+ bool SessionHandler::AddUserHistory(commands::Command* command) {

@@ -1,5 +1,6 @@
 #include "engine/catj_reranker.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -139,6 +140,59 @@ bool Apply(Segments& segments, const Promotion& result) {
 }
 
 }  // namespace
+
+void ApplyWordPrediction(Segments& segments,
+                         std::span<const catj::WordPrediction> predictions,
+                         size_t limit) {
+  if (predictions.empty() || !limit || segments.conversion_segments_size() != 1)
+    return;
+  Segment& s = *segments.mutable_conversion_segment(0);
+  if (s.segment_type() == Segment::FIXED_VALUE || s.key().empty() ||
+      s.candidates_size() > 64) return;
+  const auto& word = predictions.front();
+  if (!word.reading.starts_with(s.key()) || word.value.empty()) return;
+  // Avoid replacing a good short suggestion with an unrelated completion.
+  if (!word.pairs && word.reading != s.key() &&
+      (s.key().size() < 6 || word.reading.size() > s.key().size() + 12)) return;
+  const auto movable = [](const Candidate& c) {
+    return !(c.attributes & (Attribute::USER_DICTIONARY | Attribute::NO_MODIFICATION |
+             Attribute::COMMAND_CANDIDATE | Attribute::SPELLING_CORRECTION |
+             Attribute::TYPING_CORRECTION | Attribute::PARTIALLY_KEY_CONSUMED)) &&
+           c.effective_converted_segment_count() == 1;
+  };
+  const int n = static_cast<int>(s.candidates_size());
+  if (n > 0 && !movable(s.candidate(0))) return;
+  int existing = 0;
+  while (existing < n && s.candidate(existing).value != word.value) ++existing;
+  if (existing < n && (existing == 0 || !movable(s.candidate(existing)) ||
+                       s.candidate(existing).key != word.reading)) return;
+  // Prefer the native predictor when the only evidence is one ambiguous prefix.
+  const bool weak = !word.pairs && word.hits == 1 && word.reading != s.key() &&
+                    predictions.size() > 1 &&
+                    predictions[1].reading.size() == word.reading.size();
+  if (weak && existing < n) return;
+  const int dst = weak && n > 0 ? 1 : 0;
+  if (static_cast<size_t>(dst) >= limit) return;
+  if (existing == n) {
+    if (s.candidates_size() >= limit) {
+      if (!movable(s.candidate(n - 1))) return;
+      s.pop_back_candidate();
+      --existing;
+    }
+    Candidate* c = s.add_candidate();
+    c->key = c->content_key = word.reading;
+    c->value = c->content_value = word.value;
+    c->attributes = Attribute::USER_HISTORY_PREDICTION |
+        (word.pairs ? Attribute::BIGRAM : Attribute::UNIGRAM);
+  }
+  // Do not shift pinned positions, even in the middle of a list.
+  for (int i = existing - 1; i >= dst; --i) {
+    if (movable(s.candidate(i))) {
+      s.swap_candidates(i, existing);
+      existing = i;
+    }
+  }
+}
 
 bool IsCatjCorrectionCandidate(const Segment& segment,
                                const Candidate& candidate) {

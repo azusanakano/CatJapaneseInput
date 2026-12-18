@@ -28,10 +28,19 @@ void TestReorderedConfirmations() {
   Require(!tracker.TakeReady(), "wait for missing predecessor");
   Require(tracker.Confirm(first, 1, 42, "維持", false), "delayed ACK");
   const auto a = tracker.TakeReady();
+  Require(tracker.LastWord(1, 42).empty(), "pending later edit");
+  Require(tracker.LastSegments().size() == 1 &&
+              tracker.LastSegments()[0].reading == "いじ", "ordered word reading");
   const auto b = tracker.TakeReady();
   Require(a && a->text == "維持" && !a->starts_new_run, "first commit");
   Require(b && b->text == "意地" && b->starts_new_run, "preserve run boundary");
   Require(b->corrections.size() == 1, "only explicit choice, no inferred retype");
+  Require(b->previous_word.empty(), "no link across replacement");
+  Require(tracker.LastWord(1, 42) == "意地", "use current confirmed word");
+  Require(tracker.LastWord(2, 42).empty() && tracker.LastWord(1, 43).empty(),
+          "never carry a word across a clear or focus change");
+  tracker.BreakWordRun();
+  Require(tracker.LastWord(1, 42).empty(), "no link across reset");
   Require(!tracker.TakeReady(), "each confirmation recorded once");
 }
 
@@ -116,6 +125,7 @@ void TestOwnsCommitBytes() {
   Require(ready && ready->text == "日本語" && ready->corrections.size() == 1 &&
               ready->corrections[0].accepted == "語",
           "the session owns copies after the caller's views expire");
+  Require(tracker.LastWord(1, 42) == "語", "use only the last confirmed segment");
   // Submit different fields while another acknowledgement is outstanding.
   const auto a = tracker.Prepare(1, 42, "雨",
       {{"あめ", "飴", "雨", "そと", "ふる", "あめ"}}, {{"あめ", "雨"}});
@@ -126,6 +136,8 @@ void TestOwnsCommitBytes() {
           "explicit choices preserve acknowledgement ordering");
   const auto first = tracker.TakeReady();
   const auto second = tracker.TakeReady();
+  Require(first && second && first->previous_word == "語" &&
+              second->previous_word == "雨", "link confirmed words in input order");
   Require(first && second && first->corrections.size() == 1 &&
               second->corrections.size() == 1 &&
               first->corrections.front().preceding_reading == "そと" &&

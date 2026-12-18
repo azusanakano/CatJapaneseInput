@@ -5,8 +5,10 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "catj/catj_context_model.h"
 #include "catj/catj_correction_history.h"
@@ -28,6 +30,13 @@ class CatjInputHistory {
               std::optional<uint64_t> expected_generation = std::nullopt);
   std::string Snapshot();
   std::shared_ptr<const catj::InputHistorySnapshot> ScoringSnapshot();
+
+  void LearnWords(std::span<const catj::CommittedSegment> parts,
+                  std::string_view previous, uint64_t expected_generation);
+  std::vector<catj::WordPrediction> PredictWords(
+      std::string_view reading, std::string_view previous);
+  bool ForgetWord(std::string_view reading, std::string_view value);
+  bool ClearWords();
 
   // A commit prepared before Clear must not restore deleted learning data.
   uint64_t CorrectionGeneration();

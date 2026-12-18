@@ -1,0 +1,19 @@
+mozc_cc_binary(
+    name = "catj_words_bench",
+    testonly = True,
+    srcs = ["words_bench.cc"],
+    copts = ["/EHsc"],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        ":session_handler",
+        "//base:init_mozc",
+        "//base:system_util",
+        "//config:config_handler",
+        "//data_manager/oss:oss_data_manager",
+        "//engine",
+        "//protocol:candidate_window_cc_proto",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "@com_google_absl//absl/status:statusor",
+    ],
+)

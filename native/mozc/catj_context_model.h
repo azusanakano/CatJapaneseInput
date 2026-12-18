@@ -19,6 +19,11 @@ struct History;
 }  // namespace rust
 
 enum class Mode { kConversion, kPrediction };
+
+struct WordPrediction {
+  std::string reading, value;
+  uint32_t hits, pairs;
+};
 enum class LineState { kUnavailable, kEmpty, kText };
 
 struct ContextLine {

@@ -124,6 +124,10 @@ CatjHistoryStorage::Status CatjHistoryStorage::Read(
   if (!GetFileSizeEx(file.get(), &file_size)) return Status::kRetry;
   if (file_size.QuadPart <= 0) return Status::kCorrupt;
   if (static_cast<uint64_t>(file_size.QuadPart) > capacity) {
+    // The worker checks this size against the format limit before retrying.
+    if (static_cast<uint64_t>(file_size.QuadPart) <= SIZE_MAX) {
+      *size = static_cast<size_t>(file_size.QuadPart);
+    }
     return Status::kUnsupported;
   }
   std::vector<BYTE> ciphertext(static_cast<size_t>(file_size.QuadPart));
@@ -158,6 +162,8 @@ CatjHistoryStorage::Status CatjHistoryStorage::Expand(
   }
   if (!Decompress(decompressor.get(), compressed.data, compressed.len, output,
                   capacity, size)) {
+    // XPRESS writes the required output size to *size on this error.
+    if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) return Status::kUnsupported;
     return GetLastError() == ERROR_BAD_COMPRESSION_BUFFER ? Status::kCorrupt
                                                          : Status::kRetry;
   }

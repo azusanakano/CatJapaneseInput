@@ -203,7 +203,7 @@ index c81b037..7aa97c7 100644
 
  }  // namespace mozc
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
-index 0c322b8..a35618e 100644
+index 0c322b8..bf3ee6e 100644
 --- a/src/engine/engine_converter.cc
 +++ b/src/engine/engine_converter.cc
 @@ -32,13 +32,18 @@
@@ -523,7 +523,7 @@ index 0c322b8..a35618e 100644
  bool EngineConverter::GetReadingText(absl::string_view source_text,
                                       std::string* reading) {
    DCHECK(reading);
-@@ -587,6 +854,13 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+@@ -587,6 +854,22 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
    }
    DCHECK_EQ(segments_.conversion_segments_size(), 1);
 
@@ -531,13 +531,22 @@ index 0c322b8..a35618e 100644
 +  if (preferences.catj_context &&
 +      HasFullCatjPrediction(composer, conversion_request)) {
 +    RerankCatjCandidates(conversion_request, preferences, catj::Mode::kPrediction);
++    if (!preferences.catj_words.empty() && preferences.use_history &&
++        !conversion_request.incognito_mode() && config_->use_history_suggest() &&
++        config_->history_learning_level() != Config::NO_HISTORY &&
++        config_->catj_context_scope() != Config::CATJ_CONTEXT_OFF &&
++        preferences.catj_context->has_input_field_type() &&
++        preferences.catj_context->input_field_type() == commands::Context::NORMAL &&
++        !preferences.catj_context->catj_private_input()) {
++      ApplyWordPrediction(segments_, preferences.catj_words, config_->suggestions_size());
++    }
 +  }
 +#endif
 +
    // Copy current suggestions so that we can merge
    // prediction/suggestions later
    previous_suggestions_ = segments_.conversion_segment(0);
-@@ -658,6 +932,14 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -658,6 +941,23 @@ bool EngineConverter::Predict(const composer::Composer& composer,
                                    &segments_);
    }
 
@@ -546,13 +555,22 @@ index 0c322b8..a35618e 100644
 +  if (predict_first && preferences.catj_context &&
 +      HasFullCatjPrediction(composer, conversion_request)) {
 +    RerankCatjCandidates(conversion_request, preferences, catj::Mode::kPrediction);
++    if (!preferences.catj_words.empty() && preferences.use_history &&
++        !conversion_request.incognito_mode() && config_->use_history_suggest() &&
++        config_->history_learning_level() != Config::NO_HISTORY &&
++        config_->catj_context_scope() != Config::CATJ_CONTEXT_OFF &&
++        preferences.catj_context->has_input_field_type() &&
++        preferences.catj_context->input_field_type() == commands::Context::NORMAL &&
++        !preferences.catj_context->catj_private_input()) {
++      ApplyWordPrediction(segments_, preferences.catj_words, config_->suggestions_size());
++    }
 +  }
 +#endif
 +
    segment_index_ = 0;
    state_ = PREDICTION;
    UpdateCandidateList();
-@@ -726,6 +1008,9 @@ void EngineConverter::Commit(const composer::Composer& composer,
+@@ -726,6 +1026,9 @@ void EngineConverter::Commit(const composer::Composer& composer,
      return;
    }
 
@@ -562,7 +580,7 @@ index 0c322b8..a35618e 100644
    for (size_t i = 0; i < segments_.conversion_segments_size();
         i += GetSegmentSpan(i)) {
      const int cand_idx = GetCandidateIndexForConverter(i);
-@@ -891,6 +1176,13 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -891,6 +1194,13 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
      return;
    }
 
@@ -576,7 +594,7 @@ index 0c322b8..a35618e 100644
    for (size_t i = 0; i < segments_to_commit; ++i) {
      // Accumulate the size of i-th segment's key.
      // The caller will remove corresponding characters from the composer.
-@@ -1095,6 +1387,9 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
+@@ -1095,6 +1405,9 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
                                   offset_length)) {
      return;
    }
@@ -586,7 +604,7 @@ index 0c322b8..a35618e 100644
 
    UpdateCandidateList();
    // Clears selected index of a focused segment and trailing segments.
-@@ -1336,9 +1631,17 @@ EngineConverter* EngineConverter::Clone() const {
+@@ -1336,9 +1649,17 @@ EngineConverter* EngineConverter::Clone() const {
    return engine_converter;
  }
 
@@ -605,7 +623,7 @@ index 0c322b8..a35618e 100644
    state_ = COMPOSITION;
    segment_index_ = 0;
    previous_suggestions_.clear();
-@@ -1359,6 +1662,9 @@ void EngineConverter::SegmentFocus() {
+@@ -1359,6 +1680,9 @@ void EngineConverter::SegmentFocus() {
 
  void EngineConverter::SegmentFix() {
    DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
@@ -615,7 +633,7 @@ index 0c322b8..a35618e 100644
    if (!converter_->CommitSegmentValue(
            &segments_, segment_index_,
            GetCandidateIndexForConverter(segment_index_))) {
-@@ -1852,6 +2158,10 @@ void EngineConverter::OnStartComposition(const commands::Context& context) {
+@@ -1852,6 +2176,10 @@ void EngineConverter::OnStartComposition(const commands::Context& context) {
      revision_changed = (context.revision() != client_revision_);
      client_revision_ = context.revision();
    }
@@ -715,7 +733,7 @@ index 6d061cf..677d614 100644
    bool candidate_list_visible_;
 
 diff --git a/src/engine/engine_converter_interface.h b/src/engine/engine_converter_interface.h
-index f8e3b43..ad9586a 100644
+index f8e3b43..5656e34 100644
 --- a/src/engine/engine_converter_interface.h
 +++ b/src/engine/engine_converter_interface.h
 @@ -36,6 +36,8 @@
@@ -739,7 +757,7 @@ index f8e3b43..ad9586a 100644
  namespace mozc {
  namespace engine {
 
-@@ -60,6 +67,19 @@ struct ConversionPreferences {
+@@ -60,6 +67,21 @@ struct ConversionPreferences {
    // TODO(hidehiko,komatsu): Remove this flag, when the full EngineConverter
    //   refactoring is done and gets safer for future development/extensions.
    bool request_suggestion;
@@ -755,11 +773,13 @@ index f8e3b43..ad9586a 100644
 +  // Borrowed during Convert. The caller separately authorizes capture.
 +  const catj::CorrectionHistory* catj_corrections = nullptr;
 +  bool catj_learn_corrections = false;
++  // Per-request predictions. Never cache a previous session's predecessor.
++  std::vector<catj::WordPrediction> catj_words;
 +#endif
  };
 
  // Class handling ConverterInterface with a session state.  This class
-@@ -89,6 +109,11 @@ class EngineConverterInterface {
+@@ -89,6 +111,11 @@ class EngineConverterInterface {
    // conversion.
    virtual const ConversionPreferences& conversion_preferences() const = 0;
 

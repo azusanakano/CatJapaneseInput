@@ -1,0 +1,618 @@
+{
+  "cpu": "Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz",
+  "order": [
+    "before",
+    "after",
+    "after",
+    "before",
+    "after",
+    "before",
+    "before",
+    "after",
+    "before",
+    "after",
+    "after",
+    "before",
+    "after",
+    "before",
+    "before",
+    "after",
+    "before",
+    "after",
+    "after",
+    "before",
+    "after",
+    "before",
+    "before",
+    "after"
+  ],
+  "driver": "85ce22dd5c380e5184fa97e753f41ba2a94ad1e17be481e172ae544b21556f69",
+  "before": "fb19412bbb0e8c3942dd2c27db9242495dd654bfe11ba6ffdb9e8317c2995e75",
+  "after": "e6a6761b30262cf3ada7415aae08b28fe33825f463321c126d37ca2669586eb0",
+  "words": {
+    "sha256": "4ee0a1e7086b2246b3fd40ae344467e54d2851d358ff0413fa55bbb09e7d696c",
+    "words": 100,
+    "before": {
+      "learnedPerRun": 100,
+      "first": {
+        "n": 3600,
+        "early": {
+          "p50_ms": 0.3822,
+          "p95_ms": 0.8383,
+          "top1": 2340,
+          "top3": 2628
+        },
+        "full": {
+          "p50_ms": 0.4594,
+          "p95_ms": 0.846,
+          "top1": 3204,
+          "top3": 3564
+        },
+        "conversion": {
+          "p50_ms": 0.353,
+          "p95_ms": 0.6903,
+          "top1": 3528
+        }
+      },
+      "repeat": {
+        "n": 3600,
+        "early": {
+          "p50_ms": 0.4178,
+          "p95_ms": 0.8944,
+          "top1": 3459,
+          "top3": 3600
+        },
+        "full": {
+          "p50_ms": 0.4944,
+          "p95_ms": 0.9065,
+          "top1": 3600,
+          "top3": 3600
+        },
+        "conversion": {
+          "p50_ms": 0.4059,
+          "p95_ms": 0.7702,
+          "top1": 3600
+        }
+      },
+      "pairs": {
+        "n": 24,
+        "top1": 24
+      },
+      "repeatSpaceP95ByRun_ms": [
+        0.7254,
+        0.7575,
+        0.8857,
+        0.7058,
+        0.7434,
+        0.6949,
+        0.9071,
+        0.6798,
+        0.8201,
+        0.7208,
+        0.6858,
+        0.7309
+      ]
+    },
+    "after": {
+      "learnedPerRun": 100,
+      "first": {
+        "n": 3600,
+        "early": {
+          "p50_ms": 0.4007,
+          "p95_ms": 0.9027,
+          "top1": 2340,
+          "top3": 2628
+        },
+        "full": {
+          "p50_ms": 0.475,
+          "p95_ms": 0.929,
+          "top1": 3204,
+          "top3": 3564
+        },
+        "conversion": {
+          "p50_ms": 0.3696,
+          "p95_ms": 0.7605,
+          "top1": 3528
+        }
+      },
+      "repeat": {
+        "n": 3600,
+        "early": {
+          "p50_ms": 0.4157,
+          "p95_ms": 0.9379,
+          "top1": 3564,
+          "top3": 3600
+        },
+        "full": {
+          "p50_ms": 0.4956,
+          "p95_ms": 0.9486,
+          "top1": 3600,
+          "top3": 3600
+        },
+        "conversion": {
+          "p50_ms": 0.4032,
+          "p95_ms": 0.8235,
+          "top1": 3600
+        }
+      },
+      "pairs": {
+        "n": 24,
+        "top1": 24
+      },
+      "repeatSpaceP95ByRun_ms": [
+        0.7152,
+        0.6769,
+        0.7165,
+        0.8213,
+        0.755,
+        1.1932,
+        0.7225,
+        0.7561,
+        0.7016,
+        0.7762,
+        0.7144,
+        0.9786
+      ]
+    },
+    "repeatEarlyTop1DeltaByTarget": {
+      "掃除": 12,
+      "料理": 36,
+      "返信": 30,
+      "電話": 27
+    }
+  },
+  "holdout": {
+    "sha256": "4ce4fded3adba138308b5ac1a045434a901b7cd4ba31f1a54b702c18c9ae34e6",
+    "words": 50,
+    "before": {
+      "learnedPerRun": 50,
+      "first": {
+        "n": 1800,
+        "early": {
+          "p50_ms": 0.3499,
+          "p95_ms": 0.7646,
+          "top1": 1080,
+          "top3": 1296
+        },
+        "full": {
+          "p50_ms": 0.4434,
+          "p95_ms": 0.7404,
+          "top1": 1656,
+          "top3": 1800
+        },
+        "conversion": {
+          "p50_ms": 0.3202,
+          "p95_ms": 0.6065,
+          "top1": 1692
+        }
+      },
+      "repeat": {
+        "n": 1800,
+        "early": {
+          "p50_ms": 0.4077,
+          "p95_ms": 0.8809,
+          "top1": 1800,
+          "top3": 1800
+        },
+        "full": {
+          "p50_ms": 0.4886,
+          "p95_ms": 0.9519,
+          "top1": 1800,
+          "top3": 1800
+        },
+        "conversion": {
+          "p50_ms": 0.3944,
+          "p95_ms": 0.8107,
+          "top1": 1800
+        }
+      },
+      "pairs": {
+        "n": 24,
+        "top1": 24
+      },
+      "repeatSpaceP95ByRun_ms": [
+        0.5506,
+        0.6533,
+        0.9732,
+        0.5785,
+        1.0928,
+        0.7208,
+        0.7104,
+        0.6098,
+        0.6846,
+        0.5654,
+        0.9991,
+        0.6508
+      ]
+    },
+    "after": {
+      "learnedPerRun": 50,
+      "first": {
+        "n": 1800,
+        "early": {
+          "p50_ms": 0.3631,
+          "p95_ms": 0.768,
+          "top1": 1080,
+          "top3": 1296
+        },
+        "full": {
+          "p50_ms": 0.4536,
+          "p95_ms": 0.8094,
+          "top1": 1656,
+          "top3": 1800
+        },
+        "conversion": {
+          "p50_ms": 0.3341,
+          "p95_ms": 0.654,
+          "top1": 1692
+        }
+      },
+      "repeat": {
+        "n": 1800,
+        "early": {
+          "p50_ms": 0.3988,
+          "p95_ms": 0.7801,
+          "top1": 1800,
+          "top3": 1800
+        },
+        "full": {
+          "p50_ms": 0.4814,
+          "p95_ms": 0.8468,
+          "top1": 1800,
+          "top3": 1800
+        },
+        "conversion": {
+          "p50_ms": 0.3867,
+          "p95_ms": 0.7389,
+          "top1": 1800
+        }
+      },
+      "pairs": {
+        "n": 24,
+        "top1": 24
+      },
+      "repeatSpaceP95ByRun_ms": [
+        0.6168,
+        0.7971,
+        0.7389,
+        0.7045,
+        0.5785,
+        0.5496,
+        0.6034,
+        0.7291,
+        0.8885,
+        0.9236,
+        0.7345,
+        0.6488
+      ]
+    },
+    "repeatEarlyTop1DeltaByTarget": {}
+  },
+  "combined": {
+    "before": {
+      "first": {
+        "n": 5400,
+        "early": {
+          "p50_ms": 0.3723,
+          "p95_ms": 0.8182,
+          "top1": 3420,
+          "top3": 3924
+        },
+        "full": {
+          "p50_ms": 0.4541,
+          "p95_ms": 0.8169,
+          "top1": 4860,
+          "top3": 5364
+        },
+        "conversion": {
+          "p50_ms": 0.3443,
+          "p95_ms": 0.663,
+          "top1": 5220
+        }
+      },
+      "repeat": {
+        "n": 5400,
+        "early": {
+          "p50_ms": 0.4128,
+          "p95_ms": 0.8905,
+          "top1": 5259,
+          "top3": 5400
+        },
+        "full": {
+          "p50_ms": 0.4927,
+          "p95_ms": 0.9177,
+          "top1": 5400,
+          "top3": 5400
+        },
+        "conversion": {
+          "p50_ms": 0.4026,
+          "p95_ms": 0.7804,
+          "top1": 5400
+        }
+      }
+    },
+    "after": {
+      "first": {
+        "n": 5400,
+        "early": {
+          "p50_ms": 0.3883,
+          "p95_ms": 0.8667,
+          "top1": 3420,
+          "top3": 3924
+        },
+        "full": {
+          "p50_ms": 0.4673,
+          "p95_ms": 0.9037,
+          "top1": 4860,
+          "top3": 5364
+        },
+        "conversion": {
+          "p50_ms": 0.3555,
+          "p95_ms": 0.7372,
+          "top1": 5220
+        }
+      },
+      "repeat": {
+        "n": 5400,
+        "early": {
+          "p50_ms": 0.4095,
+          "p95_ms": 0.8813,
+          "top1": 5364,
+          "top3": 5400
+        },
+        "full": {
+          "p50_ms": 0.4904,
+          "p95_ms": 0.9172,
+          "top1": 5400,
+          "top3": 5400
+        },
+        "conversion": {
+          "p50_ms": 0.3982,
+          "p95_ms": 0.797,
+          "top1": 5400
+        }
+      }
+    }
+  },
+  "modelSha256": "4680da7eb75e3c0502516424ef8e2ee20edd67dd8d6e4559c61855667987d58e",
+  "dictionarySha256": "0ede9d965278e85447cb16e97590e97ef783f7e95953316c0ea2d1dd537403e3",
+  "initial": {
+    "order": [
+      "before",
+      "after",
+      "after",
+      "before",
+      "after",
+      "before",
+      "before",
+      "after"
+    ],
+    "words": {
+      "sha256": "4ee0a1e7086b2246b3fd40ae344467e54d2851d358ff0413fa55bbb09e7d696c",
+      "words": 100,
+      "before": {
+        "learnedPerRun": 100,
+        "first": {
+          "n": 1200,
+          "early": {
+            "p50_ms": 0.3694,
+            "p95_ms": 0.8187,
+            "top1": 780,
+            "top3": 876
+          },
+          "full": {
+            "p50_ms": 0.4484,
+            "p95_ms": 0.7967,
+            "top1": 1068,
+            "top3": 1188
+          },
+          "conversion": {
+            "p50_ms": 0.3485,
+            "p95_ms": 0.6654,
+            "top1": 1176
+          }
+        },
+        "repeat": {
+          "n": 1200,
+          "early": {
+            "p50_ms": 0.4427,
+            "p95_ms": 1.0419,
+            "top1": 1152,
+            "top3": 1200
+          },
+          "full": {
+            "p50_ms": 0.5149,
+            "p95_ms": 1.0086,
+            "top1": 1200,
+            "top3": 1200
+          },
+          "conversion": {
+            "p50_ms": 0.4212,
+            "p95_ms": 0.8858,
+            "top1": 1200
+          }
+        },
+        "pairs": {
+          "n": 8,
+          "top1": 8
+        },
+        "repeatSpaceP95ByRun_ms": [
+          0.9397,
+          0.9674,
+          0.7326,
+          0.7987
+        ]
+      },
+      "after": {
+        "learnedPerRun": 100,
+        "first": {
+          "n": 1200,
+          "early": {
+            "p50_ms": 0.4445,
+            "p95_ms": 1.2123,
+            "top1": 780,
+            "top3": 876
+          },
+          "full": {
+            "p50_ms": 0.5156,
+            "p95_ms": 1.2079,
+            "top1": 1068,
+            "top3": 1188
+          },
+          "conversion": {
+            "p50_ms": 0.4023,
+            "p95_ms": 1.0573,
+            "top1": 1176
+          }
+        },
+        "repeat": {
+          "n": 1200,
+          "early": {
+            "p50_ms": 0.4488,
+            "p95_ms": 1.2317,
+            "top1": 1188,
+            "top3": 1200
+          },
+          "full": {
+            "p50_ms": 0.5306,
+            "p95_ms": 1.3278,
+            "top1": 1200,
+            "top3": 1200
+          },
+          "conversion": {
+            "p50_ms": 0.436,
+            "p95_ms": 1.1337,
+            "top1": 1200
+          }
+        },
+        "pairs": {
+          "n": 8,
+          "top1": 8
+        },
+        "repeatSpaceP95ByRun_ms": [
+          0.796,
+          0.7257,
+          0.7476,
+          1.452
+        ]
+      },
+      "repeatEarlyTop1DeltaByTarget": {
+        "掃除": 3,
+        "料理": 12,
+        "返信": 12,
+        "電話": 9
+      }
+    },
+    "holdout": {
+      "sha256": "4ce4fded3adba138308b5ac1a045434a901b7cd4ba31f1a54b702c18c9ae34e6",
+      "words": 50,
+      "before": {
+        "learnedPerRun": 50,
+        "first": {
+          "n": 600,
+          "early": {
+            "p50_ms": 0.3969,
+            "p95_ms": 0.9015,
+            "top1": 360,
+            "top3": 432
+          },
+          "full": {
+            "p50_ms": 0.4822,
+            "p95_ms": 1.0555,
+            "top1": 552,
+            "top3": 600
+          },
+          "conversion": {
+            "p50_ms": 0.3586,
+            "p95_ms": 0.8515,
+            "top1": 564
+          }
+        },
+        "repeat": {
+          "n": 600,
+          "early": {
+            "p50_ms": 0.3977,
+            "p95_ms": 0.7634,
+            "top1": 600,
+            "top3": 600
+          },
+          "full": {
+            "p50_ms": 0.4693,
+            "p95_ms": 0.838,
+            "top1": 600,
+            "top3": 600
+          },
+          "conversion": {
+            "p50_ms": 0.3789,
+            "p95_ms": 0.6642,
+            "top1": 600
+          }
+        },
+        "pairs": {
+          "n": 8,
+          "top1": 8
+        },
+        "repeatSpaceP95ByRun_ms": [
+          0.7564,
+          0.6775,
+          0.6018,
+          0.6207
+        ]
+      },
+      "after": {
+        "learnedPerRun": 50,
+        "first": {
+          "n": 600,
+          "early": {
+            "p50_ms": 0.3716,
+            "p95_ms": 0.8826,
+            "top1": 360,
+            "top3": 432
+          },
+          "full": {
+            "p50_ms": 0.4575,
+            "p95_ms": 0.8266,
+            "top1": 552,
+            "top3": 600
+          },
+          "conversion": {
+            "p50_ms": 0.3317,
+            "p95_ms": 0.705,
+            "top1": 564
+          }
+        },
+        "repeat": {
+          "n": 600,
+          "early": {
+            "p50_ms": 0.4015,
+            "p95_ms": 0.8057,
+            "top1": 600,
+            "top3": 600
+          },
+          "full": {
+            "p50_ms": 0.4959,
+            "p95_ms": 0.9037,
+            "top1": 600,
+            "top3": 600
+          },
+          "conversion": {
+            "p50_ms": 0.3917,
+            "p95_ms": 0.7386,
+            "top1": 600
+          }
+        },
+        "pairs": {
+          "n": 8,
+          "top1": 8
+        },
+        "repeatSpaceP95ByRun_ms": [
+          0.5928,
+          0.9447,
+          0.6139,
+          0.7112
+        ]
+      },
+      "repeatEarlyTop1DeltaByTarget": {}
+    }
+  }
+}

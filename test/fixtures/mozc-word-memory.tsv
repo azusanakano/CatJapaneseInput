@@ -1,0 +1,27 @@
+# Confirm a raw reading, use it in a new field, then clear prediction data.
+SET_CONFIG	catj_context_scope	CATJ_CONTEXT_FIELD
+SET_CONFIG	history_learning_level	DEFAULT_HISTORY
+SET_CONFIG	use_history_suggest	true
+SEND_KEY	on
+SEND_KEYS	senntaku
+SEND_KEY_WITH_OPTION	enter	context.input_field_type=NORMAL
+EXPECT_RESULT	せんたく
+SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=CATJ_RECORD_CONFIRMED_TEXT	context.input_field_type=NORMAL	context.catj_history_starts_new_run=true	context.catj_correction_commit_id=1	context.catj_confirmed_text="せんたく"
+EXPECT_CONSUMED	true
+RESET_CONTEXT
+SET_CONFIG	use_history_suggest	false
+SEND_KEYS	sennt
+SEND_KEY_WITH_OPTION	a	context.input_field_type=NORMAL
+EXPECT_NOT_IN_ALL_CANDIDATE_WORDS	せんたく
+RESET_CONTEXT
+SET_CONFIG	use_history_suggest	true
+SET_CONFIG	history_learning_level	READ_ONLY
+SEND_KEYS	sennt
+SEND_KEY_WITH_OPTION	a	context.input_field_type=NORMAL
+EXPECT_CANDIDATE	0	せんたく
+RESET_CONTEXT
+SET_CONFIG	history_learning_level	DEFAULT_HISTORY
+SEND_KEY_WITH_OPTION	enter	type=CLEAR_USER_PREDICTION
+SEND_KEYS	sennt
+SEND_KEY_WITH_OPTION	a	context.input_field_type=NORMAL
+EXPECT_NOT_IN_ALL_CANDIDATE_WORDS	せんたく

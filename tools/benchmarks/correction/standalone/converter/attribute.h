@@ -12,5 +12,8 @@ enum Attribute : uint32_t {
   SPELLING_CORRECTION = 8,
   TYPING_CORRECTION = 16,
   PARTIALLY_KEY_CONSUMED = 32,
+  USER_HISTORY_PREDICTION = 64,
+  BIGRAM = 128,
+  UNIGRAM = 256,
 };
 }  // namespace mozc::converter

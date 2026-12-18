@@ -21,6 +21,7 @@ class Segment {
   const converter::Candidate& candidate(int i) const { return candidates_.at(i); }
   converter::Candidate* mutable_candidate(int i) { return &candidates_.at(i); }
   converter::Candidate* add_candidate() { return &candidates_.emplace_back(); }
+  void pop_back_candidate() { candidates_.pop_back(); }
   void swap_candidates(int i, int j) {
     std::swap(candidates_.at(i), candidates_.at(j));
   }

@@ -45,10 +45,12 @@ struct CommitTracker::Storage {
   struct Slot {
     Confirmed record;
     Parts parts;
+    bool replacement = false;
   };
   rust::Tracker tracker{};
   std::array<Slot, kSlots> slots{};
   Parts previous;
+  bool contiguous = false;
 
   static std::span<const CommittedSegment> View(const Parts& parts) {
     if (const auto* one = std::get_if<CommittedSegment>(&parts)) {
@@ -57,10 +59,21 @@ struct CommitTracker::Storage {
     return std::get<0>(parts);
   }
 
+  // Borrow from the tracker's storage, valid until the next delivery or reset.
+  std::string_view PreviousWord() const {
+    if (const auto* one = std::get_if<CommittedSegment>(&previous)) {
+      return one->value;
+    }
+    const auto& parts = std::get<0>(previous);
+    if (parts.empty()) return {};
+    return parts.back().value;
+  }
+
   Slot& Get(uint64_t id) { return slots[id % kSlots]; }
   void Clear() {
     for (auto& slot : slots) slot = Slot{};
     previous.emplace<0>();
+    contiguous = false;
   }
 
   Slot& Prepare(uint64_t generation, int32_t revision, uint64_t& id) {
@@ -68,6 +81,8 @@ struct CommitTracker::Storage {
     id = rust::catj_tracker_prepare(&tracker, generation, revision, &reset);
     if (reset) Clear();
     auto& slot = Get(id);
+    slot.replacement = false;
+    slot.record.previous_word.clear();
     slot.record.generation = generation;
     return slot;
   }
@@ -121,13 +136,15 @@ bool CommitTracker::Confirm(uint64_t id, uint64_t generation, int32_t revision,
   const auto ack = rust::catj_tracker_confirm(
       &storage_->tracker, id, generation, revision, rust::Bytes(slot.record.text),
       rust::Bytes(text), starts_new_run, replaced_id);
+  if (ack == rust::Ack::kRejected) return false;
+  slot.replacement = replaced_id != 0;
   if (ack == rust::Ack::kCheckRetype) {
     if (auto change = FindRetypedCorrection(Storage::View(storage_->previous),
                                             Storage::View(slot.parts), offset_utf16)) {
       slot.record.corrections.push_back(std::move(*change));
     }
   }
-  return ack != rust::Ack::kRejected;
+  return true;
 }
 
 std::optional<CommitTracker::Confirmed> CommitTracker::TakeReady(bool skip_gaps) {
@@ -139,8 +156,31 @@ std::optional<CommitTracker::Confirmed> CommitTracker::TakeReady(bool skip_gaps)
   }
   auto& slot = storage_->Get(next.slot);
   slot.record.starts_new_run = next.starts_new_run;
+  if (storage_->contiguous && !next.starts_new_run && !slot.replacement) {
+    slot.record.previous_word = storage_->PreviousWord();
+  }
   storage_->previous = std::move(slot.parts);
+  storage_->contiguous = true;
   return std::move(slot.record);
+}
+
+std::span<const CommittedSegment> CommitTracker::LastSegments() const {
+  return storage_ ? Storage::View(storage_->previous)
+                  : std::span<const CommittedSegment>();
+}
+
+std::string_view CommitTracker::LastWord(uint64_t generation,
+                                         int32_t revision) const {
+  if (!storage_ || !storage_->contiguous || storage_->tracker.len != 0 ||
+      storage_->tracker.generation != generation ||
+      storage_->tracker.revision != revision) {
+    return {};
+  }
+  return storage_->PreviousWord();
+}
+
+void CommitTracker::BreakWordRun() {
+  if (storage_) storage_->contiguous = false;
 }
 
 void CommitTracker::Reset() {

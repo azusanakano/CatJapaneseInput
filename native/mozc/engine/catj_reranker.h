@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
 
 #include "absl/functional/function_ref.h"
@@ -15,6 +16,12 @@
 namespace mozc::engine {
 
 inline constexpr size_t kMaxCatjCorrectionSegments = 32;
+
+// Before list IDs are assigned, offer one verified completion. The
+// existing predictor may already have generated it with richer metadata.
+void ApplyWordPrediction(Segments& segments,
+                         std::span<const catj::WordPrediction> predictions,
+                         size_t limit);
 
 // Identifies the displaced head immediately after an exact correction.
 struct CatjAppliedCorrection {

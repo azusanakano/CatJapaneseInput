@@ -6,6 +6,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -76,6 +77,7 @@ class CommitTracker {
     std::string text;
     std::vector<Correction> corrections;
     bool starts_new_run = false;
+    std::string previous_word;
   };
 
   // Copy borrowed fields directly to their slot. Mozc passes its own text
@@ -108,6 +110,11 @@ class CommitTracker {
   // Drain the confirmed prefix in issue order. At the next commit or session
   // end, skip missing acknowledgements only as far as the last confirmed item.
   std::optional<Confirmed> TakeReady(bool skip_gaps = false);
+  // Borrowed until the next tracker mutation. A word belongs to this
+  // session and focus only, even though the dictionary spans sessions.
+  std::span<const CommittedSegment> LastSegments() const;
+  std::string_view LastWord(uint64_t generation, int32_t revision) const;
+  void BreakWordRun();
   void Reset();
 
  private:

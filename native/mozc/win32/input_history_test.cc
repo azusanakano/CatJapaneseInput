@@ -82,6 +82,75 @@ void WriteStoredHistory(const std::filesystem::path& path,
   ASSERT_TRUE(file.good());
 }
 
+TEST_F(CatjInputHistoryTest, WordPairsSurviveRestartAndRespectBothClearOperations) {
+  using catj::CommittedSegment;
+  const CommittedSegment sequence[] = {{"しゃつ", "シャツ"}, {"せんたく", "洗濯"}};
+  const CommittedSegment other[] = {{"せんたく", "選択"}};
+  {
+    CatjInputHistory history(path_);
+    const auto generation = history.CorrectionGeneration();
+    history.LearnWords(sequence, "", generation);
+    history.LearnWords(other, "項目", generation);
+    history.LearnWords(other, "項目", generation);
+    ASSERT_TRUE(history.Append(std::string(32768, 'x'), true));
+  }
+  {
+    CatjInputHistory history(path_);
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (history.PredictWords("せんた", "").empty() &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(10ms);
+    }
+    auto ranked = history.PredictWords("せんた", "シャツ");
+    ASSERT_EQ(ranked.size(), 2);
+    EXPECT_EQ(ranked[0].value, "洗濯");
+    EXPECT_EQ(ranked[0].pairs, 1);
+    EXPECT_EQ(ranked[1].hits, 2);
+    auto unpaired = history.PredictWords("せんた", "");
+    ASSERT_EQ(unpaired.size(), 2);
+    EXPECT_EQ(unpaired[0].value, "選択");
+    EXPECT_TRUE(history.ForgetWord("せんたく", "洗濯"));
+    EXPECT_EQ(history.PredictWords("せんた", "シャツ").size(), 1);
+    const auto generation = history.CorrectionGeneration();
+    ASSERT_TRUE(history.ClearWords());
+    history.LearnWords(sequence, "", generation);
+    EXPECT_TRUE(history.PredictWords("せんた", "").empty());
+    ExpectRestored(history, std::string(32768, 'x'));
+    history.LearnWords(sequence, "", history.CorrectionGeneration());
+    EXPECT_EQ(history.PredictWords("せんた", "").size(), 1);
+    ASSERT_TRUE(history.Clear());
+    EXPECT_TRUE(history.PredictWords("せんた", "").empty());
+  }
+  EXPECT_FALSE(std::filesystem::exists(path_.wstring() + L".words"));
+}
+
+TEST_F(CatjInputHistoryTest, RestoresWordFileLargerThanInitialBuffer) {
+  std::string last;
+  {
+    CatjInputHistory history(path_);
+    const auto generation = history.CorrectionGeneration();
+    for (uint32_t i = 0; i < 10000; ++i) {
+      std::string key = "に";
+      for (uint32_t n = i; n; n /= 16) {
+        key.append("あいうえおかきくけこさしすせそた", 3 * (n % 16), 3);
+      }
+      const catj::CommittedSegment part[] = {{key, key}};
+      history.LearnWords(part, "単語", generation);
+      last = key;
+    }
+  }
+  ASSERT_GT(std::filesystem::file_size(path_.wstring() + L".words"), 65536);
+  CatjInputHistory history(path_);
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (history.PredictWords(last, "単語").empty() &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(10ms);
+  }
+  auto restored = history.PredictWords(last, "単語");
+  ASSERT_EQ(restored.size(), 1);
+  EXPECT_EQ(restored[0].pairs, 1);
+}
+
 TEST_F(CatjInputHistoryTest, SharesScoringTextOnlyUntilItChanges) {
   CatjInputHistory history(path_);
   EXPECT_FALSE(history.ScoringSnapshot());
