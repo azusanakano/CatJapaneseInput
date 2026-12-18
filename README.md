@@ -30,7 +30,7 @@ CatJapaneseInput は、Windows 11 向けの日本語入力ソフトです。前�
 
 スタートメニューの **［CatJapaneseInput の更新］** で、自動更新のオン・オフをユーザーごとに切り替えられます。［今すぐ更新を確認］は、自動更新をオフにしていても使えます。
 
-3.35.6387.100 の公開後は、3.35.6386.100 からの自動更新でも、インストール完了時に既定と使用中の日本語入力が CatJapaneseInput に切り替わります。すぐに反映したい場合は［今すぐ更新を確認］を使ってください。
+3.35.6386.100～3.35.6388.100 をお使いの場合は、3.35.6389.100 に自動更新できます。更新が完了すると、既定と使用中の日本語入力が CatJapaneseInput に切り替わります。
 
 更新ツールは GitHub の `raw.githubusercontent.com` から[署名付き更新情報](dist/latest-x64.txt)と対象の MSI を取得します。通信時に IP アドレスなどが GitHub に伝わります。入力内容、辞書、学習履歴は送信しません。更新情報の署名と MSI の SHA-256 が一致しない場合はインストールを中止します。
 
@@ -152,7 +152,11 @@ Windows 11 で、未確定の文字を Space または専用の「変換」キ�
 
 入力中の AI 予測では、入力済みの読み全体に対応する候補を、確定済みの入力履歴を文脈として比較します。Space／変換キーによる手動変換では、変換対象の文節の前後にある未確定文も採点に加え、周辺の文脈が空の場合は入力履歴も候補の比較に使います。
 
-開発版 3.35.6388.100 では、入力中の予測に長期の単語履歴も使います。変換せずに確定したひらがなも含め、確定を確認できた文節の読みと表記をトライ木に最大10万組、同じ読みにつき最大8件まで記録します。使用回数と最終使用順に加えて、直前に確定した表記を各組につき最大3種類とその回数だけ記録します。入力欄が変わると前の欄とのつながりを切ります。
+3.35.6388.100 では、入力中の予測に長期の単語履歴も使います。変換せずに確定したひらがなも含め、確定を確認できた文節の読みと表記をトライ木に最大10万組、同じ読みにつき最大8件まで記録します。使用回数と最終使用順に加えて、直前に確定した表記を各組につき最大3種類とその回数だけ記録します。入力欄が変わると前の欄とのつながりを切ります。
+
+3.35.6389.100 では、同じ読みの9件目で保存件数がずれる不具合を修正しました。同じ読みの中で最も長く使っていない表記を入れ替えます。起動時の読み込み中に削除できた単語も、以前のファイルから復活しないようにしました。
+
+同じ入力欄でカーソルを移動したり、ほかの操作で文章を編集したりすると、移動前の語を直前語として予測や学習に使わなくなりました。打ち直しによる誤変換の訂正は引き続き学習します。Windows の編集通知を処理中に入力先が切り替わったときも、古い通知が新しい入力先の状態を書き換えないようにしました。[修正内容と検証結果](reviews/review-2026-12-19-tsf.md)も公開しています。
 
 読みの先頭が一致する候補を最大8件参照し、直前の語との組み合わせや読みの一致を考慮して、予測候補に最大1件反映します。例えば「シャツ」の後は「洗濯」、「項目」の後は「選択」を優先できます。ユーザー辞書などの固定候補は保護します。手動変換ではトライ木を検索しません。
 
@@ -207,15 +211,15 @@ pwsh -NoProfile -File .\tools\mozc\verify-context-ime.ps1 -MozcCheckout $mozcChe
 
 実機での確認には、別の IME を既定と使用中の入力方式にしてからインストールします。手動で切り替える前に、同じデスクトップで `pwsh -NoProfile -File .\test\installed-input-method.test.ps1` を実行してください。Windows の既定の上書き設定、日本語の既定プロファイル、使用中のキーボードを読み取り、設定を変更せずに照合します。
 
-配布前には、隔離した Windows 環境で、新規インストールと 3.35.6383.100～3.35.6387.100 からの上書き更新をそれぞれ試します。3.35.6386.100 と 3.35.6387.100 からは自動更新と同じ `msiexec.exe /i "<新版の MSI>" /passive /norestart` でも試し、上記の入力方式のテストを実行します。再起動せずに、更新後の `catj_server.exe` のプロセス ID と版が変わったこと、新しく開いたメモ帳で変換できることを確認します。各環境の `catj_server.exe` と、版番号が先頭に付いた `mozc_tip32.dll`、`mozc_tip64.dll`、`catj_update.exe` を別々のフォルダーにコピーし、4ファイルの版番号と SHA-256 を照合します。
+配布前には、隔離した Windows 環境で、新規インストールと 3.35.6383.100～3.35.6388.100 からの上書き更新をそれぞれ試します。3.35.6386.100～3.35.6388.100 からは自動更新と同じ `msiexec.exe /i "<新版の MSI>" /passive /norestart` でも試し、上記の入力方式のテストを実行します。再起動せずに、更新後の `catj_server.exe` のプロセス ID と版が変わったこと、新しく開いたメモ帳で変換できることを確認します。各環境の `catj_server.exe` と、版番号が先頭に付いた `mozc_tip32.dll`、`mozc_tip64.dll`、`catj_update.exe` を別々のフォルダーにコピーし、4ファイルの版番号と SHA-256 を照合します。
 
 ```powershell
-pwsh -NoProfile -File .\test\compare-installed-ime.ps1 -FreshDirectory .\fresh -UpgradedDirectory .\upgraded -ExpectedVersion 3.35.6388.100
+pwsh -NoProfile -File .\test\compare-installed-ime.ps1 -FreshDirectory .\fresh -UpgradedDirectory .\upgraded -ExpectedVersion 3.35.6389.100
 ```
 
 Windows の `session_handler_main --test` では、ビルド中の CPU 負荷に左右されず候補順位を検証できるよう、文脈・入力履歴・訂正履歴による採点の時間制限を外します。期限切れ時に元の候補順を保つ動作は C++ のテストで検証します。通常の実行と製品版では従来の時間制限が有効です。
 
-Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381～6387 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、旧版からの更新を試します。
+Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381～6388 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、旧版からの更新を試します。
 
 ### 自動更新の配布手順
 
@@ -241,10 +245,10 @@ git pull --ff-only && pwsh -NoProfile -File .\tools\mozc\verify-context-ime.ps1 
 
 本体と MSI のビルド・検証後、一時フォルダーで更新情報に署名します。更新ツールと同じコードで新旧の署名、バージョンの増加、MSI の SHA-256 を照合し、合格したときだけ `dist` に新版のフォルダーを追加して `latest-x64.txt` を差し替えます。同じ版のフォルダーがある場合は上書きを中止します。Git へのコミットや公開は行いません。
 
-完了時に次の3ファイルのパスが表示されます。署名の対象は更新情報です。MSI 自体は Authenticode 未署名です。
+更新情報の差し替えに失敗した場合は、新しく追加した版のフォルダーを作業場所に戻して片付けます。完了時に次の3ファイルのパスが表示されます。`<版番号>` は `latest-x64.txt` の2行目に記載されます。署名の対象は更新情報です。MSI 自体は Authenticode 未署名です。
 
-- `dist/CatJapaneseInput-3.35.6387.100/CatJapaneseInput-3.35.6387.100-Windows-x64-unsigned.msi`
-- `dist/CatJapaneseInput-3.35.6387.100/CatJapaneseInput-3.35.6387.100-Windows-x64-unsigned.msi.sha256`
+- `dist/CatJapaneseInput-<版番号>/CatJapaneseInput-<版番号>-Windows-x64-unsigned.msi`
+- `dist/CatJapaneseInput-<版番号>/CatJapaneseInput-<版番号>-Windows-x64-unsigned.msi.sha256`
 - `dist/latest-x64.txt`
 
 #### 配布ファイルを確認して公開する
@@ -252,7 +256,7 @@ git pull --ff-only && pwsh -NoProfile -File .\tools\mozc\verify-context-ime.ps1 
 次のテストで配布ファイルを再確認できます。実機での動作を確認した後、上記の3ファイルを同じコミットで `main` に公開すると、3.35.6386.100 の更新ツールが新版を検出します。
 
 ```powershell
-$version = '3.35.6387.100'
+$version = (Get-Content -LiteralPath .\dist\latest-x64.txt)[1]
 $msi = ".\dist\CatJapaneseInput-$version\CatJapaneseInput-$version-Windows-x64-unsigned.msi"
 pwsh -NoProfile -File .\test\updater.test.ps1 -ManifestPath .\dist\latest-x64.txt
 pwsh -NoProfile -File .\test\sign-update.test.ps1 -MsiPath $msi
@@ -328,6 +332,8 @@ node tools/evaluate.mjs evaluation-capture.jsonl --product --model model.json
 全件の正解率は `cases` を分母にします。採取時の通常候補列で許容表記を作れる件数は `displayedTargetReachable`、直接確定できる件数は `allCandidateReachable` です。部分消費や消費不明の予測は元の順位と分母に残ります。採点群の到達率は `reachableScoringGroups / scoringGroupsWithGold` で求めます。
 
 評価データには `acceptedTexts` と `targets` の少なくとも一方に正解を1件以上指定します。どちらも `null` は使えません。採取前は全文の `acceptedTexts` を付けておけば、分割が予想と異なる結果も評価できます。採取後、対応が確認できた変換例にだけ `"targets":[["箸","を","取る"]]` のように文節順のラベルを付けます。許容する文節列が複数あれば、それぞれを配列として並べます。
+
+読み、候補の表記、正解ラベルは、一つずつ正しい UTF-16 文字列にしてください。「𠮷」などのサロゲートペアを別の文節に分けたデータは、学習・評価の前にエラーになります。
 
 訂正操作は、採取した通常候補列を使って、下キー相当の候補移動、右キー相当の文節移動、確定を数える試算です。未達の操作数には `--operation-limit`（既定40）を計上します。実際の TSF では、予測の確定キー、同一表記の扱い、文字種候補の表示に別の規則があるため、実アプリのキー操作数を測るには打鍵試験が必要です。
 

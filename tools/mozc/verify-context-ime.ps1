@@ -127,6 +127,29 @@ function Read-CatjMsiRow($Database, [string] $Query, [int] $ColumnCount) {
     }
 }
 
+function Publish-CatjUpdate([string] $Folder, [string] $Destination, [string] $Manifest,
+                            [string] $Latest, [string] $PreviousHash) {
+    $dist = [IO.Path]::GetDirectoryName($Latest)
+    # Serialize only the final check and renames. Two concurrent builds
+    # must not both publish against the same previous version.
+    $lock = [IO.FileStream]::new((Join-Path $dist '.catj-update.lock'), 'CreateNew',
+        'ReadWrite', 'None', 4096, [IO.FileOptions]::DeleteOnClose)
+    try {
+        if ((Get-FileHash -LiteralPath $Latest).Hash -cne $PreviousHash) {
+            throw 'Update metadata changed during signing.'
+        }
+        [IO.Directory]::Move($Folder, $Destination)
+        try {
+            [IO.File]::Move($Manifest, $Latest, $true)
+        } catch {
+            # Return only the directory we just published to the caller's
+            # staging area. An existing release is never overwritten.
+            [IO.Directory]::Move($Destination, $Folder)
+            throw
+        }
+    } finally { $lock.Dispose() }
+}
+
 function New-CatjUpdate([string] $MsiPath, [string] $Version, [string] $Hash) {
     $dist = Join-Path $repository 'dist'
     $latest = Join-Path $dist 'latest-x64.txt'
@@ -150,9 +173,8 @@ function New-CatjUpdate([string] $MsiPath, [string] $Version, [string] $Hash) {
         [IO.File]::WriteAllText("$package.sha256", "$digest  $fileName`n", [Text.Encoding]::ASCII)
         & (Join-Path $PSScriptRoot 'sign-update.ps1') -MsiPath $package -KeyPath $KeyPath -OutputPath $manifest | Out-Null
         & (Join-Path $repository 'test/updater.test.ps1') -ManifestPath $manifest -PreviousManifestPath $latest
-        if ((Get-FileHash -LiteralPath $latest).Hash -cne $previousHash) { throw 'Update metadata changed during signing.' }
-        [IO.Directory]::Move($folder.FullName, $destination)
-        [IO.File]::Move($manifest, $latest, $true)
+        Publish-CatjUpdate -Folder $folder.FullName -Destination $destination `
+            -Manifest $manifest -Latest $latest -PreviousHash $previousHash
         Write-Output "Prepared CatJapaneseInput $Version for publication."
         Write-Output (Join-Path $destination $fileName)
         Write-Output (Join-Path $destination "$fileName.sha256")

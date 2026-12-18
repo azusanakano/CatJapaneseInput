@@ -517,6 +517,46 @@ void WaitForRestoreRetry(const std::filesystem::path& path) {
   }
 }
 
+TEST_F(CatjInputHistoryTest, ForgetDuringStartupSurvivesRestoreAndRestart) {
+  const catj::CommittedSegment paper[] = {{"かみ", "紙"}};
+  const catj::CommittedSegment bridge[] = {{"はし", "橋"}};
+  const catj::CommittedSegment cat[] = {{"ねこ", "猫"}};
+  {
+    CatjInputHistory history(path_);
+    const auto generation = history.CorrectionGeneration();
+    history.LearnWords(paper, "印刷", generation);
+    history.LearnWords(bridge, "川", generation);
+    history.LearnWords(cat, "", generation);
+  }
+  {
+    const std::filesystem::path words = path_.wstring() + L".words";
+    wil::unique_hfile lock(CreateFileW(words.c_str(), GENERIC_READ, 0, nullptr,
+                                      OPEN_EXISTING, 0, nullptr));
+    ASSERT_TRUE(lock);
+    CatjInputHistory history(path_);
+    ASSERT_NO_FATAL_FAILURE(WaitForRestoreRetry(words));
+    const auto generation = history.CorrectionGeneration();
+    history.LearnWords(paper, "", generation);
+    history.LearnWords(bridge, "", generation);
+    ASSERT_TRUE(history.ForgetWord("かみ", "紙"));
+    ASSERT_TRUE(history.ForgetWord("はし", "橋"));
+    history.LearnWords(paper, "用紙", generation);
+    lock.reset();  // Shutdown must merge the old file before saving.
+  }
+  CatjInputHistory restored(path_);
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (restored.PredictWords("ねこ", "").empty() &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(10ms);
+  }
+  ASSERT_EQ(restored.PredictWords("ねこ", "").size(), 1);
+  EXPECT_TRUE(restored.PredictWords("はし", "川").empty());
+  const auto learned = restored.PredictWords("かみ", "印刷");
+  ASSERT_EQ(learned.size(), 1);
+  EXPECT_EQ(learned[0].hits, 1);
+  EXPECT_EQ(learned[0].pairs, 0);
+}
+
 TEST_F(CatjInputHistoryTest, RetriesStartupReadAndMergesBothHistoriesOnce) {
   catj::CorrectionHistory corrections;
   corrections.Record({"いじ", "維持", "意地", "を", "でも"});

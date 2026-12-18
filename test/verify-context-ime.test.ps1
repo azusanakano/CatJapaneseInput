@@ -125,6 +125,27 @@ function Test-UpdatePreparation {
     if ([IO.File]::ReadAllText($manifest) -cne $original -or @(Get-ChildItem -LiteralPath $dist -Force).Count -ne 1) {
         throw 'A failed release changed the existing distribution.'
     }
+    # A concurrent publisher and a reader blocking the final rename must
+    # both leave the previous release intact and allow the same version to retry.
+    foreach ($blocked in '.catj-update.lock', 'latest-x64.txt') {
+        $handle = if ($blocked -eq 'latest-x64.txt') {
+            [IO.File]::OpenRead($manifest)
+        } else {
+            [IO.FileStream]::new((Join-Path $dist $blocked), 'CreateNew', 'ReadWrite', 'None',
+                4096, [IO.FileOptions]::DeleteOnClose)
+        }
+        try {
+            & $scriptPath @release -KeyPath $key | Out-Null
+            throw "Unexpectedly published with $blocked locked."
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($_.ScriptStackTrace -notmatch 'Publish-CatjUpdate' -or
+                ($cause -isnot [IO.IOException] -and $cause -isnot [UnauthorizedAccessException])) { throw }
+        } finally { $handle.Dispose() }
+        if ([IO.File]::ReadAllText($manifest) -cne $original -or @(Get-ChildItem -LiteralPath $dist -Force).Count -ne 1) {
+            throw "Failed publication with $blocked locked left a partial release."
+        }
+    }
     $savedLocal = $env:LOCALAPPDATA
     $savedCheckout = $env:CATJ_MOZC_CHECKOUT
     try {

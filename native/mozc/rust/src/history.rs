@@ -3,6 +3,7 @@
 //! Snapshot readers get immutable copies only when their revision changes.
 
 use crate::{correction, guard, words, Bytes, Correction, CorrectionView, SegmentView};
+use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -219,6 +220,9 @@ impl Storage {
 #[derive(Default)]
 struct State {
     contents: Contents,
+    // Only the word worker has a pending restore. Deletes made while it
+    // reads or retries must also apply to the older copy on disk.
+    pending_word_deletions: Option<BTreeSet<(Box<str>, Box<str>)>>,
     revision: u64,
     clear_revision: u64,
     completed_clear: u64,
@@ -233,6 +237,11 @@ struct State {
 
 impl State {
     fn merge(&mut self, mut restored: Contents) {
+        if let Some(deleted) = self.pending_word_deletions.take() {
+            for (reading, value) in deleted {
+                restored.words.remove(&reading, &value);
+            }
+        }
         if !restored.words.is_empty() {
             restored
                 .words
@@ -255,6 +264,25 @@ impl State {
         }
     }
 
+    fn forget_word(&mut self, key: &str, value: &str) -> bool {
+        // A locked file may delay restoration indefinitely. Never discard
+        // an earlier deletion to acknowledge a new one.
+        if self.exited
+            || self
+                .pending_word_deletions
+                .as_ref()
+                .is_some_and(|d| d.len() == words::LIMIT)
+            || !self.contents.words.remove(key, value)
+        {
+            return false;
+        }
+        if let Some(deleted) = &mut self.pending_word_deletions {
+            deleted.insert((key.into(), value.into()));
+        }
+        self.revision += 1;
+        true
+    }
+
     fn append(&mut self, text: &str, new_run: bool, generation: Option<u64>) -> bool {
         if self.exited || text.is_empty() || generation.is_some_and(|g| g != self.clear_revision) {
             return false;
@@ -270,6 +298,7 @@ impl State {
 
     fn clear(&mut self) -> u64 {
         self.contents = Contents::default();
+        self.pending_word_deletions = None;
         self.text_revision += 1;
         self.corrections_revision += 1;
         self.revision += 1;
@@ -319,13 +348,14 @@ impl Shared {
                     continue;
                 }
                 Err(Status::Unsupported) => {
+                    state.pending_word_deletions = None;
                     (storage.warn)(Warning::Unsupported);
                     state = self.wake.wait_while(state, waiting).unwrap();
                     if state.clear_revision == 0 {
                         return;
                     }
                 }
-                _ => {}
+                _ => state.pending_word_deletions = None,
             }
             break;
         }
@@ -414,6 +444,9 @@ struct Profile {
 extern "C" fn catj_history_new(storage: Storage, word_file: bool) -> *mut Profile {
     guard(std::ptr::null_mut(), || {
         let shared = Arc::new(Shared::default());
+        if word_file {
+            shared.lock().pending_word_deletions = Some(BTreeSet::new());
+        }
         let worker_state = Arc::clone(&shared);
         let warn = storage.warn;
         let worker = thread::Builder::new().spawn(move || {
@@ -557,14 +590,11 @@ unsafe extern "C" fn catj_words_forget(profile: &Profile, reading: Bytes, value:
         let Ok(value) = std::str::from_utf8(unsafe { value.as_slice() }) else {
             return false;
         };
-        let mut state = profile.shared.lock();
-        if state.exited || !state.contents.words.remove(key, value) {
-            return false;
+        let changed = profile.shared.lock().forget_word(key, value);
+        if changed {
+            profile.shared.wake.notify_all();
         }
-        state.revision += 1;
-        drop(state);
-        profile.shared.wake.notify_all();
-        true
+        changed
     })
 }
 
@@ -648,6 +678,35 @@ extern "C" fn catj_history_clear(profile: &Profile) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_deletions_end_at_restore_or_clear() {
+        for clear in [false, true] {
+            let mut state = State {
+                pending_word_deletions: Some(BTreeSet::new()),
+                ..State::default()
+            };
+            assert!(state.contents.words.learn("かみ", "紙", ""));
+            assert!(!state.forget_word("かみ", "神"));
+            assert!(state.forget_word("かみ", "紙"));
+            assert!(!state.forget_word("かみ", "紙"));
+            if clear {
+                state.clear();
+            } else {
+                let mut disk = Contents::default();
+                disk.words.learn("かみ", "紙", "印刷");
+                disk.words.learn("かみ", "神", "神社");
+                state.merge(disk);
+                let matches = state.contents.words.lookup("かみ", "");
+                assert_eq!(matches.len(), 1);
+                assert_eq!(&*matches[0].value, "神");
+            }
+            assert!(state.pending_word_deletions.is_none());
+            assert!(state.contents.words.learn("かみ", "紙", ""));
+            assert!(state.forget_word("かみ", "紙"));
+            assert!(state.pending_word_deletions.is_none());
+        }
+    }
 
     #[test]
     fn stopped_worker_cannot_acknowledge_new_text() {

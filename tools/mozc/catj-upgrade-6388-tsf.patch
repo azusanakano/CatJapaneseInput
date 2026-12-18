@@ -1,0 +1,536 @@
+diff --git a/src/session/session.cc b/src/session/session.cc
+index 7510f4d..d3738d5 100644
+--- a/src/session/session.cc
++++ b/src/session/session.cc
+@@ -173,7 +173,8 @@ void ReadCatjPredictions(win32::CatjInputHistory* history, const ImeContext& ses
+       session.GetConfig().history_learning_level() == config::Config::NO_HISTORY) {
+     return;
+   }
+-  const auto previous = commits.LastWord(history->CorrectionGeneration(), field.revision());
++  const auto previous = commits.LastWord(history->CorrectionGeneration(),
++                                         field.revision(), field.catj_document_revision());
+   preferences.catj_words = history->PredictWords(
+       session.composer().GetQueryForConversion(), previous);
+ }
+@@ -348,11 +349,11 @@ void Session::PrepareCatjCommit(commands::Command* command) {
+   if (catj::IsSingleCommit(result)) {
+     output->set_catj_correction_commit_id(catj_commits_.Prepare(
+         generation, revision, result.value(), std::move(corrections),
+-        {{result.key(), result.value()}}));
++        {{result.key(), result.value()}}, field.catj_document_revision()));
+   } else {
+     output->set_catj_correction_commit_id(catj_commits_.Prepare(
+         generation, revision, result.value(), std::move(corrections),
+-        catj::CommitSegments(result)));
++        catj::CommitSegments(result), field.catj_document_revision()));
+   }
+ }
+ #else
+diff --git a/src/win32/tip/BUILD.bazel b/src/win32/tip/BUILD.bazel
+index 9d55700..a5e25e4 100644
+--- a/src/win32/tip/BUILD.bazel
++++ b/src/win32/tip/BUILD.bazel
+@@ -827,17 +827,23 @@ mozc_cc_library(
+ mozc_cc_test(
+     name = "tip_surrounding_text_test",
+     size = "small",
+-    srcs = ["tip_surrounding_text_test.cc"],
++    srcs = [
++        "catj_tsf_edit_test.cc",
++        "tip_surrounding_text_test.cc",
++    ],
++    linkopts = ["uuid.lib"],
+     tags = MOZC_TAGS.WIN_ONLY,
+     target_compatible_with = ["@platforms//os:windows"],
+     deps = [
+         ":tip_private_context",
+         ":tip_range_util",
+         ":tip_surrounding_text",
++        ":tip_text_service",
+         ":tip_thread_context",
+         "//base:util",
+         "//base/win32:wide_char",
+         "//testing:gunit_main",
++        "@com_microsoft_wil//:wil",
+     ],
+ )
+
+diff --git a/src/win32/tip/tip_edit_session.cc b/src/win32/tip/tip_edit_session.cc
+index 9d258a1..0e4a32b 100644
+--- a/src/win32/tip/tip_edit_session.cc
++++ b/src/win32/tip/tip_edit_session.cc
+@@ -138,6 +138,9 @@ class AsyncSetFocusEditSessionImpl final
+   // This function is called back by the TSF thread manager when an edit
+   // request is granted.
+   STDMETHODIMP DoEditSession(TfEditCookie read_cookie) override {
++    auto* thread_context = text_service_->GetThreadContext();
++    if (!thread_context) return S_OK;
++    const auto focus = thread_context->GetCatjFocusId();
+     std::vector<InputScope> input_scopes;
+     wil::com_ptr_nothrow<ITfRange> selection_range;
+     TfActiveSelEnd active_sel_end = TF_AE_NONE;
+@@ -150,22 +153,22 @@ class AsyncSetFocusEditSessionImpl final
+           selection_range.get(), read_cookie, &input_scopes, &failure);
+     }
+     if (!TipSurroundingText::CacheCatjInputScope(
+-            text_service_.get(), context_.get(), status, input_scopes, failure)) {
++            text_service_.get(), context_.get(), focus, status, input_scopes, failure)) {
+       return S_OK;
+     }
+-    ITfThreadMgr* thread_manager = text_service_->GetThreadManager();
+-    TipThreadContext* thread_context = text_service_->GetThreadContext();
++    wil::com_ptr_nothrow<ITfThreadMgr> thread_manager(text_service_->GetThreadManager());
++    if (!thread_manager) return S_OK;
+     DWORD system_input_mode = 0;
+     if (!TipStatus::GetInputModeConversion(
+-            thread_manager, text_service_->GetClientID(), &system_input_mode)) {
++            thread_manager.get(), text_service_->GetClientID(), &system_input_mode)) {
+       // A failed mode query must not hide an already identified PIN.
+-      if (TipSurroundingText::IsFocusedContext(text_service_.get(), context_.get())) {
++      if (TipSurroundingText::HasCatjFocus(text_service_.get(), context_.get(), focus)) {
+         thread_context->GetInputModeManager()->OnChangeInputScope(input_scopes);
+       }
+       return E_FAIL;
+     }
+-    const bool open = TipStatus::IsOpen(thread_manager);
+-    if (!TipSurroundingText::IsFocusedContext(text_service_.get(), context_.get())) {
++    const bool open = TipStatus::IsOpen(thread_manager.get());
++    if (!TipSurroundingText::HasCatjFocus(text_service_.get(), context_.get(), focus)) {
+       return S_OK;
+     }
+     const auto action = thread_context->GetInputModeManager()->OnSetFocus(
+diff --git a/src/win32/tip/tip_edit_session_impl.cc b/src/win32/tip/tip_edit_session_impl.cc
+index ebc2c79..56e0c79 100644
+--- a/src/win32/tip/tip_edit_session_impl.cc
++++ b/src/win32/tip/tip_edit_session_impl.cc
+@@ -497,7 +497,7 @@ HRESULT DoEditSessionAfterComposition(TipTextService* text_service,
+
+ HRESULT OnEndEditImpl(TipTextService* text_service, ITfContext* context,
+                       TfEditCookie write_cookie, ITfEditRecord* edit_record,
+-                      bool* update_ui) {
++                      uint64_t focus, bool* update_ui) {
+   bool dummy_bool = false;
+   if (update_ui == nullptr) {
+     update_ui = &dummy_bool;
+@@ -513,7 +513,7 @@ HRESULT OnEndEditImpl(TipTextService* text_service, ITfContext* context,
+         context, write_cookie, &selection_range, &active_sel_end);
+     if (FAILED(result) || !selection_range) {
+       TipSurroundingText::CacheCatjInputScope(
+-          text_service, context, E_FAIL, {}, InputScopeFailure::kNone);
++          text_service, context, focus, E_FAIL, {}, InputScopeFailure::kNone);
+       return FAILED(result) ? result : E_FAIL;
+     }
+     std::vector<InputScope> input_scopes;
+@@ -521,7 +521,7 @@ HRESULT OnEndEditImpl(TipTextService* text_service, ITfContext* context,
+     result = TipRangeUtil::GetInputScopes(selection_range.get(), write_cookie,
+                                           &input_scopes, &failure);
+     if (!TipSurroundingText::CacheCatjInputScope(
+-            text_service, context, result, input_scopes, failure)) return S_OK;
++            text_service, context, focus, result, input_scopes, failure)) return S_OK;
+     TipInputModeManager* input_mode_manager =
+         text_service->GetThreadContext()->GetInputModeManager();
+     const auto actions = input_mode_manager->OnChangeInputScope(input_scopes);
+@@ -569,6 +569,7 @@ HRESULT OnEndEditImpl(TipTextService* text_service, ITfContext* context,
+       // ITfTextEditSink::OnEndEdit and some operations (e.g.,
+       // ITfComposition::EndComposition) result in failure in this edit
+       // session.
++      if (!TipSurroundingText::HasCatjFocus(text_service, context, focus)) return S_OK;
+       result = TipEditSession::SubmitAsync(text_service, context);
+       if (FAILED(result)) {
+         return result;
+@@ -594,6 +595,7 @@ HRESULT OnEndEditImpl(TipTextService* text_service, ITfContext* context,
+     // the application and Mozc server because we are already in
+     // ITfTextEditSink::OnEndEdit and some operations (e.g.,
+     // ITfComposition::EndComposition) result in failure in this edit session.
++    if (!TipSurroundingText::HasCatjFocus(text_service, context, focus)) return S_OK;
+     result = TipEditSession::CancelCompositionAsync(text_service, context);
+     *update_ui = false;
+     if (FAILED(result)) {
+@@ -609,14 +611,15 @@ HRESULT TipEditSessionImpl::OnEndEdit(TipTextService* text_service,
+                                       ITfContext* context,
+                                       TfEditCookie write_cookie,
+                                       ITfEditRecord* edit_record) {
++  auto* thread = text_service->GetThreadContext();
++  if (!thread) return S_OK;
++  const auto focus = thread->GetCatjFocusId();
+   bool update_ui = false;
+   const HRESULT result = OnEndEditImpl(text_service, context, write_cookie,
+-                                       edit_record, &update_ui);
+-  if (TipThreadContext* thread = text_service->GetThreadContext()) {
+-    TipSurroundingText::NoteCatjDocumentEdit(text_service, context, write_cookie, edit_record);
+-    thread->OnCatjContextEndEdit(context, edit_record);
+-  }
+-  if (update_ui) {
++                                       edit_record, focus, &update_ui);
++  if (!TipSurroundingText::HasCatjFocus(text_service, context, focus)) return result;
++  TipSurroundingText::NoteCatjDocumentEdit(text_service, context, write_cookie, edit_record);
++  if (update_ui && TipSurroundingText::HasCatjFocus(text_service, context, focus)) {
+     TipEditSessionImpl::UpdateUI(text_service, context, write_cookie);
+   }
+   return result;
+diff --git a/src/win32/tip/tip_surrounding_text.cc b/src/win32/tip/tip_surrounding_text.cc
+index 1b265d9..3904d51 100644
+--- a/src/win32/tip/tip_surrounding_text.cc
++++ b/src/win32/tip/tip_surrounding_text.cc
+@@ -731,13 +731,22 @@ std::optional<RECT> GetSelectionCaretBounds(ITfContext* context,
+ bool TipSurroundingText::IsFocusedContext(TipTextService* service, ITfContext* context) {
+   wil::com_ptr_nothrow<ITfDocumentMgr> focused;
+   wil::com_ptr_nothrow<ITfContext> top;
+-  ITfThreadMgr* thread_manager = service->GetThreadManager();
++  wil::com_ptr_nothrow<ITfThreadMgr> thread_manager(service->GetThreadManager());
+   return thread_manager && SUCCEEDED(thread_manager->GetFocus(&focused)) &&
+          focused &&
+          SUCCEEDED(focused->GetTop(&top)) &&
+          IsSameComObject(top.get(), context);
+ }
+
++bool TipSurroundingText::HasCatjFocus(TipTextService* service,
++                                      ITfContext* context, uint64_t focus_id) {
++  // GetFocus/GetTop can themselves dispatch a nested callback. Always
++  // recover the thread from the service after the last COM call.
++  if (!IsFocusedContext(service, context)) return false;
++  const auto* current = service->GetThreadContext();
++  return current && current->GetCatjFocusId() == focus_id;
++}
++
+ bool TipSurroundingText::Get(TipTextService* text_service, ITfContext* context,
+                              TipSurroundingTextInfo* info) {
+   if (info == nullptr) {
+@@ -899,37 +908,48 @@ bool TipSurroundingText::SendCommandWithFieldPrivacy(
+     auto* previous = service->GetPrivateContext(context);
+     return previous && previous->GetClient()->SendCommand(command, output);
+   }
++  const auto* thread = service->GetThreadContext();
++  if (!thread) return false;
++  const auto focus = thread->GetCatjFocusId();
+   const bool normal = CanPersonalize(service, context);
+   if (ShouldBypassCatjKey(service)) return false;
+   if (!normal && command.type() == commands::SessionCommand::CONVERT_REVERSE) {
+     return false;
+   }
+-  auto* data = service->GetPrivateContext(context);
+-  if (!data) return false;
+   commands::Context field;
+   field.set_catj_private_input(!normal);
++  if (normal) {
++    // A candidate clicked after an edit belongs to the same document
++    // revision as a candidate committed with the keyboard.
++    if (!HasCatjFocus(service, context, focus)) return false;
++    field.set_revision(thread->GetFocusRevision());
++    field.set_catj_document_revision(thread->GetCatjDocumentRevision());
++  }
++  auto* data = service->GetPrivateContext(context);
++  if (!data) return false;
+   data->set_last_input_private(!normal);
+   return data->GetClient()->SendCommandWithContext(command, field, output);
+ }
+
+ bool TipSurroundingText::CacheCatjInputScope(
+-    TipTextService* service, ITfContext* context, HRESULT status,
++    TipTextService* service, ITfContext* context, uint64_t focus, HRESULT status,
+     std::span<const InputScope> scopes, InputScopeFailure failure) {
+-  auto* thread = service->GetThreadContext();
+-  if (!thread || !IsFocusedContext(service, context)) return false;
+-  const auto revision = thread->GetFocusRevision();
++  // The selection and its scopes were read before entering this function.
++  if (!HasCatjFocus(service, context, focus)) return false;
+   const HWND window = GetFocusedInputWindow();
+   auto* data = service->GetPrivateContext(context);
+   const bool normal = data && data->has_text_edit_sink() &&
+       window && !HasPasswordMask(window) &&
+       IsCatjHistoryField(context, window, status, scopes, failure);
+-  if (!IsFocusedContext(service, context) || thread != service->GetThreadContext() ||
+-      revision != thread->GetFocusRevision()) return false;
++  if (!HasCatjFocus(service, context, focus)) return false;
++  auto* thread = service->GetThreadContext();
+   thread->SetCatjNormalField(normal ? window : nullptr, normal ? context : nullptr);
+   if (!normal) {
+     thread->ClearCatjPredictionContext();
++    if (!HasCatjFocus(service, context, focus)) return false;
+     thread->EndCatjComposition();
+     thread->CancelCatjContextPreview();
++    return HasCatjFocus(service, context, focus);
+   }
+   return true;
+ }
+@@ -950,12 +970,14 @@ void TipSurroundingText::CacheCatjCaret(TipTextService* service,
+   auto* thread = service->GetThreadContext();
+   if (!thread) return;
+   const int32_t revision = thread->GetFocusRevision();
++  const auto focus = thread->GetCatjFocusId();
++  const auto document = thread->GetCatjDocumentRevision();
+   const bool has_commits = !thread->catj_commits().empty();
+   thread->SetCatjPreeditStart(std::nullopt);
+   thread->SetCatjHistoryFieldVerified(false);
+-  const HWND window = GetCatjContextPreviewAnchor(service);
+   thread->SetCatjCaret(nullptr, std::nullopt);
+-  if (!window || !IsFocusedContext(service, context)) return;
++  const HWND window = GetCatjContextPreviewAnchor(service);
++  if (!window || !HasCatjFocus(service, context, focus)) return;
+
+   wil::com_ptr_nothrow<ITfRange> selection, range;
+   TfActiveSelEnd active = TF_AE_NONE;
+@@ -969,7 +991,9 @@ void TipSurroundingText::CacheCatjCaret(TipTextService* service,
+   InputScopeFailure failure = InputScopeFailure::kNone;
+   const HRESULT scope_result = TipRangeUtil::GetInputScopes(range.get(), cookie, &scopes, &failure);
+   if (HasCatjNonNormalScope(scopes)) {
+-    RevokeCatjScopeIfCurrent(service, thread, context, window, revision, scopes);
++    if (HasCatjFocus(service, context, focus)) {
++      RevokeCatjScopeIfCurrent(service, thread, context, window, revision, scopes);
++    }
+     return;
+   }
+   const auto* data = service->GetPrivateContext(context);
+@@ -978,18 +1002,19 @@ void TipSurroundingText::CacheCatjCaret(TipTextService* service,
+   const auto preedit_start =
+       verified && has_commits && CanTrackCatjCommits(service, context)
+           ? CatjRangeStart(range.get()) : std::nullopt;
++  // Layout can call back into the host. Publish the lease and the caret
++  // together only after the view and the original document are verified.
++  const auto bounds = GetSelectionCaretBounds(context, cookie, selection.get(), active);
+   if (window != GetCatjContextPreviewAnchor(service) ||
+-      !IsFocusedContext(service, context) ||
+-      service->GetThreadContext() != thread ||
+-      thread->GetFocusRevision() != revision) {
++      !HasCatjFocus(service, context, focus) ||
++      thread->GetCatjDocumentRevision() != document) {
+     return;
+   }
+   thread->ActivateCatjLease(window, context);
+   thread->SetCatjHistoryFieldVerified(verified);
+   thread->SetCatjPreeditStart(preedit_start);
+
+-  if (const auto bounds =
+-          GetSelectionCaretBounds(context, cookie, selection.get(), active)) {
++  if (bounds) {
+     thread->SetCatjCaret(window, POINT{bounds->left, bounds->top +
+                                       (bounds->bottom - bounds->top) / 2});
+   }
+@@ -1002,9 +1027,12 @@ void TipSurroundingText::NoteCatjCommit(TipTextService* service, ITfContext* con
+   auto* thread = service->GetThreadContext();
+   if (!thread) return;
+   const auto revision = thread->GetFocusRevision();
++  const auto focus = thread->GetCatjFocusId();
++  const auto document = thread->GetCatjDocumentRevision();
+   const HWND editor = GetCatjContextPreviewAnchor(service);
+-  if (!editor || !IsFocusedContext(service, context)) {
+-    if (auto* current = service->GetThreadContext()) current->ClearCatjPredictionContext();
++  if (!HasCatjFocus(service, context, focus)) return;
++  if (!editor) {
++    thread->ClearCatjPredictionContext();
+     return;
+   }
+   const auto position = CanTrackCatjCommits(service, context)
+@@ -1015,6 +1043,7 @@ void TipSurroundingText::NoteCatjCommit(TipTextService* service, ITfContext* con
+   InputScopeFailure failure = InputScopeFailure::kNone;
+   const HRESULT status =
+       TipRangeUtil::GetInputScopes(committed_range, cookie, &scopes, &failure);
++  if (!HasCatjFocus(service, context, focus)) return;
+   if (HasCatjNonNormalScope(scopes)) {
+     RevokeCatjScopeIfCurrent(service, thread, context, editor, revision, scopes);
+     return;
+@@ -1023,8 +1052,8 @@ void TipSurroundingText::NoteCatjCommit(TipTextService* service, ITfContext* con
+       IsCatjHistoryField(context, editor, status, scopes, failure) ||
+       VerifyCatjBackingScopeForCommit(service, context, editor, revision, scopes);
+   if (editor != GetCatjContextPreviewAnchor(service) ||
+-      !IsFocusedContext(service, context) || service->GetThreadContext() != thread ||
+-      thread->GetFocusRevision() != revision) {
++      !HasCatjFocus(service, context, focus) ||
++      thread->GetCatjDocumentRevision() != document) {
+     return;
+   }
+   if (!verified) {
+@@ -1057,20 +1086,32 @@ void TipSurroundingText::NoteCatjDocumentEdit(TipTextService* service,
+                                              ITfContext* context, TfEditCookie cookie,
+                                              ITfEditRecord* record) {
+   auto* thread = service->GetThreadContext();
+-  if (!thread || !IsFocusedContext(service, context) ||
+-      !TipRangeUtil::HasTextSelectionOrInputScopeUpdates(record)) return;
++  if (!thread) return;
++  const auto focus = thread->GetCatjFocusId();
++  auto document = thread->GetCatjDocumentRevision();
++  const auto current = [&] {
++    return HasCatjFocus(service, context, focus) &&
++           thread->GetCatjDocumentRevision() == document;
++  };
++  const bool changed = TipRangeUtil::HasTextSelectionOrInputScopeUpdates(record);
++  if (!current()) return;
++  thread->OnCatjContextEndEdit(context, changed);
++  if (!changed) return;
+
+   BOOL own_write = FALSE;
+   const bool input_scope_changed = TipRangeUtil::HasInputScopeUpdates(record);
+   const bool writer_known = context->InWriteSession(service->GetClientID(), &own_write) == S_OK;
+-  if (input_scope_changed) thread->ClearCatjPredictionContext();
++  if (!current()) return;
++  if (input_scope_changed) {
++    thread->ClearCatjPredictionContext();
++    if (!current()) return;
++  }
+   if (thread->catj_retype().Active()) {
+-    const auto revision = thread->GetFocusRevision();
+     const HWND editor = GetCatjContextPreviewAnchor(service);
++    if (!current()) return;
+     const auto edit = writer_known && thread->catj_retype().Matches(context, editor)
+         ? ReadCatjRetypeEdit(context, cookie, record, own_write != FALSE) : std::nullopt;
+-    if (GetCatjContextPreviewAnchor(service) != editor || !IsFocusedContext(service, context) ||
+-        service->GetThreadContext() != thread || thread->GetFocusRevision() != revision) return;
++    if (GetCatjContextPreviewAnchor(service) != editor || !current()) return;
+     if (edit) {
+       thread->catj_retype().Observe(own_write != FALSE, edit->document_end, edit->selection,
+                                     edit->change, edit->composition);
+@@ -1080,20 +1121,26 @@ void TipSurroundingText::NoteCatjDocumentEdit(TipTextService* service,
+   }
+   if (input_scope_changed || !writer_known || !own_write) {
+     // Do not change focus_revision_: it also identifies the previous
+-    // confirmed text for retyping. Only the converter's continuity changed.
++    // confirmed text for retyping. Break both conversion and word adjacency.
+     thread->NoteCatjExternalEdit();
++    document = thread->GetCatjDocumentRevision();
+     thread->catj_commits().Clear();
+     thread->SetCatjPreeditStart(std::nullopt);
+   }
+-  auto invalidate = [&] { thread->InvalidateCatjDocument(); };
+-  if (!GetCatjContextPreviewAnchor(service)) return thread->EndCatjComposition();
++  const auto invalidate = [&] {
++    if (current()) thread->InvalidateCatjDocument();
++  };
++  const HWND editor = GetCatjContextPreviewAnchor(service);
++  if (!current()) return;
++  if (!editor) return thread->EndCatjComposition();
+   if (!thread->IsCatjComposing(context)) return;
+   auto composition = TipCompositionUtil::GetCompositionView(context, cookie);
+   wil::com_ptr_nothrow<ITfRange> range, selection;
+   if (!composition || composition->GetRange(&range) != S_OK || !range ||
+       TipRangeUtil::GetDefaultSelection(context, cookie, &selection, nullptr) != S_OK ||
+       !selection || !TipRangeUtil::IsRangeCovered(cookie, selection.get(), range.get())) {
+-    return thread->EndCatjComposition();
++    if (current()) thread->EndCatjComposition();
++    return;
+   }
+   // Text edits confined to the owned preedit leave the surrounding text valid.
+   // Any input-scope update invalidates it independently of the changed range.
+@@ -1109,7 +1156,7 @@ void TipSurroundingText::NoteCatjDocumentEdit(TipTextService* service,
+     fetched = 0;
+     const HRESULT next = text_changes->Next(1, &change, &fetched);
+     if (next == S_FALSE && fetched == 0) {
+-      CacheCatjCaret(service, context, cookie);
++      if (current()) CacheCatjCaret(service, context, cookie);
+       return;
+     }
+     if (next != S_OK || fetched != 1 || !change ||
+diff --git a/src/win32/tip/tip_surrounding_text.h b/src/win32/tip/tip_surrounding_text.h
+index 75e970d..c5be9bf 100644
+--- a/src/win32/tip/tip_surrounding_text.h
++++ b/src/win32/tip/tip_surrounding_text.h
+@@ -106,6 +106,8 @@ class TipSurroundingText {
+
+   static void CacheCatjCaret(TipTextService* service, ITfContext* context,
+                             TfEditCookie cookie);
++  static bool HasCatjFocus(TipTextService* service, ITfContext* context,
++                           uint64_t focus_id);
+   static void NoteCatjDocumentEdit(TipTextService* service, ITfContext* context,
+                                  TfEditCookie cookie, ITfEditRecord* record);
+   static void NoteCatjCommit(TipTextService* service, ITfContext* context,
+@@ -121,7 +123,8 @@ class TipSurroundingText {
+       TipTextService* service, ITfContext* context,
+       const commands::SessionCommand& command, commands::Output* output);
+   static bool CacheCatjInputScope(TipTextService* service, ITfContext* context,
+-                                  HRESULT status, std::span<const InputScope> scopes,
++                                  uint64_t focus, HRESULT status,
++                                  std::span<const InputScope> scopes,
+                                   InputScopeFailure failure);
+
+   // Returns the focused window if it can host a conversion preview.
+diff --git a/src/win32/tip/tip_thread_context.cc b/src/win32/tip/tip_thread_context.cc
+index 19365b4..e67db13 100644
+--- a/src/win32/tip/tip_thread_context.cc
++++ b/src/win32/tip/tip_thread_context.cc
+@@ -40,7 +40,6 @@
+ #include "base/win32/win_util.h"
+ #include "win32/catj/capture_lease.h"
+ #include "win32/tip/tip_input_mode_manager.h"
+-#include "win32/tip/tip_range_util.h"
+ #include "win32/tip/tip_text_service.h"
+
+ namespace mozc {
+@@ -49,6 +48,11 @@ namespace tsf {
+
+ namespace {
+
++uint64_t NextCatjFocusId() {
++  static std::atomic<uint64_t> next = 0;
++  return ++next;
++}
++
+ TipInputModeManager::Config GetConfig() {
+   TipInputModeManager::Config config;
+   config.use_global_mode = WinUtil::IsPerUserInputSettingsEnabled();
+@@ -57,7 +61,8 @@ TipInputModeManager::Config GetConfig() {
+
+ }  // namespace
+
+-TipThreadContext::TipThreadContext() : input_mode_manager_(GetConfig()) {}
++TipThreadContext::TipThreadContext()
++    : input_mode_manager_(GetConfig()), catj_focus_id_(NextCatjFocusId()) {}
+
+ TipThreadContext::~TipThreadContext() { EndCatjComposition(); }
+
+@@ -125,6 +130,7 @@ TipThreadContext::TakeCatjConfirmedText() {
+ }
+
+ void TipThreadContext::IncrementFocusRevision() {
++  catj_focus_id_ = NextCatjFocusId();
+   SetCatjNormalField(nullptr, nullptr);
+   ClearCatjPredictionContext();
+   EndCatjComposition();
+@@ -160,8 +166,7 @@ void TipThreadContext::CancelCatjContextPreview() {
+   catj_context_preview_.Hide();
+ }
+
+-void TipThreadContext::OnCatjContextEndEdit(ITfContext* context,
+-                                           ITfEditRecord* edit_record) {
++void TipThreadContext::OnCatjContextEndEdit(ITfContext* context, bool changed) {
+   if (!catj_context_preview_context_ ||
+       catj_context_preview_context_ != context) {
+     return;
+@@ -175,7 +180,7 @@ void TipThreadContext::OnCatjContextEndEdit(ITfContext* context,
+   if (preview && std::exchange(preview->awaiting_own_end_edit, false)) {
+     return;
+   }
+-  if (TipRangeUtil::HasTextSelectionOrInputScopeUpdates(edit_record)) {
++  if (changed) {
+     CancelCatjContextPreview();
+   }
+ }
+diff --git a/src/win32/tip/tip_thread_context.h b/src/win32/tip/tip_thread_context.h
+index 00fe734..df71b5e 100644
+--- a/src/win32/tip/tip_thread_context.h
++++ b/src/win32/tip/tip_thread_context.h
+@@ -73,7 +73,7 @@ class TipThreadContext {
+                               std::string text);
+   std::optional<CatjContextPreview> TakeCatjContextPreview();
+   void CancelCatjContextPreview();
+-  void OnCatjContextEndEdit(ITfContext* context, ITfEditRecord* edit_record);
++  void OnCatjContextEndEdit(ITfContext* context, bool changed);
+
+   void SetCatjCaret(HWND window, std::optional<POINT> point) {
+     catj_caret_window_ = window;
+@@ -154,6 +154,9 @@ class TipThreadContext {
+   }
+   void NoteCatjExternalEdit() { ++catj_document_revision_; }
+   uint32_t GetCatjDocumentRevision() const { return catj_document_revision_; }
++  // Local to the TIP. A new activation can reuse both the old thread
++  // address and the initial focus revision sent to the server.
++  uint64_t GetCatjFocusId() const { return catj_focus_id_; }
+   int32_t GetFocusRevision() const { return focus_revision_; }
+   void IncrementFocusRevision();
+
+@@ -184,6 +187,7 @@ class TipThreadContext {
+   ITfContext* catj_normal_context_ = nullptr;
+   uint32_t catj_document_revision_ = 0;
+   int32_t focus_revision_ = 0;
++  uint64_t catj_focus_id_;
+   CatjPrecedingReadWindow catj_read_window_;
+   CatjCommittedText catj_commits_;
+   CatjRetypeTracker catj_retype_;

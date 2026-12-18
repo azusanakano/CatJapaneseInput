@@ -1,0 +1,74 @@
+# "ねこ" was followed by "せんたく". The more frequent standalone word is "せんもん".
+SET_CONFIG	catj_context_scope	CATJ_CONTEXT_FIELD
+SET_CONFIG	history_learning_level	DEFAULT_HISTORY
+SET_CONFIG	use_history_suggest	true
+SEND_KEY	on
+SEND_KEYS	neko
+SEND_KEY_WITH_OPTION	enter	context.input_field_type=NORMAL	context.catj_document_revision=0
+EXPECT_RESULT	ねこ
+SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=CATJ_RECORD_CONFIRMED_TEXT	context.input_field_type=NORMAL	context.catj_history_starts_new_run=true	context.catj_correction_commit_id=1	context.catj_confirmed_text="ねこ"
+EXPECT_CONSUMED	true
+SEND_KEYS	senntaku
+SEND_KEY_WITH_OPTION	enter	context.input_field_type=NORMAL	context.catj_document_revision=0
+EXPECT_RESULT	せんたく
+SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=CATJ_RECORD_CONFIRMED_TEXT	context.input_field_type=NORMAL	context.catj_correction_commit_id=2	context.catj_confirmed_text="せんたく"
+EXPECT_CONSUMED	true
+RESET_CONTEXT
+SEND_KEYS	sennmonn
+SEND_KEY_WITH_OPTION	enter	context.input_field_type=NORMAL	context.catj_document_revision=0
+EXPECT_RESULT	せんもん
+SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=CATJ_RECORD_CONFIRMED_TEXT	context.input_field_type=NORMAL	context.catj_history_starts_new_run=true	context.catj_correction_commit_id=3	context.catj_confirmed_text="せんもん"
+EXPECT_CONSUMED	true
+RESET_CONTEXT
+SEND_KEYS	sennmonn
+SEND_KEY_WITH_OPTION	enter	context.input_field_type=NORMAL	context.catj_document_revision=0
+EXPECT_RESULT	せんもん
+SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=CATJ_RECORD_CONFIRMED_TEXT	context.input_field_type=NORMAL	context.catj_history_starts_new_run=true	context.catj_correction_commit_id=4	context.catj_confirmed_text="せんもん"
+EXPECT_CONSUMED	true
+RESET_CONTEXT
+
+# Without a predecessor, frequency wins.
+SEND_KEYS	sen
+SEND_KEY_WITH_OPTION	n	context.input_field_type=NORMAL	context.catj_document_revision=0
+EXPECT_CANDIDATE	0	せんもん
+RESET_CONTEXT
+
+# Adjacent text in the same document still benefits from the pair.
+SEND_KEYS	neko
+SEND_KEY_WITH_OPTION	enter	context.input_field_type=NORMAL	context.catj_document_revision=0
+EXPECT_RESULT	ねこ
+SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=CATJ_RECORD_CONFIRMED_TEXT	context.input_field_type=NORMAL	context.catj_history_starts_new_run=true	context.catj_correction_commit_id=5	context.catj_confirmed_text="ねこ"
+EXPECT_CONSUMED	true
+SEND_KEY_WITH_OPTION	s	context.input_field_type=NORMAL	context.catj_document_revision=0
+SEND_KEYS	en
+SEND_KEY_WITH_OPTION	n	context.input_field_type=NORMAL	context.catj_document_revision=0
+EXPECT_PREEDIT	せん
+EXPECT_CANDIDATE	0	せんたく
+RESET_CONTEXT
+
+# An external edit or selection change advances only the document revision.
+SEND_KEYS	neko
+SEND_KEY_WITH_OPTION	enter	context.input_field_type=NORMAL	context.catj_document_revision=0
+EXPECT_RESULT	ねこ
+SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=CATJ_RECORD_CONFIRMED_TEXT	context.input_field_type=NORMAL	context.catj_history_starts_new_run=true	context.catj_correction_commit_id=6	context.catj_confirmed_text="ねこ"
+EXPECT_CONSUMED	true
+SEND_KEY_WITH_OPTION	s	context.input_field_type=NORMAL	context.catj_document_revision=1
+SEND_KEY_WITH_OPTION	e	context.input_field_type=NORMAL	context.catj_document_revision=1
+SEND_KEY_WITH_OPTION	n	context.input_field_type=NORMAL	context.catj_document_revision=1
+SEND_KEY_WITH_OPTION	n	context.input_field_type=NORMAL	context.catj_document_revision=1
+EXPECT_PREEDIT	せん
+EXPECT_CANDIDATE	0	せんもん
+RESET_CONTEXT
+
+# A command commit in the new revision starts a fresh pair.
+SEND_KEYS	neko
+SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=SUBMIT	context.input_field_type=NORMAL	context.catj_document_revision=2
+EXPECT_RESULT	ねこ
+SEND_KEY_WITH_OPTION	enter	type=SEND_COMMAND	command.type=CATJ_RECORD_CONFIRMED_TEXT	context.input_field_type=NORMAL	context.catj_history_starts_new_run=true	context.catj_correction_commit_id=7	context.catj_confirmed_text="ねこ"
+EXPECT_CONSUMED	true
+SEND_KEY_WITH_OPTION	s	context.input_field_type=NORMAL	context.catj_document_revision=2
+SEND_KEY_WITH_OPTION	e	context.input_field_type=NORMAL	context.catj_document_revision=2
+SEND_KEY_WITH_OPTION	n	context.input_field_type=NORMAL	context.catj_document_revision=2
+SEND_KEY_WITH_OPTION	n	context.input_field_type=NORMAL	context.catj_document_revision=2
+EXPECT_PREEDIT	せん
+EXPECT_CANDIDATE	0	せんたく

@@ -86,23 +86,25 @@ class CommitTracker {
     requires std::same_as<Parts, std::vector<CommittedSegment>>
   uint64_t Prepare(uint64_t generation, int32_t revision, Text&& text,
                    std::vector<Correction> corrections,
-                   Parts&& segments) {
+                   Parts&& segments, uint32_t document_revision = 0) {
     uint64_t id;
-    auto& record = Reserve(generation, revision, segments, id);
+    auto& record = Reserve(generation, revision, document_revision, segments, id);
     record.text = std::forward<Text>(text);
     record.corrections = std::move(corrections);
     return id;
   }
   uint64_t Prepare(uint64_t generation, int32_t revision, std::string_view text,
                    std::vector<Correction> corrections,
-                   const std::vector<CommittedSegment>& segments) {
+                   const std::vector<CommittedSegment>& segments,
+                   uint32_t document_revision = 0) {
     return Prepare(generation, revision, text, std::move(corrections),
-                   std::vector<CommittedSegment>(segments));
+                   std::vector<CommittedSegment>(segments), document_revision);
   }
   // A complete single token can be submitted directly from Mozc.
   uint64_t Prepare(uint64_t generation, int32_t revision, std::string_view text,
                    std::vector<Correction> corrections,
-                   std::initializer_list<CommittedSegment> segments);
+                   std::initializer_list<CommittedSegment> segments,
+                   uint32_t document_revision = 0);
   bool Confirm(uint64_t id, uint64_t generation, int32_t revision,
                std::string_view text, bool starts_new_run,
                uint64_t replaced_id = 0, uint32_t offset_utf16 = 0);
@@ -110,17 +112,19 @@ class CommitTracker {
   // Drain the confirmed prefix in issue order. At the next commit or session
   // end, skip missing acknowledgements only as far as the last confirmed item.
   std::optional<Confirmed> TakeReady(bool skip_gaps = false);
-  // Borrowed until the next tracker mutation. A word belongs to this
-  // session and focus only, even though the dictionary spans sessions.
+  // Borrowed until the next tracker mutation. An explicit replacement can
+  // still refer to these segments after the document has changed.
   std::span<const CommittedSegment> LastSegments() const;
-  std::string_view LastWord(uint64_t generation, int32_t revision) const;
+  // Implicit word adjacency requires the same session, focus and document.
+  std::string_view LastWord(uint64_t generation, int32_t revision,
+                            uint32_t document_revision = 0) const;
   void BreakWordRun();
   void Reset();
 
  private:
   struct Storage;
   Storage& EnsureStorage();
-  Confirmed& Reserve(uint64_t generation, int32_t revision,
+  Confirmed& Reserve(uint64_t generation, int32_t revision, uint32_t document_revision,
                      std::vector<CommittedSegment>& segments, uint64_t& id);
   std::unique_ptr<Storage> storage_;
 };

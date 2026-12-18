@@ -27,6 +27,14 @@ inline constexpr Word words[] = {{"kaitou","かいとう"}, {"hashi","はし"},
 inline constexpr int schedule[][4] = {
     {0,8,32,16}, {8,16,0,32}, {16,32,8,0}, {32,0,16,8}};
 struct Plan { int rounds=4, cycles=8, warmups=2; };
+struct TrialOrder { int word; bool prediction_first; };
+inline TrialOrder OrderFor(const Plan& p, int round, int cycle, int index) {
+  const int word = (index + round + cycle + p.warmups) % int(std::size(words));
+  // Alternate for each word across measured cycles, including odd-length
+  // blocks. Using its rotating position here would always favor one mode.
+  const int trial = round * p.cycles + cycle;
+  return {word, (word + trial) % 2 == 0};
+}
 inline int Samples(const Plan& p) { return p.rounds * p.cycles * int(std::size(words)); }
 inline std::int64_t BudgetUs(int kib) { return 2000 + 6000LL * kib / 32; }
 

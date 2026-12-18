@@ -117,6 +117,17 @@ test('requires strict lead and gain margins and preserves baseline for nonfinite
   }
 });
 
+test('every candidate and reading must be well-formed before joining segments', () => {
+  const split = conversion(segment([candidate(0, '\ud842')]), segment([candidate(0, '\udfb7')]));
+  assert.throws(() => evaluateCases([{ ...split, acceptedTexts: ['𠮷'] }]), /candidate/i);
+  const badReading = segment([candidate(0, '吉')], { reading: '\ud842' });
+  assert.throws(() => validateSample(conversion(badReading)), /segment/i);
+  assert.throws(() => validateSample(prediction([candidate(0, '吉', { reading: '\udfb7' })])), /candidate/i);
+
+  const intact = conversion(segment([candidate(0, '𠮷')]), segment([candidate(0, '野')]));
+  assert.equal(evaluateCases([{ ...intact, acceptedTexts: ['𠮷野'] }]).conversion.baseline.firstCorrect, 1);
+});
+
 test('rejects duplicate candidate IDs within a segment', () => {
   const segmentWithDuplicate = segment([candidate(1, '回答'), candidate(1, '解凍')]);
   assert.throws(() => validateSample(conversion(segmentWithDuplicate)), TypeError);

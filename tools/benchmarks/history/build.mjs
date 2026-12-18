@@ -53,7 +53,10 @@ const wordMemory = {...optimized6384,
    handler:'07c513a02cec5ca0dbf260f63399e5be9eae0b47195648bbba01affd2202c202',
    reranker:'310c42172c27eb2e48d7438ac3580b3e781d48528e75a1173fc9dc3cfba7065a',
    history:'54e4314b2ce1fb5128ad4491ab154c4e6ae43cb229341b884c8d213c13211e78'};
+const documentAwareWords = {...wordMemory,
+   session:'a48c8feea4486e471ecca7488d856df7b925e7f18dbbc6ad34e8fe56c3dbad91'};
 const versions = [
+  documentAwareWords,
   wordMemory,
   optimized6384,
   reviewed6384,
@@ -109,7 +112,7 @@ export function inspect(src) {
   const session = hash('session/session.cc');
   let version = versions.find(v => v.converter === digest && v.modelSource === modelSource && v.session === session);
   if (!version) throw Error('Unsupported engine_converter.cc, catj_context_model.cc and session.cc combination. See docs/benchmarks/history-evaluation.md.');
-  if (version === optimized6384 || version === wordMemory) {
+  if (version === optimized6384 || version === wordMemory || version === documentAwareWords) {
     version = {...version, ...rustRelease(read(path.join(src, 'version.bzl')))};
   }
   const expected = {
@@ -223,7 +226,9 @@ function instrument(src, {version, model, dictionary, core}) {
   }
   writeNew(path.join(src,'session/catj_bench_build.h'),
     '#pragma once\nnamespace catj_bench {\n' +
-    'inline constexpr char kRef[] = "' + version.ref + (core ? ' catj_core.lib@' + core : '') + '";\n' +
+    'inline constexpr char kRef[] = "' + version.ref +
+    (version.session === documentAwareWords.session ? ' session.cc@' + version.session : '') +
+    (core ? ' catj_core.lib@' + core : '') + '";\n' +
     'inline constexpr char kModel[] = "' + model + '";\n' +
     'inline constexpr char kDictionary[] = "' + dictionary + '";\n}\n');
 }

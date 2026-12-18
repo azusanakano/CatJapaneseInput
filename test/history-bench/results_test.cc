@@ -117,6 +117,21 @@ int main(int argc, char** argv) try {
 
   const Plan p{};
   Test(Samples(p) == 128);
+  for (const Plan plan : {p, Plan{4, 3, 1}, Plan{8, 1, 3}}) {
+    std::array<int, std::size(words)> first{};
+    for (int r = 0; r < plan.rounds; ++r) {
+      for (int c = -plan.warmups; c < plan.cycles; ++c) {
+        std::array<bool, std::size(words)> seen{};
+        for (int i = 0; i < int(std::size(words)); ++i) {
+          const auto [word, prediction_first] = OrderFor(plan, r, c, i);
+          Test(!seen.at(word));
+          seen[word] = true;
+          if (c >= 0 && prediction_first) ++first[word];
+        }
+      }
+    }
+    for (int count : first) Test(2 * count == plan.rounds * plan.cycles);
+  }
   std::vector<Sample> samples;
   for (int r = 0; r < p.rounds; r++)
     for (int pos = 0; pos < 4; pos++) {

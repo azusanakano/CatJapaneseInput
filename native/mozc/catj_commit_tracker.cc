@@ -45,11 +45,13 @@ struct CommitTracker::Storage {
   struct Slot {
     Confirmed record;
     Parts parts;
+    uint32_t document_revision = 0;
     bool replacement = false;
   };
   rust::Tracker tracker{};
   std::array<Slot, kSlots> slots{};
   Parts previous;
+  uint32_t previous_document_revision = 0;
   bool contiguous = false;
 
   static std::span<const CommittedSegment> View(const Parts& parts) {
@@ -76,11 +78,13 @@ struct CommitTracker::Storage {
     contiguous = false;
   }
 
-  Slot& Prepare(uint64_t generation, int32_t revision, uint64_t& id) {
+  Slot& Prepare(uint64_t generation, int32_t revision,
+                uint32_t document_revision, uint64_t& id) {
     bool reset = false;
     id = rust::catj_tracker_prepare(&tracker, generation, revision, &reset);
     if (reset) Clear();
     auto& slot = Get(id);
+    slot.document_revision = document_revision;
     slot.replacement = false;
     slot.record.previous_word.clear();
     slot.record.generation = generation;
@@ -105,9 +109,9 @@ CommitTracker::Storage& CommitTracker::EnsureStorage() {
 }
 
 CommitTracker::Confirmed& CommitTracker::Reserve(
-    uint64_t generation, int32_t revision,
+    uint64_t generation, int32_t revision, uint32_t document_revision,
     std::vector<CommittedSegment>& segments, uint64_t& id) {
-  auto& slot = EnsureStorage().Prepare(generation, revision, id);
+  auto& slot = EnsureStorage().Prepare(generation, revision, document_revision, id);
   slot.parts = std::move(segments);
   return slot.record;
 }
@@ -115,9 +119,9 @@ CommitTracker::Confirmed& CommitTracker::Reserve(
 uint64_t CommitTracker::Prepare(
     uint64_t generation, int32_t revision, std::string_view text,
     std::vector<Correction> corrections,
-    std::initializer_list<CommittedSegment> segments) {
+    std::initializer_list<CommittedSegment> segments, uint32_t document_revision) {
   uint64_t id;
-  auto& slot = EnsureStorage().Prepare(generation, revision, id);
+  auto& slot = EnsureStorage().Prepare(generation, revision, document_revision, id);
   slot.record.text.assign(text);
   slot.record.corrections = std::move(corrections);
   if (segments.size() == 1) {
@@ -156,10 +160,14 @@ std::optional<CommitTracker::Confirmed> CommitTracker::TakeReady(bool skip_gaps)
   }
   auto& slot = storage_->Get(next.slot);
   slot.record.starts_new_run = next.starts_new_run;
-  if (storage_->contiguous && !next.starts_new_run && !slot.replacement) {
+  // An external edit breaks adjacency, but the previous segments may still
+  // be the explicit replacement target for retyping in the same field.
+  if (storage_->contiguous && !next.starts_new_run && !slot.replacement &&
+      storage_->previous_document_revision == slot.document_revision) {
     slot.record.previous_word = storage_->PreviousWord();
   }
   storage_->previous = std::move(slot.parts);
+  storage_->previous_document_revision = slot.document_revision;
   storage_->contiguous = true;
   return std::move(slot.record);
 }
@@ -170,8 +178,10 @@ std::span<const CommittedSegment> CommitTracker::LastSegments() const {
 }
 
 std::string_view CommitTracker::LastWord(uint64_t generation,
-                                         int32_t revision) const {
+                                         int32_t revision,
+                                         uint32_t document_revision) const {
   if (!storage_ || !storage_->contiguous || storage_->tracker.len != 0 ||
+      storage_->previous_document_revision != document_revision ||
       storage_->tracker.generation != generation ||
       storage_->tracker.revision != revision) {
     return {};

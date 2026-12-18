@@ -84,6 +84,7 @@ std::string Metadata(const Plan& p) {
       << "\nrounds = " << p.rounds << "   cycles/block = " << p.cycles
       << "   warmup cycles/block = " << p.warmups << "   N/cell = " << Samples(p)
       << "\ncases = kaitou, hashi, ame, kami   |   settle/block = 350 ms"
+      << "\nmode order = alternating per word across measured cycles"
       << "\nUTF-8 KiB = 0 / 8 / 16 / 32   |   nominal budget (ms) = 2 / 3.5 / 5 / 8"
       << "\nclock = steady_clock   |   boundary = SessionHandler::EvalCommand"
       << "\nlogical CPUs = " << std::thread::hardware_concurrency() << '\n';
@@ -251,9 +252,8 @@ std::vector<Sample> Run(Plan p,const Profile& profile) {
     runner.Seed(kib);
     for (int c=-p.warmups;c<p.cycles;++c) {
       for (int i=0;i<int(std::size(words));++i) {
-        const int word=(i+r+c+p.warmups)%int(std::size(words));
-        for (int j=0;j<2;++j) {
-          const bool pred=((i+c+r+j)%2)==0;
+        const auto [word, first] = OrderFor(p, r, c, i);
+        for (bool pred : {first, !first}) {
           try {
             auto x=runner.Measure(r,pos,c,word,kib,pred);
             if (c>=0) data.push_back(x);

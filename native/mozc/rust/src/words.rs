@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const LIMIT: usize = 100_000;
+pub(crate) const LIMIT: usize = 100_000;
 const PICKS: usize = 8;
 const LINKS: usize = 3;
 const FIELD: usize = 96;
@@ -112,34 +112,39 @@ impl Node {
         }
     }
 
+    // An overflowing bucket contains exactly PICKS + 1 records. If all of
+    // them have one reading, the eviction can happen several levels below.
+    fn split_bucket(&mut self, offset: usize) -> bool {
+        let mut grew = true;
+        for word in std::mem::take(&mut self.here) {
+            if word.reading.len() == offset {
+                self.here.push(word);
+            } else {
+                grew &= self.descend(word, offset);
+            }
+        }
+        if self.here.len() > PICKS {
+            let (oldest, _) = self
+                .here
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, w)| w.last)
+                .unwrap();
+            self.here.swap_remove(oldest);
+            grew = false;
+        }
+        self.refresh();
+        grew
+    }
+
     // The caller removes a previous copy before replacing a record.
+    // Return true only if the subtree gained a record.
     fn put(&mut self, word: Arc<Word>, offset: usize) -> bool {
         let mut added = true;
         if word.reading.len() == offset || self.children.is_empty() {
             self.here.push(word.clone());
             if self.here.len() > PICKS {
-                let mut retained = Vec::new();
-                for w in std::mem::take(&mut self.here) {
-                    if w.reading.len() == offset {
-                        retained.push(w);
-                    } else {
-                        self.descend(w, offset);
-                    }
-                }
-                self.here = retained;
-                if self.here.len() > PICKS {
-                    let i = self
-                        .here
-                        .iter()
-                        .enumerate()
-                        .min_by_key(|(_, w)| w.last)
-                        .unwrap()
-                        .0;
-                    self.here.swap_remove(i);
-                    added = false;
-                }
-                self.refresh();
-                return added;
+                return self.split_bucket(offset);
             }
         } else {
             added = self.descend(word.clone(), offset);
@@ -243,14 +248,15 @@ impl Memory {
     }
 
     fn insert(&mut self, mut word: Word) {
-        if self.len == LIMIT {
-            let root = Arc::make_mut(&mut self.root);
-            root.pop(root.oldest, None).expect("nonempty trie");
-            self.len -= 1;
-        }
         self.clock += 1;
         word.last = self.clock;
-        if Arc::make_mut(&mut self.root).put(Arc::new(word), 0) {
+        let root = Arc::make_mut(&mut self.root);
+        if !root.put(Arc::new(word), 0) {
+            return;
+        }
+        if self.len == LIMIT {
+            root.pop(root.oldest, None).expect("nonempty trie");
+        } else {
             self.len += 1;
         }
     }
@@ -298,9 +304,11 @@ impl Memory {
             buf.push(s.len() as u8);
             buf.extend(s.as_bytes());
         }
-        let mut out = Vec::with_capacity(self.len * 40 + 4);
-        out.extend((self.len as u32).to_le_bytes());
-        for w in self.chronological() {
+        let words = self.chronological();
+        debug_assert_eq!(words.len(), self.len);
+        let mut out = Vec::with_capacity(words.len() * 40 + 4);
+        out.extend((words.len() as u32).to_le_bytes());
+        for w in words {
             field(&mut out, &w.reading);
             field(&mut out, &w.value);
             out.extend(w.hits.to_le_bytes());
@@ -384,6 +392,23 @@ mod tests {
     }
 
     #[test]
+    fn ninth_spelling_survives_bucket_splits_and_restart() {
+        let mut m = Memory::default();
+        m.learn("ねこ", "猫", "");
+        for c in "紙神髪上加見噛守嘉".chars() {
+            assert!(m.learn("かみ", &c.to_string(), "前"));
+        }
+        let expected = ["嘉", "守", "噛", "見", "加", "上", "髪", "神"];
+        assert_eq!(words(&m, "か", "前"), expected);
+        let saved = m.encode();
+        let restored = Memory::decode(&saved).expect("the count must match the stored words");
+        assert_eq!(restored.len, PICKS + 1);
+        assert_eq!(words(&restored, "かみ", "前"), expected);
+        assert_eq!(words(&restored, "ね", ""), ["猫"]);
+        assert_eq!(restored.encode(), saved);
+    }
+
+    #[test]
     fn capacity_evicts_an_old_word_without_leaving_stale_prefixes() {
         let mut m = Memory::default();
         let key =
@@ -409,6 +434,16 @@ mod tests {
         let restored = Memory::decode(&payload).unwrap();
         assert_eq!(restored.len, LIMIT);
         assert_eq!(restored.lookup("に", "")[0].reading.as_ref(), key(0));
+
+        // Replacing a spelling at the per-reading limit needs no global eviction.
+        for c in "紙神髪上加見噛守".chars() {
+            m.learn("かみ", &c.to_string(), "");
+        }
+        let oldest = m.root.oldest;
+        m.learn("かみ", "嘉", "");
+        assert_eq!(m.len, LIMIT);
+        assert_eq!(m.root.oldest, oldest);
+        assert_eq!(words(&m, "かみ", "").len(), PICKS);
     }
 
     #[test]

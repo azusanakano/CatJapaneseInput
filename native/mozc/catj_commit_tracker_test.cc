@@ -44,6 +44,26 @@ void TestReorderedConfirmations() {
   Require(!tracker.TakeReady(), "each confirmation recorded once");
 }
 
+void TestDocumentRevision() {
+  CommitTracker tracker;
+  const auto a = tracker.Prepare(1, 42, "維持", {}, {{"いじ", "維持"}}, 7);
+  const std::vector<mozc::catj::CommittedSegment> parts = {{"かみ", "紙"}};
+  const auto b = tracker.Prepare(1, 42, "紙", {}, parts, 8);
+  Require(tracker.Confirm(b, 1, 42, "紙", false) &&
+              tracker.Confirm(a, 1, 42, "維持", false), "reordered across edit");
+  Require(tracker.TakeReady().has_value(), "deliver old commit");
+  const auto next = tracker.TakeReady();
+  Require(next && next->previous_word.empty(), "never learn across external edit");
+  Require(tracker.LastWord(1, 42, 8) == "紙" &&
+              tracker.LastWord(1, 42, 9).empty(), "only the issuing document");
+  const auto c = tracker.Prepare(1, 42, "神", {}, {{"かみ", "神"}}, 9);
+  Require(tracker.Confirm(c, 1, 42, "神", true, b), "confirm retyping");
+  const auto retyped = tracker.TakeReady();
+  Require(retyped && retyped->corrections.size() == 1 &&
+              retyped->corrections.front().rejected == "紙" &&
+              tracker.LastWord(1, 42, 9) == "神", "retyping survives an edit");
+}
+
 void TestLostAndStaleConfirmations() {
   CommitTracker tracker;
   const auto lost = tracker.Prepare(1, 42, "甲", {}, {});
@@ -250,6 +270,7 @@ void TestWrappedSlotsAndGaps() {
 
 int main() {
   TestReorderedConfirmations();
+  TestDocumentRevision();
   TestLostAndStaleConfirmations();
   TestPendingLimit();
   TestReuseAndRetype();

@@ -93,14 +93,15 @@ try {
     Copy-Item -LiteralPath (Join-Path $repo 'native/mozc/catj_commit_tracker.cc') -Destination $copy
     & $stage -MozcCheckout $checkout -ModelPath $model
     if ([IO.File]::ReadAllText($version).Contains("`r")) { throw 'Mozc line endings changed.' }
-    if ([IO.File]::ReadAllText($version) -notmatch '(?m)^BUILD_OSS = 6388$') {
-        throw 'Expected BUILD_OSS = 6388 after staging.'
+    if ([IO.File]::ReadAllText($version) -notmatch '(?m)^BUILD_OSS = 6389$') {
+        throw 'Expected BUILD_OSS = 6389 after staging.'
     }
     foreach ($file in 'catj/catj_commit_tracker.cc', 'catj/catj_core.lib',
              'catj/update/Updater.cs', 'catj/update/public-key.xml', 'catj/installer/SelectInputMethod.cs',
              'win32/catj/catj_tip_x86.lib', 'win32/catj/catj_tip_x64.lib',
              'catj/catj_rust.h', 'catj/catj_rust.cc', 'win32/catj/history_storage.cc',
-             'engine/catj_reranker.cc', 'win32/tip/catj_context_preview_window.cc') {
+             'engine/catj_reranker.cc', 'win32/tip/catj_context_preview_window.cc',
+             'win32/tip/catj_tsf_edit_test.cc') {
         if (!(Test-Path -LiteralPath "$checkout/src/$file")) { throw "Missing $file" }
     }
     $source = [IO.File]::ReadAllBytes($copy)
@@ -137,7 +138,7 @@ try {
         & $stage -MozcCheckout $checkout -ModelPath $model
         Invoke-TestGit diff --exit-code --stat
     }
-    Write-Output 'Dictionary, full, repeated and 6381/6382/6383/6384/6385/6386/6387 upgrade stages passed.'
+    Write-Output "Dictionary, full, repeated and all $($rollbacks.Count) upgrade stages passed."
 } finally {
     if ($work.Parent.FullName -eq $temp -and $work.Name -match '^catj-stage-[0-9a-f]{32}$') {
         Remove-Item -LiteralPath $work.FullName -Recurse -Force

@@ -69,6 +69,7 @@ test('training and evaluation require the same well-formed, nonempty set of labe
   const options = { dictionarySha256, epochs: 1 };
   for (const labels of [
     { targets: null }, { acceptedTexts: null }, { targets: [['回答', '余分']] },
+    { acceptedTexts: ['\ud800'] }, { targets: [['\udfff']] },
     { acceptedTexts: [''] }, { targets: [new Array(1)] }, { targets: [], acceptedTexts: [] },
   ]) {
     const rows = [{ ...sample, ...labels }];
