@@ -1,0 +1,52 @@
+diff --git a/src/session/session.cc b/src/session/session.cc
+index 09cc3b6..cfbd110 100644
+--- a/src/session/session.cc
++++ b/src/session/session.cc
+@@ -334,8 +334,15 @@ void Session::ObserveCatjEfficiency(const commands::Command& command, bool ok) {
+   const auto epoch = catj_input_history_->efficiency().Epoch();
+   const auto& input = command.input();
+   const auto& field = input.context();
++  // TSF candidate commands identify the normal field by its privacy flag,
++  // focus and document. They carry no key capture anchor. Persistence still
++  // requires a matching ID and a separately verified normal-field ACK.
++  const bool field_command = input.type() == commands::Input::SEND_COMMAND &&
++      field.has_catj_private_input() && field.has_catj_document_revision() &&
++      field.has_revision() && field.revision() == context_->client_context().revision();
+   if (!epoch || !ok || !AllowsCatjContext(*context_, field) ||
+-      (!IsVerifiedCatjField(field) && !field.has_catj_capture_anchor()) ||
++      (!IsVerifiedCatjField(field) && !field.has_catj_capture_anchor() &&
++       !field_command) ||
+       context_->GetConfig().history_learning_level() !=
+           config::Config::DEFAULT_HISTORY) {
+     catj_efficiency_.Reset();
+diff --git a/src/session/session_test.cc b/src/session/session_test.cc
+index 5ebadb3..41001cf 100644
+--- a/src/session/session_test.cc
++++ b/src/session/session_test.cc
+@@ -1003,6 +1003,26 @@ TEST_F(SessionTest, CatjLearnsOnlyAcknowledgedCorrections) {
+   ASSERT_TRUE(automatic);
+   ASSERT_EQ(automatic->entries().size(), 1);
+   EXPECT_EQ(automatic->entries().front().accepted, "意地");
++
++  // SendCommandWithFieldPrivacy binds the command to a focus/document,
++  // without setting input_field_type or supplying a keyboard anchor.
++  EXPECT_EQ(days.front().keys, 9);
++  SetSendCommandCommand(commands::SessionCommand::SUBMIT, &command);
++  auto* field = command.mutable_input()->mutable_context();
++  field->set_catj_private_input(false);
++  field->set_revision(42);
++  field->set_catj_document_revision(23);
++  ASSERT_TRUE(session.SendCommand(&command));
++  ASSERT_EQ(command.output().result().value(), "あ");
++  ASSERT_TRUE(command.output().has_catj_correction_commit_id());
++  const auto submit = command.output().catj_correction_commit_id();
++  ack(submit, 42, "違う文");
++  ASSERT_TRUE(history.efficiency().Read(days));
++  EXPECT_EQ(days.front().commits, 2);
++  ack(submit, 42, "あ");
++  ASSERT_TRUE(history.efficiency().Read(days));
++  EXPECT_EQ(days.front().commits, 3);
++  EXPECT_EQ(days.front().keys, 10);
+ }
+
+ TEST_F(SessionTest, CatjLearnsOnlyVerifiedRetypedCommitPairs) {

@@ -12,6 +12,7 @@
 
 #include "catj/catj_context_model.h"
 #include "catj/catj_correction_history.h"
+#include "win32/catj/efficiency_log.h"
 
 namespace mozc::win32 {
 
@@ -37,6 +38,7 @@ class CatjInputHistory {
       std::string_view reading, std::string_view previous);
   bool ForgetWord(std::string_view reading, std::string_view value);
   bool ClearWords();
+  CatjEfficiencyLog& efficiency();
 
   // A commit prepared before Clear must not restore deleted learning data.
   uint64_t CorrectionGeneration();

@@ -48,7 +48,7 @@ index 3b384c0..c310164 100644
 
  mozc_cc_binary(
 diff --git a/src/session/session.cc b/src/session/session.cc
-index 1cde892..d3738d5 100644
+index 1cde892..cfbd110 100644
 --- a/src/session/session.cc
 +++ b/src/session/session.cc
 @@ -32,10 +32,12 @@
@@ -178,7 +178,7 @@ index 1cde892..d3738d5 100644
  }
 
  // Set session state to the given state and also update related status.
-@@ -219,8 +298,68 @@ ImeContext::State GetEffectiveStateForTestSendKey(const commands::KeyEvent& key,
+@@ -219,8 +298,122 @@ ImeContext::State GetEffectiveStateForTestSendKey(const commands::KeyEvent& key,
 
  }  // namespace
 
@@ -196,6 +196,7 @@ index 1cde892..d3738d5 100644
 +  while (auto record = catj_commits_.TakeReady(skip_gaps)) {
 +    if (catj_input_history_->Append(record->text, record->starts_new_run,
 +                                    record->generation)) {
++      catj_input_history_->efficiency().Record(record->efficiency);
 +      if (context_->GetConfig().use_history_suggest()) {
 +        catj_input_history_->LearnWords(catj_commits_.LastSegments(),
 +                                        record->previous_word, record->generation);
@@ -207,6 +208,59 @@ index 1cde892..d3738d5 100644
 +                                              record->generation);
 +      }
 +    }
++  }
++}
++
++// Observe the completed output once, never TEST_SEND_KEY. A TSF edit can
++// still be rejected, so only attach a numeric sample to the pending ID here.
++void Session::ObserveCatjEfficiency(const commands::Command& command, bool ok) {
++  if (!catj_input_history_) return;
++  const auto epoch = catj_input_history_->efficiency().Epoch();
++  const auto& input = command.input();
++  const auto& field = input.context();
++  // TSF candidate commands identify the normal field by its privacy flag,
++  // focus and document. They carry no key capture anchor. Persistence still
++  // requires a matching ID and a separately verified normal-field ACK.
++  const bool field_command = input.type() == commands::Input::SEND_COMMAND &&
++      field.has_catj_private_input() && field.has_catj_document_revision() &&
++      field.has_revision() && field.revision() == context_->client_context().revision();
++  if (!epoch || !ok || !AllowsCatjContext(*context_, field) ||
++      (!IsVerifiedCatjField(field) && !field.has_catj_capture_anchor() &&
++       !field_command) ||
++      context_->GetConfig().history_learning_level() !=
++          config::Config::DEFAULT_HISTORY) {
++    catj_efficiency_.Reset();
++    return;
++  }
++  const auto& output = command.output();
++  catj::EfficiencyEvent event;
++  event.epoch = epoch;
++  event.revision = context_->client_context().revision();
++  event.key = input.type() == commands::Input::SEND_KEY && output.consumed() &&
++              !IsPureModifierKeyEvent(input.key());
++  event.composing = context_->state() == ImeContext::COMPOSITION;
++  event.selecting = context_->state() == ImeContext::CONVERSION;
++  std::string conversion;
++  if (event.selecting && event.key &&
++      (IsPureSpaceKey(input.key()) ||
++       IsUnmodifiedSpecialKey(input.key(), commands::KeyEvent::HENKAN))) {
++    for (const auto& segment : output.preedit().segment()) {
++      conversion.append(segment.value());
++    }
++    event.conversion = conversion;
++  }
++  const auto& window = output.candidate_window();
++  if (event.composing && window.category() == commands::SUGGESTION) {
++    for (const auto& item : window.candidate()) {
++      if (item.index() < event.suggestions.size()) {
++        event.suggestions[item.index()] = item.value();
++      }
++    }
++  }
++  if (output.has_catj_correction_commit_id()) event.result = output.result().value();
++  const auto sample = catj_efficiency_.Observe(event);
++  if (sample.epoch) {
++    catj_commits_.SetEfficiency(output.catj_correction_commit_id(), sample);
 +  }
 +}
 +
@@ -247,7 +301,7 @@ index 1cde892..d3738d5 100644
 
  std::unique_ptr<ImeContext> Session::CreateContext(
      const EngineInterface& engine) const {
-@@ -280,6 +419,43 @@ void Session::EnsureIMEIsOn() {
+@@ -280,6 +473,44 @@ void Session::EnsureIMEIsOn() {
  }
 
  bool Session::SendCommand(commands::Command* command) {
@@ -278,6 +332,7 @@ index 1cde892..d3738d5 100644
 +        // A legacy notification has no position in the ID sequence.
 +        DrainCatjCommits(/*skip_gaps=*/true);
 +        catj_commits_.Reset();
++        catj_efficiency_.Reset();
 +        catj_input_history_->Append(confirmed,
 +                                   field.catj_history_starts_new_run());
 +      }
@@ -291,7 +346,7 @@ index 1cde892..d3738d5 100644
    UpdateTime();
    UpdatePreferences(command);
    if (!command->input().has_command()) {
-@@ -403,10 +579,20 @@ bool Session::SendCommand(commands::Command* command) {
+@@ -403,10 +634,21 @@ bool Session::SendCommand(commands::Command* command) {
        break;
      }
      default:
@@ -309,11 +364,12 @@ index 1cde892..d3738d5 100644
 +      AllowsCatjContext(*context_, command->input().context())) {
 +    PrepareCatjCommit(command);
 +  }
++  ObserveCatjEfficiency(*command, result);
 +#endif
    MaybeSetUndoStatus(command);
    return result;
  }
-@@ -510,6 +696,14 @@ bool Session::TestSendKey(commands::Command* command) {
+@@ -510,6 +752,15 @@ bool Session::TestSendKey(commands::Command* command) {
  bool Session::SendKey(commands::Command* command) {
    UpdateTime();
    UpdatePreferences(command);
@@ -322,13 +378,14 @@ index 1cde892..d3738d5 100644
 +  if (command->input().has_context() &&
 +      !AllowsCatjContext(*context_, command->input().context())) {
 +    catj_commits_.Reset();
++    catj_efficiency_.Reset();
 +    ClearCatjScoringText(*command->mutable_input()->mutable_context());
 +  }
 +#endif
    TransformInput(command->mutable_input());
    // To support indirect IME on/off by using KeyEvent::activated, use effective
    // state instead of directly using context_->state().
-@@ -538,6 +732,29 @@ bool Session::SendKey(commands::Command* command) {
+@@ -538,6 +789,30 @@ bool Session::SendKey(commands::Command* command) {
        break;
    }
 
@@ -345,6 +402,7 @@ index 1cde892..d3738d5 100644
 +                         AllowsCatjContext(*context_, input.context())))) {
 +    PrepareCatjCommit(command);
 +  }
++  ObserveCatjEfficiency(*command, result);
 +  if (allow_context && context_->state() == ImeContext::COMPOSITION) {
 +    catj_capture_session_ = input.id();
 +    win32::ScheduleCatjCapture(
@@ -358,7 +416,7 @@ index 1cde892..d3738d5 100644
    MaybeSetUndoStatus(command);
    return result;
  }
-@@ -631,7 +848,10 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
+@@ -631,7 +906,10 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
    // context is updated only here. In other words, we will stop updating the
    // client context once a conversion starts (mainly for performance reasons).
    if (command->has_input() && command->input().has_context()) {
@@ -370,7 +428,7 @@ index 1cde892..d3738d5 100644
    } else {
      context_->mutable_client_context()->Clear();
    }
-@@ -997,6 +1217,28 @@ bool Session::SendKeyConversionState(commands::Command* command) {
+@@ -997,6 +1275,29 @@ bool Session::SendKeyConversionState(commands::Command* command) {
 
  void Session::UpdatePreferences(commands::Command* command) {
    DCHECK(command);
@@ -381,6 +439,7 @@ index 1cde892..d3738d5 100644
 +    // Never commit or reuse the previous field's composition, including undo.
 +    win32::DiscardCatjCapture(command->input().id());
 +    catj_commits_.Reset();
++    catj_efficiency_.Reset();
 +    catj_output_corrections_.clear();
 +    ClearUndoContext();
 +    context_->mutable_converter()->Reset();
@@ -399,17 +458,18 @@ index 1cde892..d3738d5 100644
    const config::Config& config = command->input().config();
    if (command->input().has_capability()) {
      *context_->mutable_client_capability() = command->input().capability();
-@@ -1153,6 +1395,9 @@ bool Session::Revert(commands::Command* command) {
+@@ -1153,6 +1454,10 @@ bool Session::Revert(commands::Command* command) {
  }
 
  bool Session::ResetContext(commands::Command* command) {
 +#ifdef _WIN32
 +  catj_commits_.BreakWordRun();
++  catj_efficiency_.Reset();
 +#endif
    if (context_->state() == ImeContext::PRECOMPOSITION) {
      context_->mutable_converter()->Reset();
      return EchoBackAndClearUndoContext(command);
-@@ -1178,12 +1423,31 @@ void Session::SetTable(std::shared_ptr<const composer::Table> table) {
+@@ -1178,12 +1483,33 @@ void Session::SetTable(std::shared_ptr<const composer::Table> table) {
 
  void Session::SetConfig(std::shared_ptr<const config::Config> config) {
    DCHECK(config);
@@ -419,6 +479,7 @@ index 1cde892..d3738d5 100644
 +      config->catj_context_scope() == config::Config::CATJ_CONTEXT_OFF ||
 +      config->history_learning_level() != config::Config::DEFAULT_HISTORY) {
 +    catj_commits_.Reset();
++    catj_efficiency_.Reset();
 +  }
 +#endif
    ClearUndoContext();
@@ -436,12 +497,13 @@ index 1cde892..d3738d5 100644
 +  }
 +  if (request->is_incognito_mode()) {
 +    catj_commits_.Reset();
++    catj_efficiency_.Reset();
 +  }
 +#endif
    ClearUndoContext();
    context_->SetRequest(std::move(request));
  }
-@@ -1476,7 +1740,7 @@ absl::Time Session::last_command_time() const {
+@@ -1476,7 +1802,7 @@ absl::Time Session::last_command_time() const {
 
  bool Session::InsertCharacter(commands::Command* command) {
    if (!command->input().has_key()) {
@@ -450,7 +512,7 @@ index 1cde892..d3738d5 100644
      return false;
    }
 
-@@ -1779,12 +2043,17 @@ bool Session::CommitInternal(commands::Command* command,
+@@ -1779,12 +2105,17 @@ bool Session::CommitInternal(commands::Command* command,
 
    PushUndoContext();
 
@@ -472,7 +534,7 @@ index 1cde892..d3738d5 100644
    }
 
    SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
-@@ -1987,13 +2256,45 @@ bool Session::Suggest(const commands::Input& input) {
+@@ -1987,13 +2318,52 @@ bool Session::Suggest(const commands::Input& input) {
    // cases).
    //
    // TODO(komatsu): Move the logic into EngineConverter.
@@ -492,8 +554,7 @@ index 1cde892..d3738d5 100644
 +    ClearCatjScoringContext(predictor_context);
 +
 +    ConversionPreferences preferences =
-         context_->converter().conversion_preferences();
--    conversion_preferences.request_suggestion = input.request_suggestion();
++        context_->converter().conversion_preferences();
 +    if (override_suggestion) {
 +      preferences.request_suggestion = input.request_suggestion();
 +    }
@@ -508,22 +569,30 @@ index 1cde892..d3738d5 100644
 +      preferences.catj_context = &captured;
 +      ReadCatjPredictions(catj_input_history_, *context_, catj_commits_,
 +                          captured, preferences);
++      if (catj_input_history_ && !preferences.catj_words.empty() &&
++          context_->GetConfig().history_learning_level() ==
++              config::Config::DEFAULT_HISTORY) {
++        const auto& word = preferences.catj_words.front();
++        catj_efficiency_.Offer(catj_input_history_->efficiency().Epoch(),
++                               word.value, word.pairs != 0);
++      }
 +    }
-     return context_->mutable_converter()->Suggest(
--        context_->composer(), input.context(), conversion_preferences);
++    return context_->mutable_converter()->Suggest(
 +        context_->composer(), predictor_context, preferences);
 +  }
 +#endif
 +  if (override_suggestion) {
 +    ConversionPreferences preferences =
-+        context_->converter().conversion_preferences();
+         context_->converter().conversion_preferences();
+-    conversion_preferences.request_suggestion = input.request_suggestion();
 +    preferences.request_suggestion = input.request_suggestion();
-+    return context_->mutable_converter()->Suggest(
+     return context_->mutable_converter()->Suggest(
+-        context_->composer(), input.context(), conversion_preferences);
 +        context_->composer(), input.context(), preferences);
    }
 
    return context_->mutable_converter()->Suggest(context_->composer(),
-@@ -2324,7 +2625,23 @@ bool Session::DeleteCandidateFromHistory(commands::Command* command) {
+@@ -2324,7 +2694,23 @@ bool Session::DeleteCandidateFromHistory(commands::Command* command) {
    if (command->input().has_command() && command->input().command().has_id()) {
      id = command->input().command().id();
    }
@@ -548,7 +617,7 @@ index 1cde892..d3738d5 100644
      return DoNothing(command);
    }
    return ConvertCancel(command);
-@@ -2370,8 +2687,52 @@ bool Session::Convert(commands::Command* command) {
+@@ -2370,8 +2756,52 @@ bool Session::Convert(commands::Command* command) {
      }
    }
 
@@ -603,7 +672,7 @@ index 1cde892..d3738d5 100644
      LOG(ERROR) << "Conversion failed for some reasons.";
      OutputComposition(command);
      return true;
-@@ -2379,6 +2740,10 @@ bool Session::Convert(commands::Command* command) {
+@@ -2379,6 +2809,10 @@ bool Session::Convert(commands::Command* command) {
 
    SetSessionState(ImeContext::CONVERSION, context_.get());
    Output(command);
@@ -614,7 +683,7 @@ index 1cde892..d3738d5 100644
    return true;
  }
 
-@@ -2690,8 +3055,27 @@ bool Session::PredictAndConvert(commands::Command* command) {
+@@ -2690,8 +3124,27 @@ bool Session::PredictAndConvert(commands::Command* command) {
    }
 
    command->mutable_output()->set_consumed(true);
@@ -644,7 +713,7 @@ index 1cde892..d3738d5 100644
      SetSessionState(ImeContext::CONVERSION, context_.get());
      Output(command);
    } else {
-@@ -2710,8 +3094,13 @@ void Session::OutputFromState(commands::Command* command) {
+@@ -2710,8 +3163,13 @@ void Session::OutputFromState(commands::Command* command) {
 
  void Session::Output(commands::Command* command) {
    OutputMode(command);
@@ -661,7 +730,7 @@ index 1cde892..d3738d5 100644
 
  void Session::OutputMode(commands::Command* command) const {
 diff --git a/src/session/session.h b/src/session/session.h
-index a9903ec..de51629 100644
+index a9903ec..35775cd 100644
 --- a/src/session/session.h
 +++ b/src/session/session.h
 @@ -35,7 +35,9 @@
@@ -703,7 +772,7 @@ index a9903ec..de51629 100644
    Session(const Session&) = delete;
    Session& operator=(const Session&) = delete;
 
-@@ -276,6 +294,19 @@ class Session {
+@@ -276,6 +294,21 @@ class Session {
    friend class SessionTestPeer;
 
    std::unique_ptr<ImeContext> context_;
@@ -716,6 +785,8 @@ index a9903ec..de51629 100644
 +  std::shared_ptr<const commands::Request> catj_base_request_;
 +  uint64_t catj_capture_session_ = 0;
 +  catj::CommitTracker catj_commits_;
++  catj::EfficiencyTracker catj_efficiency_;
++  void ObserveCatjEfficiency(const commands::Command& command, bool ok);
 +  std::vector<catj::Correction> catj_output_corrections_;
 +  void PrepareCatjCommit(commands::Command* command);
 +  void DrainCatjCommits(bool skip_gaps);
@@ -901,7 +972,7 @@ index 0f989ee..f2245d9 100644
    return true;
  }
 diff --git a/src/session/session_test.cc b/src/session/session_test.cc
-index 8bd9dbc..8075e16 100644
+index 8bd9dbc..41001cf 100644
 --- a/src/session/session_test.cc
 +++ b/src/session/session_test.cc
 @@ -75,6 +75,13 @@
@@ -918,7 +989,7 @@ index 8bd9dbc..8075e16 100644
  namespace mozc {
 
  namespace session {
-@@ -769,6 +776,352 @@ TEST_F(SessionTest, TestOfTestForSetup) {
+@@ -769,6 +776,388 @@ TEST_F(SessionTest, TestOfTestForSetup) {
    }
  }
 
@@ -1081,13 +1152,23 @@ index 8bd9dbc..8075e16 100644
 +    ASSERT_TRUE(command.output().has_catj_correction_commit_id());
 +  };
 +
++  ASSERT_TRUE(history.efficiency().SetEnabled(true));
++  win32::CatjEfficiencyLog::Days days{};
 +  correct();
 +  const uint64_t id = command.output().catj_correction_commit_id();
 +  EXPECT_FALSE(history.CorrectionSnapshot());
 +  ack(id + 1, 42, "意地");
 +  ack(id, 41, "意地");
 +  EXPECT_FALSE(history.CorrectionSnapshot());
++  ASSERT_TRUE(history.efficiency().Read(days));
++  EXPECT_EQ(days.front().commits, 0);
 +  ack(id, 42, "意地");
++  ASSERT_TRUE(history.efficiency().Read(days));
++  EXPECT_EQ(days.front().commits, 1);
++  EXPECT_EQ(days.front().keys, 5);
++  EXPECT_EQ(days.front().characters, 2);
++  EXPECT_EQ(days.front().converted, 1);
++  EXPECT_EQ(days.front().initial, 0);
 +  const auto learned = history.CorrectionSnapshot();
 +  ASSERT_TRUE(learned);
 +  ASSERT_EQ(learned->entries().size(), 1);
@@ -1103,6 +1184,8 @@ index 8bd9dbc..8075e16 100644
 +  const uint64_t stale_id = command.output().catj_correction_commit_id();
 +  ASSERT_TRUE(history.Clear());
 +  ack(stale_id, 42, "維持");
++  ASSERT_TRUE(history.efficiency().Read(days));
++  EXPECT_EQ(days.front().commits, 0);
 +  ack(id, 42, "意地");
 +  EXPECT_FALSE(history.CorrectionSnapshot());
 +  EXPECT_TRUE(history.Snapshot().empty());
@@ -1129,10 +1212,34 @@ index 8bd9dbc..8075e16 100644
 +  ASSERT_EQ(command.output().result().value(), "意地");
 +  ASSERT_TRUE(command.output().has_catj_correction_commit_id());
 +  ack(command.output().catj_correction_commit_id(), 42, "意地");
++  ASSERT_TRUE(history.efficiency().Read(days));
++  EXPECT_EQ(days.front().commits, 2);
++  EXPECT_EQ(days.front().initial, 1);
++  EXPECT_EQ(days.front().converted, 2);
 +  const auto automatic = history.CorrectionSnapshot();
 +  ASSERT_TRUE(automatic);
 +  ASSERT_EQ(automatic->entries().size(), 1);
 +  EXPECT_EQ(automatic->entries().front().accepted, "意地");
++
++  // SendCommandWithFieldPrivacy binds the command to a focus/document,
++  // without setting input_field_type or supplying a keyboard anchor.
++  EXPECT_EQ(days.front().keys, 9);
++  SetSendCommandCommand(commands::SessionCommand::SUBMIT, &command);
++  auto* field = command.mutable_input()->mutable_context();
++  field->set_catj_private_input(false);
++  field->set_revision(42);
++  field->set_catj_document_revision(23);
++  ASSERT_TRUE(session.SendCommand(&command));
++  ASSERT_EQ(command.output().result().value(), "あ");
++  ASSERT_TRUE(command.output().has_catj_correction_commit_id());
++  const auto submit = command.output().catj_correction_commit_id();
++  ack(submit, 42, "違う文");
++  ASSERT_TRUE(history.efficiency().Read(days));
++  EXPECT_EQ(days.front().commits, 2);
++  ack(submit, 42, "あ");
++  ASSERT_TRUE(history.efficiency().Read(days));
++  EXPECT_EQ(days.front().commits, 3);
++  EXPECT_EQ(days.front().keys, 10);
 +}
 +
 +TEST_F(SessionTest, CatjLearnsOnlyVerifiedRetypedCommitPairs) {

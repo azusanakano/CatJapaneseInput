@@ -87,6 +87,7 @@ struct CommitTracker::Storage {
     slot.document_revision = document_revision;
     slot.replacement = false;
     slot.record.previous_word.clear();
+    slot.record.efficiency = {};
     slot.record.generation = generation;
     return slot;
   }
@@ -130,6 +131,12 @@ uint64_t CommitTracker::Prepare(
     slot.parts.emplace<0>(segments);
   }
   return id;
+}
+
+void CommitTracker::SetEfficiency(uint64_t id, EfficiencySample sample) {
+  if (storage_ && id && id == storage_->tracker.last_id) {
+    storage_->Get(id).record.efficiency = sample;
+  }
 }
 
 bool CommitTracker::Confirm(uint64_t id, uint64_t generation, int32_t revision,

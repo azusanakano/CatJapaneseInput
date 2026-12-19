@@ -16,9 +16,66 @@ void Require(bool ok, const char* description) {
   }
 }
 
+void TestEfficiency() {
+  mozc::catj::EfficiencyTracker tracker;
+  using Event = mozc::catj::EfficiencyEvent;
+  tracker.Offer(1, "神", true);
+  tracker.Observe(Event{.epoch = 1, .key = true, .composing = true,
+                        .suggestions = {"紙", "神", "髪"}});
+  tracker.Observe(Event{.epoch = 1, .key = true, .conversion = "紙"});
+  tracker.Observe(Event{.epoch = 1, .key = true, .conversion = "神"});
+  auto sample = tracker.Observe(Event{.epoch = 1, .key = true, .result = "神"});
+  Require(sample.keys == 4 && sample.characters == 1 && sample.converted &&
+              !sample.initial && sample.offered && !sample.top1 && sample.top3 &&
+              sample.word && sample.pair,
+          "compare with first conversion and pre-conversion suggestions");
+  tracker.Observe(Event{.epoch = 1, .key = true, .composing = true,
+                        .suggestions = {"日本語"}});
+  sample = tracker.Observe(Event{.epoch = 1, .result = "日本語"});
+  Require(sample.characters == 3 && sample.keys == 1 && !sample.converted &&
+              sample.top1 && sample.top3, "mouse submission counts no extra key");
+  tracker.Observe(Event{.epoch = 1, .key = true, .composing = true,
+                        .suggestions = {"猫"}});
+  tracker.Observe(Event{.epoch = 1, .key = true, .composing = true});
+  sample = tracker.Observe(Event{.epoch = 1, .key = true, .result = "猫"});
+  Require(!sample.offered, "do not reuse suggestions from an older preedit");
+  tracker.Observe(Event{.epoch = 1, .key = true, .conversion = "猫"});
+  tracker.Observe(Event{.epoch = 1, .key = true});
+  sample = tracker.Observe(Event{.epoch = 1, .key = true, .result = "ねこ"});
+  Require(!sample.converted && sample.keys == 1, "cancel resets key count");
+  tracker.Observe(Event{.epoch = 1, .key = true, .conversion = "猫"});
+  tracker.Observe(Event{.epoch = 1, .key = true, .composing = true});
+  sample = tracker.Observe(Event{.epoch = 1, .key = true, .result = "ねこ"});
+  Require(!sample.converted && sample.keys == 3,
+          "return to reading discards the cancelled candidate but keeps keys");
+  tracker.Observe(Event{.epoch = 1, .key = true, .conversion = "猫"});
+  tracker.Observe(Event{.epoch = 1, .key = true, .composing = true});
+  tracker.Observe(Event{.epoch = 1, .key = true, .conversion = "猫舌"});
+  sample = tracker.Observe(Event{.epoch = 1, .key = true, .result = "猫舌"});
+  Require(sample.initial && sample.converted, "a new conversion has its own first choice");
+  tracker.Observe(Event{.epoch = 1, .key = true, .conversion = "猫"});
+  sample = tracker.Observe(Event{.epoch = 1, .key = true, .composing = true,
+                                 .suggestions = {"犬"}, .result = "猫"});
+  Require(sample.initial && sample.keys == 1, "auto commit excludes the next letter");
+  sample = tracker.Observe(Event{.epoch = 1, .key = true, .result = "犬"});
+  Require(sample.top1 && sample.keys == 2, "the new preedit owns its first key");
+  tracker.Observe(Event{.epoch = 1, .key = true, .conversion = "猫"});
+  sample = tracker.Observe(Event{.epoch = 3, .key = true, .result = "猫"});
+  Require(!sample.converted && sample.keys == 1, "reset invalidates pending data");
+  Require(!tracker.Observe(Event{.key = true, .result = "猫"}).epoch,
+          "no sample when disabled");
+  tracker.Observe(Event{.epoch = 3, .revision = 2, .key = true, .composing = true,
+                        .suggestions = {"犬"}});
+  sample = tracker.Observe(Event{.epoch = 3, .revision = 3, .key = true,
+                                 .result = "犬🐕"});
+  Require(!sample.offered && sample.characters == 2 && sample.keys == 1,
+          "focus changes do not mix fields, supplementary characters count once");
+}
+
 void TestReorderedConfirmations() {
   CommitTracker tracker;
   const auto first = tracker.Prepare(1, 42, "維持", {}, {{"いじ", "維持"}});
+  tracker.SetEfficiency(first, {.epoch = 1, .keys = 4});
   const auto second = tracker.Prepare(1, 42, "意地", {{"いじ", "維持", "意地"}},
                                       {{"いじ", "意地"}});
   Require(!tracker.Confirm(second, 1, 41, "意地", false), "wrong focus");
@@ -34,6 +91,8 @@ void TestReorderedConfirmations() {
   const auto b = tracker.TakeReady();
   Require(a && a->text == "維持" && !a->starts_new_run, "first commit");
   Require(b && b->text == "意地" && b->starts_new_run, "preserve run boundary");
+  Require(a->efficiency.keys == 4 && !b->efficiency.epoch,
+          "efficiency data follows only its confirmed commit ID");
   Require(b->corrections.size() == 1, "only explicit choice, no inferred retype");
   Require(b->previous_word.empty(), "no link across replacement");
   Require(tracker.LastWord(1, 42) == "意地", "use current confirmed word");
@@ -269,6 +328,7 @@ void TestWrappedSlotsAndGaps() {
 }  // namespace
 
 int main() {
+  TestEfficiency();
   TestReorderedConfirmations();
   TestDocumentRevision();
   TestLostAndStaleConfirmations();

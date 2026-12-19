@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "catj_correction_history.h"
+#include "catj_efficiency.h"
 #include "catj_rust.h"
 
 namespace mozc::catj {
@@ -78,7 +79,9 @@ class CommitTracker {
     std::vector<Correction> corrections;
     bool starts_new_run = false;
     std::string previous_word;
+    EfficiencySample efficiency;
   };
+  void SetEfficiency(uint64_t id, EfficiencySample sample);
 
   // Copy borrowed fields directly to their slot. Mozc passes its own text
   // and transfers both vectors, so no intermediate record is needed.

@@ -55,7 +55,13 @@ const wordMemory = {...optimized6384,
    history:'54e4314b2ce1fb5128ad4491ab154c4e6ae43cb229341b884c8d213c13211e78'};
 const documentAwareWords = {...wordMemory,
    session:'a48c8feea4486e471ecca7488d856df7b925e7f18dbbc6ad34e8fe56c3dbad91'};
+const efficiencyMode = {...documentAwareWords,
+   session:'23e64c206c9f951e56ec1c99e8225f4ca5477b95b7f92a958aaae22fb7702ddf',
+   history:'dc806c04e22cdc12fa50edba8fcf7535b6480f8b2481ab08a313a6641a843951'};
+const verifiedCommands = {...efficiencyMode, session:'a6643413dbe3e85a76fde6d804310fdb956ddb3079aaba3bb82879462ea83ce9'};
 const versions = [
+  verifiedCommands,
+  efficiencyMode,
   documentAwareWords,
   wordMemory,
   optimized6384,
@@ -112,7 +118,8 @@ export function inspect(src) {
   const session = hash('session/session.cc');
   let version = versions.find(v => v.converter === digest && v.modelSource === modelSource && v.session === session);
   if (!version) throw Error('Unsupported engine_converter.cc, catj_context_model.cc and session.cc combination. See docs/benchmarks/history-evaluation.md.');
-  if (version === optimized6384 || version === wordMemory || version === documentAwareWords) {
+  if (version === optimized6384 || version === wordMemory || version === documentAwareWords ||
+      version === efficiencyMode || version === verifiedCommands) {
     version = {...version, ...rustRelease(read(path.join(src, 'version.bzl')))};
   }
   const expected = {
@@ -227,7 +234,7 @@ function instrument(src, {version, model, dictionary, core}) {
   writeNew(path.join(src,'session/catj_bench_build.h'),
     '#pragma once\nnamespace catj_bench {\n' +
     'inline constexpr char kRef[] = "' + version.ref +
-    (version.session === documentAwareWords.session ? ' session.cc@' + version.session : '') +
+    ([documentAwareWords.session, efficiencyMode.session, verifiedCommands.session].includes(version.session) ? ' session.cc@' + version.session : '') +
     (core ? ' catj_core.lib@' + core : '') + '";\n' +
     'inline constexpr char kModel[] = "' + model + '";\n' +
     'inline constexpr char kDictionary[] = "' + dictionary + '";\n}\n');

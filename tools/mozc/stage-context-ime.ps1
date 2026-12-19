@@ -145,6 +145,7 @@ function Copy-CatjSources {
         '.' = 'catj'
         'win32' = 'win32/catj'
         'engine' = 'engine'
+        'gui/config_dialog' = 'gui/config_dialog'
         'win32/tip' = 'win32/tip'
     }
     foreach ($directory in $directories.Keys) {

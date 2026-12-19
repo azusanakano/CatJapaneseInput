@@ -1,0 +1,269 @@
+diff --git a/src/session/session.cc b/src/session/session.cc
+index d3738d5..09cc3b6 100644
+--- a/src/session/session.cc
++++ b/src/session/session.cc
+@@ -312,6 +312,7 @@ void Session::DrainCatjCommits(bool skip_gaps) {
+   while (auto record = catj_commits_.TakeReady(skip_gaps)) {
+     if (catj_input_history_->Append(record->text, record->starts_new_run,
+                                     record->generation)) {
++      catj_input_history_->efficiency().Record(record->efficiency);
+       if (context_->GetConfig().use_history_suggest()) {
+         catj_input_history_->LearnWords(catj_commits_.LastSegments(),
+                                         record->previous_word, record->generation);
+@@ -326,6 +327,52 @@ void Session::DrainCatjCommits(bool skip_gaps) {
+   }
+ }
+
++// Observe the completed output once, never TEST_SEND_KEY. A TSF edit can
++// still be rejected, so only attach a numeric sample to the pending ID here.
++void Session::ObserveCatjEfficiency(const commands::Command& command, bool ok) {
++  if (!catj_input_history_) return;
++  const auto epoch = catj_input_history_->efficiency().Epoch();
++  const auto& input = command.input();
++  const auto& field = input.context();
++  if (!epoch || !ok || !AllowsCatjContext(*context_, field) ||
++      (!IsVerifiedCatjField(field) && !field.has_catj_capture_anchor()) ||
++      context_->GetConfig().history_learning_level() !=
++          config::Config::DEFAULT_HISTORY) {
++    catj_efficiency_.Reset();
++    return;
++  }
++  const auto& output = command.output();
++  catj::EfficiencyEvent event;
++  event.epoch = epoch;
++  event.revision = context_->client_context().revision();
++  event.key = input.type() == commands::Input::SEND_KEY && output.consumed() &&
++              !IsPureModifierKeyEvent(input.key());
++  event.composing = context_->state() == ImeContext::COMPOSITION;
++  event.selecting = context_->state() == ImeContext::CONVERSION;
++  std::string conversion;
++  if (event.selecting && event.key &&
++      (IsPureSpaceKey(input.key()) ||
++       IsUnmodifiedSpecialKey(input.key(), commands::KeyEvent::HENKAN))) {
++    for (const auto& segment : output.preedit().segment()) {
++      conversion.append(segment.value());
++    }
++    event.conversion = conversion;
++  }
++  const auto& window = output.candidate_window();
++  if (event.composing && window.category() == commands::SUGGESTION) {
++    for (const auto& item : window.candidate()) {
++      if (item.index() < event.suggestions.size()) {
++        event.suggestions[item.index()] = item.value();
++      }
++    }
++  }
++  if (output.has_catj_correction_commit_id()) event.result = output.result().value();
++  const auto sample = catj_efficiency_.Observe(event);
++  if (sample.epoch) {
++    catj_commits_.SetEfficiency(output.catj_correction_commit_id(), sample);
++  }
++}
++
+ // A key may commit a conversion and then produce a suggestion. Assign the ID
+ // only once, after the command has finished assembling its final result.
+ void Session::PrepareCatjCommit(commands::Command* command) {
+@@ -446,6 +493,7 @@ bool Session::SendCommand(commands::Command* command) {
+         // A legacy notification has no position in the ID sequence.
+         DrainCatjCommits(/*skip_gaps=*/true);
+         catj_commits_.Reset();
++        catj_efficiency_.Reset();
+         catj_input_history_->Append(confirmed,
+                                    field.catj_history_starts_new_run());
+       }
+@@ -592,6 +640,7 @@ bool Session::SendCommand(commands::Command* command) {
+       AllowsCatjContext(*context_, command->input().context())) {
+     PrepareCatjCommit(command);
+   }
++  ObserveCatjEfficiency(*command, result);
+ #endif
+   MaybeSetUndoStatus(command);
+   return result;
+@@ -701,6 +750,7 @@ bool Session::SendKey(commands::Command* command) {
+   if (command->input().has_context() &&
+       !AllowsCatjContext(*context_, command->input().context())) {
+     catj_commits_.Reset();
++    catj_efficiency_.Reset();
+     ClearCatjScoringText(*command->mutable_input()->mutable_context());
+   }
+ #endif
+@@ -745,6 +795,7 @@ bool Session::SendKey(commands::Command* command) {
+                          AllowsCatjContext(*context_, input.context())))) {
+     PrepareCatjCommit(command);
+   }
++  ObserveCatjEfficiency(*command, result);
+   if (allow_context && context_->state() == ImeContext::COMPOSITION) {
+     catj_capture_session_ = input.id();
+     win32::ScheduleCatjCapture(
+@@ -1224,6 +1275,7 @@ void Session::UpdatePreferences(commands::Command* command) {
+     // Never commit or reuse the previous field's composition, including undo.
+     win32::DiscardCatjCapture(command->input().id());
+     catj_commits_.Reset();
++    catj_efficiency_.Reset();
+     catj_output_corrections_.clear();
+     ClearUndoContext();
+     context_->mutable_converter()->Reset();
+@@ -1397,6 +1449,7 @@ bool Session::Revert(commands::Command* command) {
+ bool Session::ResetContext(commands::Command* command) {
+ #ifdef _WIN32
+   catj_commits_.BreakWordRun();
++  catj_efficiency_.Reset();
+ #endif
+   if (context_->state() == ImeContext::PRECOMPOSITION) {
+     context_->mutable_converter()->Reset();
+@@ -1429,6 +1482,7 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
+       config->catj_context_scope() == config::Config::CATJ_CONTEXT_OFF ||
+       config->history_learning_level() != config::Config::DEFAULT_HISTORY) {
+     catj_commits_.Reset();
++    catj_efficiency_.Reset();
+   }
+ #endif
+   ClearUndoContext();
+@@ -1446,6 +1500,7 @@ void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
+   }
+   if (request->is_incognito_mode()) {
+     catj_commits_.Reset();
++    catj_efficiency_.Reset();
+   }
+ #endif
+   ClearUndoContext();
+@@ -2284,6 +2339,13 @@ bool Session::Suggest(const commands::Input& input) {
+       preferences.catj_context = &captured;
+       ReadCatjPredictions(catj_input_history_, *context_, catj_commits_,
+                           captured, preferences);
++      if (catj_input_history_ && !preferences.catj_words.empty() &&
++          context_->GetConfig().history_learning_level() ==
++              config::Config::DEFAULT_HISTORY) {
++        const auto& word = preferences.catj_words.front();
++        catj_efficiency_.Offer(catj_input_history_->efficiency().Epoch(),
++                               word.value, word.pairs != 0);
++      }
+     }
+     return context_->mutable_converter()->Suggest(
+         context_->composer(), predictor_context, preferences);
+diff --git a/src/session/session.h b/src/session/session.h
+index de51629..35775cd 100644
+--- a/src/session/session.h
++++ b/src/session/session.h
+@@ -303,6 +303,8 @@ class Session {
+   std::shared_ptr<const commands::Request> catj_base_request_;
+   uint64_t catj_capture_session_ = 0;
+   catj::CommitTracker catj_commits_;
++  catj::EfficiencyTracker catj_efficiency_;
++  void ObserveCatjEfficiency(const commands::Command& command, bool ok);
+   std::vector<catj::Correction> catj_output_corrections_;
+   void PrepareCatjCommit(commands::Command* command);
+   void DrainCatjCommits(bool skip_gaps);
+diff --git a/src/session/session_test.cc b/src/session/session_test.cc
+index 8075e16..5ebadb3 100644
+--- a/src/session/session_test.cc
++++ b/src/session/session_test.cc
+@@ -935,13 +935,23 @@ TEST_F(SessionTest, CatjLearnsOnlyAcknowledgedCorrections) {
+     ASSERT_TRUE(command.output().has_catj_correction_commit_id());
+   };
+
++  ASSERT_TRUE(history.efficiency().SetEnabled(true));
++  win32::CatjEfficiencyLog::Days days{};
+   correct();
+   const uint64_t id = command.output().catj_correction_commit_id();
+   EXPECT_FALSE(history.CorrectionSnapshot());
+   ack(id + 1, 42, "意地");
+   ack(id, 41, "意地");
+   EXPECT_FALSE(history.CorrectionSnapshot());
++  ASSERT_TRUE(history.efficiency().Read(days));
++  EXPECT_EQ(days.front().commits, 0);
+   ack(id, 42, "意地");
++  ASSERT_TRUE(history.efficiency().Read(days));
++  EXPECT_EQ(days.front().commits, 1);
++  EXPECT_EQ(days.front().keys, 5);
++  EXPECT_EQ(days.front().characters, 2);
++  EXPECT_EQ(days.front().converted, 1);
++  EXPECT_EQ(days.front().initial, 0);
+   const auto learned = history.CorrectionSnapshot();
+   ASSERT_TRUE(learned);
+   ASSERT_EQ(learned->entries().size(), 1);
+@@ -957,6 +967,8 @@ TEST_F(SessionTest, CatjLearnsOnlyAcknowledgedCorrections) {
+   const uint64_t stale_id = command.output().catj_correction_commit_id();
+   ASSERT_TRUE(history.Clear());
+   ack(stale_id, 42, "維持");
++  ASSERT_TRUE(history.efficiency().Read(days));
++  EXPECT_EQ(days.front().commits, 0);
+   ack(id, 42, "意地");
+   EXPECT_FALSE(history.CorrectionSnapshot());
+   EXPECT_TRUE(history.Snapshot().empty());
+@@ -983,6 +995,10 @@ TEST_F(SessionTest, CatjLearnsOnlyAcknowledgedCorrections) {
+   ASSERT_EQ(command.output().result().value(), "意地");
+   ASSERT_TRUE(command.output().has_catj_correction_commit_id());
+   ack(command.output().catj_correction_commit_id(), 42, "意地");
++  ASSERT_TRUE(history.efficiency().Read(days));
++  EXPECT_EQ(days.front().commits, 2);
++  EXPECT_EQ(days.front().initial, 1);
++  EXPECT_EQ(days.front().converted, 2);
+   const auto automatic = history.CorrectionSnapshot();
+   ASSERT_TRUE(automatic);
+   ASSERT_EQ(automatic->entries().size(), 1);
+diff --git a/src/gui/config_dialog/BUILD.bazel b/src/gui/config_dialog/BUILD.bazel
+index 65c8df4..9a45d08 100644
+--- a/src/gui/config_dialog/BUILD.bazel
++++ b/src/gui/config_dialog/BUILD.bazel
+@@ -162,6 +162,7 @@ mozc_cc_qt_library(
+     name = "config_dialog",
+     srcs = [
+         "character_form_editor.cc",
++        "catj_efficiency_dialog.cc",
+         "config_dialog.cc",
+         "config_dialog_libmain.cc",
+         "generic_table_editor.cc",
+@@ -179,6 +180,7 @@ mozc_cc_qt_library(
+         ":qrc_config_dialog",
+     ],
+     hdrs = [
++        "catj_efficiency_dialog.h",
+         "character_form_editor.h",
+         "config_dialog.h",
+         "generic_table_editor.h",
+@@ -233,6 +235,7 @@ mozc_cc_qt_library(
+         ],
+         windows = [
+             "//gui/base:win_util",
++            "//win32/catj:efficiency_log",
+         ],
+     ),
+ )
+diff --git a/src/gui/config_dialog/config_dialog.cc b/src/gui/config_dialog/config_dialog.cc
+index 61bf5c7..3ae30da 100644
+--- a/src/gui/config_dialog/config_dialog.cc
++++ b/src/gui/config_dialog/config_dialog.cc
+@@ -64,6 +64,7 @@
+
+ #include "base/run_level.h"
+ #include "gui/base/win_util.h"
++#include "gui/config_dialog/catj_efficiency_dialog.h"
+ #endif  // _WIN32
+
+ #ifdef __APPLE__
+@@ -270,6 +271,11 @@ ConfigDialog::ConfigDialog()
+ #endif  // !_WIN32
+
+ #ifdef _WIN32
++  auto* efficiency = new QPushButton(QStringLiteral("変換効率の記録と表示…"), this);
++  efficiency->setAutoDefault(false);
++  catjContextScopeLayout->insertWidget(2, efficiency);
++  connect(efficiency, &QPushButton::clicked, this,
++          [this] { ShowCatjEfficiencyDialog(this); });
+   launchAdministrationDialogButton->setEnabled(true);
+   // if the current application is not elevated by UAC,
+   // add a shield icon
+diff --git a/src/version.bzl b/src/version.bzl
+index 9eef3c7..ad27bc1 100644
+--- a/src/version.bzl
++++ b/src/version.bzl
+@@ -32,7 +32,7 @@ MAJOR = 3
+ MINOR = 35
+
+ # BUILD number used for the OSS version.
+-BUILD_OSS = 6389
++BUILD_OSS = 6390
+
+ # Number to be increased. This value may be replaced by other tools.
+ BUILD = BUILD_OSS

@@ -32,6 +32,18 @@ mozc_cc_library(
 )
 
 mozc_cc_library(
+    name = "efficiency_log",
+    srcs = ["efficiency_log.cc"],
+    hdrs = ["efficiency_log.h"],
+    target_compatible_with = ["@platforms//os:windows"],
+    visibility = ["//gui/config_dialog:__pkg__", "//session:__pkg__"],
+    deps = [
+        "//catj:efficiency",
+        "@com_microsoft_wil//:wil",
+    ],
+)
+
+mozc_cc_library(
     name = "input_history",
     srcs = ["history_storage.cc", "input_history.cc"],
     hdrs = ["history_storage.h", "input_history.h"],
@@ -39,6 +51,7 @@ mozc_cc_library(
     target_compatible_with = ["@platforms//os:windows"],
     visibility = ["//session:__pkg__"],
     deps = [
+        ":efficiency_log",
         "//catj:rust_bridge",
         "//catj:context_model",
         "//catj:correction_history",
@@ -53,6 +66,7 @@ mozc_cc_test(
     srcs = ["input_history_test.cc"],
     target_compatible_with = ["@platforms//os:windows"],
     deps = [
+        ":efficiency_log",
         ":input_history",
         "//testing:gunit_main",
         "//testing:mozctest",

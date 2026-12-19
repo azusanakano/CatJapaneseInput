@@ -34,6 +34,117 @@ class CatjInputHistoryTest : public ::testing::Test {
       L"history.bin";
 };
 
+TEST_F(CatjInputHistoryTest, EfficiencyOptInPersistenceAndRevocation) {
+  CatjInputHistory server(path_);
+  auto& log = server.efficiency();
+  EXPECT_EQ(log.Epoch(), 0);
+  CatjEfficiencyLog settings(path_);
+  CatjEfficiencyLog::Days days{};
+  bool recording = true;
+  EXPECT_TRUE(settings.Read(days, &recording));
+  EXPECT_FALSE(recording);
+  EXPECT_TRUE(settings.Reset());
+  EXPECT_TRUE(settings.SetEnabled(false));
+  EXPECT_FALSE(std::filesystem::exists(path_.wstring() + L".efficiency"));
+  ASSERT_TRUE(settings.SetEnabled(true));
+  EXPECT_TRUE(std::filesystem::exists(path_.wstring() + L".efficiency"));
+  const auto epoch = log.Epoch();
+  ASSERT_NE(epoch, 0);
+  const catj::EfficiencySample sample{.epoch = epoch, .keys = 4, .characters = 2,
+      .converted = true, .initial = true, .offered = true, .top3 = true};
+  log.Record(sample);
+  log.Record(sample);
+  ASSERT_TRUE(settings.Read(days, &recording));
+  EXPECT_TRUE(recording);
+  EXPECT_EQ(days[0].commits, 2);
+  ASSERT_TRUE(settings.SetEnabled(false));
+  log.Record(sample);
+  ASSERT_TRUE(settings.Read(days, &recording));
+  EXPECT_FALSE(recording);
+  EXPECT_EQ(days[0].commits, 2);
+  EXPECT_EQ(days[0].initial, 2);
+  EXPECT_EQ(days[0].top1, 0);
+  EXPECT_EQ(days[0].top3, 2);
+  EXPECT_EQ(days[0].characters, 4);
+  EXPECT_EQ(days[0].keys, 8);
+  ASSERT_TRUE(settings.SetEnabled(true));
+  log.Record(sample);
+  ASSERT_TRUE(settings.Read(days));
+  EXPECT_EQ(days[0].commits, 2);
+  ASSERT_TRUE(server.Clear());
+  EXPECT_NE(log.Epoch(), 0);
+  log.Record(sample);
+  ASSERT_TRUE(settings.Read(days));
+  EXPECT_EQ(days[0].commits, 0);
+}
+
+TEST_F(CatjInputHistoryTest, EfficiencyRetainsThirtyActiveDays) {
+  {
+    CatjEfficiencyLog log(path_);
+    ASSERT_TRUE(log.SetEnabled(true));
+    for (uint32_t day = 1; day <= 31; ++day) {
+      log.Record({.epoch = log.Epoch(), .keys = 2, .characters = 1},
+                 20260100 + day);
+    }
+  }
+  CatjEfficiencyLog reopened(path_);
+  EXPECT_NE(reopened.Epoch(), 0);
+  CatjEfficiencyLog::Days days{};
+  ASSERT_TRUE(reopened.Read(days));
+  EXPECT_EQ(days.front().date, 20260131);
+  EXPECT_EQ(days.back().date, 20260102);
+  CatjEfficiencyLog::Day total{};
+  for (const auto& day : days) total.AddCounts(day);
+  EXPECT_EQ(total.commits, 30);
+  EXPECT_EQ(total.characters, 30);
+  EXPECT_EQ(total.keys, 60);
+  EXPECT_TRUE(reopened.Reset());
+  EXPECT_TRUE(reopened.Read(days));
+  EXPECT_EQ(days.front().date, 0);
+}
+
+TEST_F(CatjInputHistoryTest, EfficiencyRejectsUnknownFormat) {
+  const std::filesystem::path file = path_.wstring() + L".efficiency";
+  std::ofstream(file, std::ios::binary) << "unknown";
+  CatjEfficiencyLog settings(path_);
+  CatjEfficiencyLog::Days days{};
+  EXPECT_FALSE(settings.Read(days));
+  EXPECT_FALSE(settings.SetEnabled(true));
+  EXPECT_EQ(settings.Epoch(), 0);
+  EXPECT_EQ(std::filesystem::file_size(file), 7);
+}
+
+TEST_F(CatjInputHistoryTest, EfficiencyReadLeavesEmptyFileUntouched) {
+  const std::filesystem::path file = path_.wstring() + L".efficiency";
+  std::ofstream(file, std::ios::binary).close();
+  CatjEfficiencyLog settings(path_);
+  CatjEfficiencyLog::Days days{};
+  EXPECT_TRUE(settings.Read(days));
+  EXPECT_EQ(settings.Epoch(), 0);
+  EXPECT_EQ(std::filesystem::file_size(file), 0);
+  ASSERT_TRUE(settings.SetEnabled(true));
+  EXPECT_NE(settings.Epoch(), 0);
+}
+
+TEST_F(CatjInputHistoryTest, EfficiencyRetriesAfterExclusiveAccess) {
+  {
+    CatjEfficiencyLog settings(path_);
+    ASSERT_TRUE(settings.SetEnabled(true));
+  }
+  const auto file = path_.wstring() + L".efficiency";
+  wil::unique_hfile busy(CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr,
+                                     OPEN_EXISTING, 0, nullptr));
+  ASSERT_TRUE(busy);
+  CatjEfficiencyLog server(path_);
+  EXPECT_EQ(server.Epoch(), 0);
+  busy.reset();
+  const auto deadline = std::chrono::steady_clock::now() + 3s;
+  while (!server.Epoch() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(20ms);
+  }
+  EXPECT_NE(server.Epoch(), 0);
+}
+
 void ExpectRestored(CatjInputHistory& history, std::string_view expected) {
   const auto deadline = std::chrono::steady_clock::now() + 5s;
   while (history.Snapshot() != expected &&

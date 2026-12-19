@@ -1,8 +1,16 @@
 diff --git a/src/gui/config_dialog/config_dialog.cc b/src/gui/config_dialog/config_dialog.cc
-index a3caf15..61bf5c7 100644
+index a3caf15..3ae30da 100644
 --- a/src/gui/config_dialog/config_dialog.cc
 +++ b/src/gui/config_dialog/config_dialog.cc
-@@ -266,6 +266,7 @@ ConfigDialog::ConfigDialog()
+@@ -64,6 +64,7 @@
+
+ #include "base/run_level.h"
+ #include "gui/base/win_util.h"
++#include "gui/config_dialog/catj_efficiency_dialog.h"
+ #endif  // _WIN32
+
+ #ifdef __APPLE__
+@@ -266,9 +267,15 @@ ConfigDialog::ConfigDialog()
    checkDefaultCheckBox->setVisible(false);
    checkDefaultLine->setVisible(false);
    checkDefaultLabel->setVisible(false);
@@ -10,7 +18,15 @@ index a3caf15..61bf5c7 100644
  #endif  // !_WIN32
 
  #ifdef _WIN32
-@@ -569,6 +570,8 @@ void ConfigDialog::ConvertFromProto(const config::Config& config) {
++  auto* efficiency = new QPushButton(QStringLiteral("変換効率の記録と表示…"), this);
++  efficiency->setAutoDefault(false);
++  catjContextScopeLayout->insertWidget(2, efficiency);
++  connect(efficiency, &QPushButton::clicked, this,
++          [this] { ShowCatjEfficiencyDialog(this); });
+   launchAdministrationDialogButton->setEnabled(true);
+   // if the current application is not elevated by UAC,
+   // add a shield icon
+@@ -569,6 +576,8 @@ void ConfigDialog::ConvertFromProto(const config::Config& config) {
    // tab5
    SetSendStatsCheckBox();
    SET_CHECKBOX(incognitoModeCheckBox, incognito_mode);
@@ -19,7 +35,7 @@ index a3caf15..61bf5c7 100644
    SET_CHECKBOX(presentationModeCheckBox, presentation_mode);
 
    // tab6
-@@ -662,6 +665,9 @@ void ConfigDialog::ConvertToProto(config::Config* config) const {
+@@ -662,6 +671,9 @@ void ConfigDialog::ConvertToProto(config::Config* config) const {
    // tab5
    GetSendStatsCheckBox();
    GET_CHECKBOX(incognitoModeCheckBox, incognito_mode);
@@ -29,7 +45,7 @@ index a3caf15..61bf5c7 100644
    GET_CHECKBOX(presentationModeCheckBox, presentation_mode);
 
    // tab6
-@@ -703,13 +709,22 @@ void ConfigDialog::ClearUserHistory() {
+@@ -703,13 +715,22 @@ void ConfigDialog::ClearUserHistory() {
      return;
    }
 
@@ -192,3 +208,31 @@ index 44e4f73..050b6ad 100644
      <Binary Id="mozc_installer_helper.dll" SourceFile="$(var.CustomActions64Path)" />
 
      <CustomAction Id="RegisterTIP64" DllEntry="RegisterTIP" Execute="deferred" Impersonate="no" BinaryRef="mozc_installer_helper.dll" />
+diff --git a/src/gui/config_dialog/BUILD.bazel b/src/gui/config_dialog/BUILD.bazel
+index 65c8df4..9a45d08 100644
+--- a/src/gui/config_dialog/BUILD.bazel
++++ b/src/gui/config_dialog/BUILD.bazel
+@@ -162,6 +162,7 @@ mozc_cc_qt_library(
+     name = "config_dialog",
+     srcs = [
+         "character_form_editor.cc",
++        "catj_efficiency_dialog.cc",
+         "config_dialog.cc",
+         "config_dialog_libmain.cc",
+         "generic_table_editor.cc",
+@@ -179,6 +180,7 @@ mozc_cc_qt_library(
+         ":qrc_config_dialog",
+     ],
+     hdrs = [
++        "catj_efficiency_dialog.h",
+         "character_form_editor.h",
+         "config_dialog.h",
+         "generic_table_editor.h",
+@@ -233,6 +235,7 @@ mozc_cc_qt_library(
+         ],
+         windows = [
+             "//gui/base:win_util",
++            "//win32/catj:efficiency_log",
+         ],
+     ),
+ )

@@ -42,6 +42,7 @@ bool catj_history_clear(const Profile*);
 struct CatjInputHistory::Impl {
   explicit Impl(const std::filesystem::path& path)
       : storage(path), word_storage(path.wstring() + L".words"),
+        efficiency(path),
         profile(catj_history_new(storage.callbacks(), false)),
         words(catj_history_new(word_storage.callbacks(), true)) {}
   ~Impl() {
@@ -51,6 +52,7 @@ struct CatjInputHistory::Impl {
 
   CatjHistoryStorage storage;
   CatjHistoryStorage word_storage;
+  CatjEfficiencyLog efficiency;
   Profile* const profile;
   Profile* const words;
   std::mutex cache;
@@ -180,7 +182,12 @@ CatjInputHistory::CorrectionSnapshot() {
   return impl_->corrections;
 }
 
+CatjEfficiencyLog& CatjInputHistory::efficiency() {
+  return impl_->efficiency;
+}
+
 bool CatjInputHistory::Clear() {
+  const bool stats_cleared = impl_->efficiency.Reset();
   const bool words_cleared = ClearWords();
   if (!impl_->profile) return false;
   // Do not block other callers on file I/O. The Rust revisions invalidate
@@ -191,7 +198,7 @@ bool CatjInputHistory::Clear() {
   impl_->corrections.reset();
   impl_->text_revision = 0;
   impl_->corrections_revision = 0;
-  return cleared && words_cleared;
+  return cleared && words_cleared && stats_cleared;
 }
 
 }  // namespace mozc::win32

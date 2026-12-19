@@ -72,11 +72,17 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "efficiency",
+    hdrs = ["catj_efficiency.h"],
+    visibility = ["//win32/catj:__pkg__", "//session:__pkg__"],
+)
+
+mozc_cc_library(
     name = "commit_tracker",
     srcs = ["catj_commit_tracker.cc"],
     hdrs = ["catj_commit_tracker.h", "catj_rust.h"],
     visibility = ["//session:__pkg__"],
-    deps = [":correction_history", ":rust_bridge"],
+    deps = [":correction_history", ":efficiency", ":rust_bridge"],
 )
 
 mozc_cc_test(
