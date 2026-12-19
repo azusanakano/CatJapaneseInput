@@ -1,0 +1,4 @@
+interface:
+  display_name: "CatJapaneseInput 自動更新リリース"
+  short_description: "Windows x64 版の MSI 検証、署名済み更新情報の作成、GitHub 公開と配布確認"
+  default_prompt: "$catj-release で CatJapaneseInput の今回の修正を自動更新用に準備し、公開前の検証結果を教えてください。"
