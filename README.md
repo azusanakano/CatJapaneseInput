@@ -45,8 +45,23 @@ CatJapaneseInput は、Windows 11 向けの日本語入力ソフトです。前�
 
 ## 開発者向け情報
 
+### Codex で catj-release を使う
+
+Codex でこのリポジトリのルートを開き、チャットで `$catj-release` に続けて、どこまで進めるかを指定します。[スキル本体](.agents/skills/catj-release/SKILL.md)はリポジトリに同梱されているので、個人用フォルダーへのコピーは不要です。
+
+| 目的 | Codex への依頼例 |
+| --- | --- |
+| 配布の準備だけ | `$catj-release で今回の修正を次の版に反映し、MSI と署名済みの更新情報を dist に用意して。インストールと公開はしないで。` |
+| 実機確認から公開まで | `$catj-release で次の版をビルドし、この PC に上書きインストールして動作確認して。合格したら修正と配布ファイルを GitHub の main にプッシュし、公開 URL から自動更新できるか確認して。` |
+| 手元の配布物を検証 | `$catj-release で直前の配布版から手元の最新版に更新できるか、オフラインで確認して。` |
+| 公開後の再確認 | `$catj-release で公開 URL から更新情報と MSI を取得し、旧版の更新ツールで署名、SHA-256、更新判定だけを確認して。` |
+
+実機で確認済みの MSI を使う場合は、対象の版、MSI のパス、試験時に記録した SHA-256 を添えてください。[Windows での準備と実機確認](.agents/skills/catj-release/references/windows.md)に沿って、再ビルドせずに同じファイルを配布できます。
+
+更新情報の署名には、既存の署名鍵を使える Windows アカウントが必要です。[配布物の検証](.agents/skills/catj-release/scripts/Test-CatjRelease.ps1)には PowerShell 7.4 以上、WiX 5、.NET Framework の x64 版コンパイラーを使います。検証だけなら秘密鍵は不要で、インストールや公開も行いません。
+
 <details>
-<summary>ビルド・開発・変換テストの手順を表示する</summary>
+<summary>ビルド・開発・変換テスト・自動更新の配布手順を表示する</summary>
 
 [設計書 v0.4](local-japanese-ime-design.md)に沿った Windows 11 x64 向けローカル日本語入力の試作です。現在は Mozc の候補採取、固定候補での文脈比較、小型モデルの学習と推論、編集プロトコルの故障注入を実行できます。
 
