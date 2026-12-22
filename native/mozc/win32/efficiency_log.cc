@@ -55,7 +55,7 @@ struct CatjEfficiencyLog::Impl {
   wil::unique_handle mapping;
   std::mutex mutex;
   std::atomic<Layout*> data{nullptr};
-  std::atomic<ULONGLONG> next_check{0};
+  ULONGLONG next_check = 0;
 
   explicit Impl(const std::filesystem::path& history_path)
       : path(history_path.wstring() + L".efficiency") {
@@ -64,7 +64,6 @@ struct CatjEfficiencyLog::Impl {
     created.reset(FindFirstChangeNotificationW(
         history_path.parent_path().c_str(), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME));
     Open(false);
-    if (data.load()) created.reset();
   }
 
   // Called at construction or under mutex. A missing file means "off".
@@ -72,14 +71,14 @@ struct CatjEfficiencyLog::Impl {
     if (data.load()) return true;
     // A sharing violation can disappear without any directory notification.
     // Retry after a delay, never on every key.
-    next_check.store(GetTickCount64() + 1000);
+    next_check = GetTickCount64() + 1000;
     wil::unique_hfile opened(CreateFileW(
         path.c_str(), GENERIC_READ | GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
         create ? OPEN_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!opened) {
       if (create || GetLastError() != ERROR_FILE_NOT_FOUND) return false;
-      if (created) next_check.store(UINT64_MAX);
+      if (created) next_check = UINT64_MAX;
       return true;
     }
     FileLock lock(opened.get());
@@ -90,20 +89,22 @@ struct CatjEfficiencyLog::Impl {
     wil::unique_handle section(CreateFileMappingW(
         opened.get(), nullptr, PAGE_READWRITE, 0, sizeof(Layout), nullptr));
     if (!section) return false;
-    auto* view = static_cast<Layout*>(
-        MapViewOfFile(section.get(), FILE_MAP_WRITE, 0, 0, sizeof(Layout)));
+    wil::unique_mapview_ptr<Layout> view(static_cast<Layout*>(
+        MapViewOfFile(section.get(), FILE_MAP_WRITE, 0, 0, sizeof(Layout))));
     if (!view) return false;
-    if (!size.QuadPart) {
-      *view = {};
+    if (!size.QuadPart) *view = {};
+    // A crash can leave the mapping at its final size before the marker
+    // is written. Treat only a completely blank layout as uninitialized.
+    if (!view->format && !view->epoch && view->days == Days{}) {
+      if (!create) return true;
       view->format = kFormat;
+      if (!FlushViewOfFile(view.get(), sizeof(Layout))) return false;
     }
-    if (view->format != kFormat) {
-      UnmapViewOfFile(view);
-      return false;
-    }
+    if (view->format != kFormat) return false;
+    created.reset();
     file = std::move(opened);
     mapping = std::move(section);
-    data.store(view);
+    data.store(view.release());
     return true;
   }
   ~Impl() {
@@ -111,13 +112,16 @@ struct CatjEfficiencyLog::Impl {
   }
   bool Ready() {
     if (data.load()) return true;
-    const bool changed = created && WaitForSingleObject(created.get(), 0) == WAIT_OBJECT_0;
-    if (changed || GetTickCount64() >= next_check.load()) {
-      const std::lock_guard local(mutex);
-      if (changed) FindNextChangeNotification(created.get());
-      Open(false);
+    // Open closes the watcher on success. Poll and rearm under the same
+    // lock so another reader cannot race a close or consume the same signal.
+    const std::lock_guard local(mutex);
+    if (data.load()) return true;
+    if (created && WaitForSingleObject(created.get(), 0) == WAIT_OBJECT_0) {
+      if (!FindNextChangeNotification(created.get())) created.reset();
+    } else if (GetTickCount64() < next_check) {
+      return false;
     }
-    return data.load() != nullptr;
+    return Open(false) && data.load() != nullptr;
   }
   std::atomic_ref<uint64_t> Generation() {
     return std::atomic_ref<uint64_t>(data.load()->epoch);

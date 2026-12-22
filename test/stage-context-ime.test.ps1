@@ -93,8 +93,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $repo 'native/mozc/catj_commit_tracker.cc') -Destination $copy
     & $stage -MozcCheckout $checkout -ModelPath $model
     if ([IO.File]::ReadAllText($version).Contains("`r")) { throw 'Mozc line endings changed.' }
-    if ([IO.File]::ReadAllText($version) -notmatch '(?m)^BUILD_OSS = 6390$') {
-        throw 'Expected BUILD_OSS = 6390 after staging.'
+    if ([IO.File]::ReadAllText($version) -notmatch '(?m)^BUILD_OSS = 6391$') {
+        throw 'Expected BUILD_OSS = 6391 after staging.'
     }
     foreach ($file in 'catj/catj_commit_tracker.cc', 'catj/catj_core.lib',
              'catj/catj_efficiency.h', 'win32/catj/efficiency_log.cc',

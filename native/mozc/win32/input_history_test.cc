@@ -7,6 +7,8 @@
 #include <wil/resource.h>
 
 #include <algorithm>
+#include <array>
+#include <barrier>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -124,6 +126,65 @@ TEST_F(CatjInputHistoryTest, EfficiencyReadLeavesEmptyFileUntouched) {
   EXPECT_EQ(std::filesystem::file_size(file), 0);
   ASSERT_TRUE(settings.SetEnabled(true));
   EXPECT_NE(settings.Epoch(), 0);
+}
+
+TEST_F(CatjInputHistoryTest, EfficiencyRecoversInterruptedFirstOptIn) {
+  const std::filesystem::path file = path_.wstring() + L".efficiency";
+  // Mapping extended the file, but the format marker was never written.
+  const std::string empty(2656, '\0');
+  std::ofstream(file, std::ios::binary) << empty;
+  CatjEfficiencyLog settings(path_);
+  CatjEfficiencyLog::Days days{};
+  bool enabled = true;
+  ASSERT_TRUE(settings.Read(days, &enabled));
+  EXPECT_FALSE(enabled);
+  EXPECT_EQ(days, CatjEfficiencyLog::Days{});
+  EXPECT_EQ(std::ifstream(file, std::ios::binary).peek(), 0);
+  ASSERT_TRUE(settings.SetEnabled(true));
+  CatjEfficiencyLog server(path_);
+  ASSERT_NE(server.Epoch(), 0);
+  server.Record({.epoch = server.Epoch(), .keys = 2, .characters = 1});
+  ASSERT_TRUE(settings.Read(days));
+  EXPECT_EQ(days.front().commits, 1);
+}
+
+TEST_F(CatjInputHistoryTest, EfficiencyRejectsNonemptyUnmarkedFile) {
+  const std::filesystem::path file = path_.wstring() + L".efficiency";
+  std::string unknown(2656, '\0');
+  unknown.back() = 1;
+  std::ofstream(file, std::ios::binary) << unknown;
+  CatjEfficiencyLog settings(path_);
+  EXPECT_FALSE(settings.SetEnabled(true));
+  EXPECT_FALSE(settings.Reset());
+  EXPECT_EQ(settings.Epoch(), 0);
+  std::ifstream saved(file, std::ios::binary);
+  EXPECT_EQ(std::string(std::istreambuf_iterator<char>(saved), {}), unknown);
+}
+
+TEST_F(CatjInputHistoryTest, EfficiencyReleasesWatcherAfterFirstOptIn) {
+  CatjEfficiencyLog server(path_);
+  CatjEfficiencyLog settings(path_);
+  ASSERT_TRUE(settings.SetEnabled(true));
+  const auto epoch = settings.Epoch();
+  ASSERT_NE(epoch, 0);
+  // Several sessions can see the same directory change at once.
+  std::array<uint64_t, 4> observed{};
+  std::barrier start(observed.size());
+  std::vector<std::thread> readers;
+  for (auto& value : observed) {
+    readers.emplace_back([&] {
+      start.arrive_and_wait();
+      value = server.Epoch();
+    });
+  }
+  for (auto& reader : readers) reader.join();
+  for (auto value : observed) EXPECT_EQ(value, epoch);
+
+  // A directory notification keeps a read handle on the directory.
+  wil::unique_hfile exclusive(CreateFileW(
+      path_.parent_path().c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+  EXPECT_TRUE(exclusive) << GetLastError();
 }
 
 TEST_F(CatjInputHistoryTest, EfficiencyRetriesAfterExclusiveAccess) {

@@ -28,6 +28,8 @@ CatJapaneseInput は、Windows 11 向けの日本語入力ソフトです。前�
 
 3.35.6390.100 以降では、設定の **［プライバシー］→［変換効率の記録と表示…］** で **［変換効率を記録する］** をオンにします。初期設定はオフです。変更はすぐに反映され、オンにした後に Windows から確定を確認できた入力を集計します。過去の履歴は集計に使いません。
 
+3.35.6391.100 では、空白・変換キーで候補を選び直したときのキー数と初回変換の集計、修飾キーなどを挟んだときの予測候補の集計を修正しました。更新前の集計値はそのまま残ります。
+
 記録した直近30日分の日別と合計を表示します。合計の割合は全期間の該当件数から求めます。対象がない欄は「—」です。各率にマウスを合わせると分子と分母が分かります。
 
 | 表示 | 集計方法 |
@@ -46,7 +48,7 @@ CatJapaneseInput は、Windows 11 向けの日本語入力ソフトです。前�
 
 スタートメニューの **［CatJapaneseInput の更新］** で、自動更新のオン・オフをユーザーごとに切り替えられます。［今すぐ更新を確認］は、自動更新をオフにしていても使えます。
 
-3.35.6386.100～3.35.6389.100 をお使いの場合は、3.35.6390.100 に自動更新できます。更新が完了すると、既定と使用中の日本語入力が CatJapaneseInput に切り替わります。
+3.35.6386.100～3.35.6390.100 をお使いの場合は、3.35.6391.100 に自動更新できます。更新が完了すると、既定と使用中の日本語入力が CatJapaneseInput に切り替わります。
 
 更新ツールは GitHub の `raw.githubusercontent.com` から[署名付き更新情報](dist/latest-x64.txt)と対象の MSI を取得します。通信時に IP アドレスなどが GitHub に伝わります。入力内容、辞書、学習履歴は送信しません。更新情報の署名と MSI の SHA-256 が一致しない場合はインストールを中止します。
 
@@ -242,15 +244,15 @@ pwsh -NoProfile -File .\tools\mozc\verify-context-ime.ps1 -MozcCheckout $mozcChe
 
 実機での確認には、別の IME を既定と使用中の入力方式にしてからインストールします。手動で切り替える前に、同じデスクトップで `pwsh -NoProfile -File .\test\installed-input-method.test.ps1` を実行してください。Windows の既定の上書き設定、日本語の既定プロファイル、使用中のキーボードを読み取り、設定を変更せずに照合します。
 
-配布前には、隔離した Windows 環境で、新規インストールと 3.35.6383.100～3.35.6389.100 からの上書き更新をそれぞれ試します。3.35.6386.100～3.35.6389.100 からは自動更新と同じ `msiexec.exe /i "<新版の MSI>" /passive /norestart` でも試し、上記の入力方式のテストを実行します。再起動せずに、更新後の `catj_server.exe` のプロセス ID と版が変わったこと、新しく開いたメモ帳で変換できることを確認します。各環境の `catj_server.exe` と、版番号が先頭に付いた `mozc_tip32.dll`、`mozc_tip64.dll`、`catj_update.exe` を別々のフォルダーにコピーし、4ファイルの版番号と SHA-256 を照合します。
+配布前には、隔離した Windows 環境で、新規インストールと 3.35.6383.100～3.35.6390.100 からの上書き更新をそれぞれ試します。3.35.6386.100～3.35.6390.100 からは自動更新と同じ `msiexec.exe /i "<新版の MSI>" /passive /norestart` でも試し、上記の入力方式のテストを実行します。再起動せずに、更新後の `catj_server.exe` のプロセス ID と版が変わったこと、新しく開いたメモ帳で変換できることを確認します。各環境の `catj_server.exe` と、版番号が先頭に付いた `mozc_tip32.dll`、`mozc_tip64.dll`、`catj_update.exe` を別々のフォルダーにコピーし、4ファイルの版番号と SHA-256 を照合します。
 
 ```powershell
-pwsh -NoProfile -File .\test\compare-installed-ime.ps1 -FreshDirectory .\fresh -UpgradedDirectory .\upgraded -ExpectedVersion 3.35.6390.100
+pwsh -NoProfile -File .\test\compare-installed-ime.ps1 -FreshDirectory .\fresh -UpgradedDirectory .\upgraded -ExpectedVersion 3.35.6391.100
 ```
 
 Windows の `session_handler_main --test` では、ビルド中の CPU 負荷に左右されず候補順位を検証できるよう、文脈・入力履歴・訂正履歴による採点の時間制限を外します。期限切れ時に元の候補順を保つ動作は C++ のテストで検証します。通常の実行と製品版では従来の時間制限が有効です。
 
-Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381～6389 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、旧版からの更新を試します。
+Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381～6390 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、旧版からの更新を試します。
 
 ### 自動更新の配布手順
 

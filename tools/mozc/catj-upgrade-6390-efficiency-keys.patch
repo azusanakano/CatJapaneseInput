@@ -1,0 +1,328 @@
+diff --git a/src/session/session.cc b/src/session/session.cc
+index cfbd110..85dac1a 100644
+--- a/src/session/session.cc
++++ b/src/session/session.cc
+@@ -329,37 +329,56 @@ void Session::DrainCatjCommits(bool skip_gaps) {
+
+ // Observe the completed output once, never TEST_SEND_KEY. A TSF edit can
+ // still be rejected, so only attach a numeric sample to the pending ID here.
+-void Session::ObserveCatjEfficiency(const commands::Command& command, bool ok) {
++void Session::ObserveCatjEfficiency(const commands::Command& command, bool ok,
++                                    ImeContext::State previous) {
+   if (!catj_input_history_) return;
+   const auto epoch = catj_input_history_->efficiency().Epoch();
+   const auto& input = command.input();
+   const auto& field = input.context();
+-  // TSF candidate commands identify the normal field by its privacy flag,
+-  // focus and document. They carry no key capture anchor. Persistence still
+-  // requires a matching ID and a separately verified normal-field ACK.
+-  const bool field_command = input.type() == commands::Input::SEND_COMMAND &&
+-      field.has_catj_private_input() && field.has_catj_document_revision() &&
+-      field.has_revision() && field.revision() == context_->client_context().revision();
+   if (!epoch || !ok || !AllowsCatjContext(*context_, field) ||
+-      (!IsVerifiedCatjField(field) && !field.has_catj_capture_anchor() &&
+-       !field_command) ||
+       context_->GetConfig().history_learning_level() !=
+           config::Config::DEFAULT_HISTORY) {
+     catj_efficiency_.Reset();
+     return;
+   }
++  const auto& client = context_->client_context();
+   const auto& output = command.output();
++  const bool send_key = input.type() == commands::Input::SEND_KEY;
+   catj::EfficiencyEvent event;
+   event.epoch = epoch;
+-  event.revision = context_->client_context().revision();
+-  event.key = input.type() == commands::Input::SEND_KEY && output.consumed() &&
++  event.revision = client.revision();
++  event.key = send_key && output.consumed() &&
+               !IsPureModifierKeyEvent(input.key());
+   event.composing = context_->state() == ImeContext::COMPOSITION;
+   event.selecting = context_->state() == ImeContext::CONVERSION;
+-  std::string conversion;
+-  if (event.selecting && event.key &&
++  const bool conversion_key = event.key && event.selecting &&
+       (IsPureSpaceKey(input.key()) ||
+-       IsUnmodifiedSpecialKey(input.key(), commands::KeyEvent::HENKAN))) {
++       IsUnmodifiedSpecialKey(input.key(), commands::KeyEvent::HENKAN));
++  // Modifier key-up and status commands can echo the old window or omit
++  // it. An unconsumed key can still commit text at a cursor boundary.
++  const bool idle = !event.key && !output.has_result() &&
++      (event.composing || event.selecting) && previous == context_->state() &&
++      (send_key || !catj_suggestions_requested_);
++  if (!IsVerifiedCatjField(field) && !field.has_catj_capture_anchor()) {
++    // TSF drops its anchor on highlighting a conversion. Allow subsequent
++    // candidate keys only in the same focus and document. A verified
++    // normal-field ACK is still required before anything is recorded.
++    const bool same_focus = field.has_catj_private_input() &&
++        field.has_catj_document_revision() && field.has_revision() &&
++        field.revision() == client.revision();
++    const bool continuation = send_key && client.has_revision() &&
++        client.has_catj_document_revision() &&
++        field.catj_document_revision() == client.catj_document_revision() &&
++        (idle || (conversion_key && previous == ImeContext::CONVERSION));
++    if (!same_focus || (input.type() != commands::Input::SEND_COMMAND &&
++                        !continuation)) {
++      catj_efficiency_.Reset();
++      return;
++    }
++  }
++  if (idle) return;
++  std::string conversion;
++  if (conversion_key && previous == ImeContext::COMPOSITION) {
+     for (const auto& segment : output.preedit().segment()) {
+       conversion.append(segment.value());
+     }
+@@ -509,7 +528,9 @@ bool Session::SendCommand(commands::Command* command) {
+     return true;
+   }
+   catj_output_corrections_.clear();
++  catj_suggestions_requested_ = false;
+   win32::DiscardCatjCapture(input.id());
++  const auto previous = context_->state();
+ #endif
+   UpdateTime();
+   UpdatePreferences(command);
+@@ -647,7 +668,7 @@ bool Session::SendCommand(commands::Command* command) {
+       AllowsCatjContext(*context_, command->input().context())) {
+     PrepareCatjCommit(command);
+   }
+-  ObserveCatjEfficiency(*command, result);
++  ObserveCatjEfficiency(*command, result, previous);
+ #endif
+   MaybeSetUndoStatus(command);
+   return result;
+@@ -753,7 +774,9 @@ bool Session::SendKey(commands::Command* command) {
+   UpdateTime();
+   UpdatePreferences(command);
+ #ifdef _WIN32
++  const auto previous = context_->state();
+   catj_output_corrections_.clear();
++  catj_suggestions_requested_ = false;
+   if (command->input().has_context() &&
+       !AllowsCatjContext(*context_, command->input().context())) {
+     catj_commits_.Reset();
+@@ -802,7 +825,7 @@ bool Session::SendKey(commands::Command* command) {
+                          AllowsCatjContext(*context_, input.context())))) {
+     PrepareCatjCommit(command);
+   }
+-  ObserveCatjEfficiency(*command, result);
++  ObserveCatjEfficiency(*command, result, previous);
+   if (allow_context && context_->state() == ImeContext::COMPOSITION) {
+     catj_capture_session_ = input.id();
+     win32::ScheduleCatjCapture(
+@@ -2303,6 +2326,9 @@ bool SuppressSuggestion(const commands::Input& input) {
+ }  // namespace
+
+ bool Session::Suggest(const commands::Input& input) {
++#ifdef _WIN32
++  catj_suggestions_requested_ = true;
++#endif
+   if (SuppressSuggestion(input)) {
+     return false;
+   }
+@@ -2347,6 +2373,7 @@ bool Session::Suggest(const commands::Input& input) {
+       ReadCatjPredictions(catj_input_history_, *context_, catj_commits_,
+                           captured, preferences);
+       if (catj_input_history_ && !preferences.catj_words.empty() &&
++          !IsPureModifierKeyEvent(input.key()) &&
+           context_->GetConfig().history_learning_level() ==
+               config::Config::DEFAULT_HISTORY) {
+         const auto& word = preferences.catj_words.front();
+diff --git a/src/session/session.h b/src/session/session.h
+index 35775cd..389587c 100644
+--- a/src/session/session.h
++++ b/src/session/session.h
+@@ -304,7 +304,9 @@ class Session {
+   uint64_t catj_capture_session_ = 0;
+   catj::CommitTracker catj_commits_;
+   catj::EfficiencyTracker catj_efficiency_;
+-  void ObserveCatjEfficiency(const commands::Command& command, bool ok);
++  bool catj_suggestions_requested_ = false;
++  void ObserveCatjEfficiency(const commands::Command& command, bool ok,
++                             ImeContext::State previous);
+   std::vector<catj::Correction> catj_output_corrections_;
+   void PrepareCatjCommit(commands::Command* command);
+   void DrainCatjCommits(bool skip_gaps);
+diff --git a/src/session/session_test.cc b/src/session/session_test.cc
+index 41001cf..df73df7 100644
+--- a/src/session/session_test.cc
++++ b/src/session/session_test.cc
+@@ -904,8 +904,16 @@ TEST_F(SessionTest, CatjLearnsOnlyAcknowledgedCorrections) {
+   auto send = [&](absl::string_view key) {
+     if (!SetSendKeyCommand(key, &command)) return false;
+     auto* field = command.mutable_input()->mutable_context();
+-    field->set_input_field_type(commands::Context::NORMAL);
++    field->set_catj_private_input(false);
+     field->set_revision(42);
++    field->set_catj_document_revision(23);
++    // TSF releases the capture anchor when it displays a conversion.
++    if (session.context().state() == ImeContext::CONVERSION &&
++        (key == "Space" || key == "Henkan")) {
++      field->set_catj_preview_requested(true);
++    } else {
++      field->set_input_field_type(commands::Context::NORMAL);
++    }
+     return session.SendKey(&command);
+   };
+   auto ack = [&](uint64_t id, int revision, absl::string_view text) {
+@@ -926,8 +934,7 @@ TEST_F(SessionTest, CatjLearnsOnlyAcknowledgedCorrections) {
+   };
+   auto correct = [&] {
+     convert();
+-    command.Clear();
+-    ASSERT_TRUE(session.ConvertNext(&command));
++    ASSERT_TRUE(send("Space"));
+     EXPECT_SINGLE_SEGMENT("意地", command);
+     ASSERT_TRUE(send("Enter"));
+     ASSERT_TRUE(command.output().has_result());
+@@ -948,7 +955,7 @@ TEST_F(SessionTest, CatjLearnsOnlyAcknowledgedCorrections) {
+   ack(id, 42, "意地");
+   ASSERT_TRUE(history.efficiency().Read(days));
+   EXPECT_EQ(days.front().commits, 1);
+-  EXPECT_EQ(days.front().keys, 5);
++  EXPECT_EQ(days.front().keys, 6);
+   EXPECT_EQ(days.front().characters, 2);
+   EXPECT_EQ(days.front().converted, 1);
+   EXPECT_EQ(days.front().initial, 0);
+@@ -959,8 +966,7 @@ TEST_F(SessionTest, CatjLearnsOnlyAcknowledgedCorrections) {
+
+   convert();
+   EXPECT_SINGLE_SEGMENT("意地", command);
+-  command.Clear();
+-  ASSERT_TRUE(session.ConvertNext(&command));
++  ASSERT_TRUE(send("Space"));
+   EXPECT_SINGLE_SEGMENT("維持", command);
+   ASSERT_TRUE(send("Enter"));
+   ASSERT_TRUE(command.output().has_catj_correction_commit_id());
+@@ -973,6 +979,23 @@ TEST_F(SessionTest, CatjLearnsOnlyAcknowledgedCorrections) {
+   EXPECT_FALSE(history.CorrectionSnapshot());
+   EXPECT_TRUE(history.Snapshot().empty());
+
++  // An unanchored key cannot carry a conversion across documents.
++  convert();
++  ASSERT_TRUE(SetSendKeyCommand("Space", &command));
++  auto* changed = command.mutable_input()->mutable_context();
++  changed->set_catj_private_input(false);
++  changed->set_revision(42);
++  changed->set_catj_document_revision(24);
++  ASSERT_TRUE(session.SendKey(&command));
++  ASSERT_TRUE(send("Enter"));
++  ASSERT_EQ(command.output().result().value(), "意地");
++  ASSERT_TRUE(command.output().has_catj_correction_commit_id());
++  ack(command.output().catj_correction_commit_id(), 42, "意地");
++  ASSERT_TRUE(history.efficiency().Read(days));
++  EXPECT_EQ(days.front().converted, 0);
++  EXPECT_EQ(days.front().keys, 1);
++  ASSERT_TRUE(history.Clear());
++
+   convert();
+   EXPECT_SINGLE_SEGMENT("維持", command);
+   ASSERT_TRUE(send("Enter"));
+@@ -982,8 +1005,7 @@ TEST_F(SessionTest, CatjLearnsOnlyAcknowledgedCorrections) {
+   // Typing the next character commits the conversion and outputs a new
+   // suggestion on the same command. Both outputs must share one commit.
+   convert();
+-  command.Clear();
+-  ASSERT_TRUE(session.ConvertNext(&command));
++  ASSERT_TRUE(send("Henkan"));
+   EXPECT_SINGLE_SEGMENT("意地", command);
+   Segments suggested;
+   auto* next = suggested.add_segment();
+@@ -1006,7 +1028,7 @@ TEST_F(SessionTest, CatjLearnsOnlyAcknowledgedCorrections) {
+
+   // SendCommandWithFieldPrivacy binds the command to a focus/document,
+   // without setting input_field_type or supplying a keyboard anchor.
+-  EXPECT_EQ(days.front().keys, 9);
++  EXPECT_EQ(days.front().keys, 10);
+   SetSendCommandCommand(commands::SessionCommand::SUBMIT, &command);
+   auto* field = command.mutable_input()->mutable_context();
+   field->set_catj_private_input(false);
+@@ -1022,7 +1044,86 @@ TEST_F(SessionTest, CatjLearnsOnlyAcknowledgedCorrections) {
+   ack(submit, 42, "あ");
+   ASSERT_TRUE(history.efficiency().Read(days));
+   EXPECT_EQ(days.front().commits, 3);
+-  EXPECT_EQ(days.front().keys, 10);
++  EXPECT_EQ(days.front().keys, 11);
++}
++
++TEST_F(SessionTest, CatjEfficiencyPreservesSuggestionsDuringPredictionSelection) {
++  const std::string profile = SystemUtil::GetUserProfileDirectory();
++  win32::CatjInputHistory history(
++      std::filesystem::path(std::u8string(profile.begin(), profile.end())) /
++      L"catj-prediction-session-test.bin");
++  ASSERT_TRUE(history.efficiency().SetEnabled(true));
++  const catj::CommittedSegment words[] = {{"あい", "愛"}};
++  history.LearnWords(words, "", history.CorrectionGeneration());
++  MockEngine engine;
++  auto converter = CreateEngineConverterMock(&engine);
++  Session session(engine, &history);
++  config::Config config;
++  config.set_catj_context_scope(config::Config::CATJ_CONTEXT_FIELD);
++  session.SetConfig(config);
++  InitSessionToPrecomposition(&session);
++
++  Segments suggestions;
++  auto* segment = suggestions.add_segment();
++  segment->set_key("あ");
++  AddCandidate("あ", "亜", segment);
++  AddCandidate("あい", "愛", segment);
++  AddCandidate("あさ", "朝", segment);
++  EXPECT_CALL(*converter, StartPrediction(_, _))
++      .WillRepeatedly(DoAll(SetArgPointee<1>(suggestions), Return(true)));
++  EXPECT_CALL(*converter, PrependCandidates(_, _, _))
++      .WillOnce(SetArgPointee<2>(suggestions));
++
++  commands::Command command;
++  commands::Context field;
++  field.set_catj_private_input(false);
++  field.set_revision(42);
++  field.set_catj_document_revision(23);
++  auto send = [&](absl::string_view key) {
++    if (!SetSendKeyCommand(key, &command)) return false;
++    auto* context = command.mutable_input()->mutable_context();
++    *context = field;
++    // TSF sends standalone modifiers on key-up, with no capture anchor.
++    if (key != "Ctrl" && key != "Shift" && key != "Space") {
++      context->set_input_field_type(commands::Context::NORMAL);
++    }
++    return session.SendKey(&command);
++  };
++  ASSERT_TRUE(send("a"));
++  ASSERT_EQ(command.output().candidate_window().category(), commands::SUGGESTION);
++  ASSERT_GE(command.output().candidate_window().candidate_size(), 2);
++  ASSERT_EQ(command.output().candidate_window().candidate(1).value(), "愛");
++  // Shift may rerun Mozc's predictor without a new Catj word lookup.
++  ASSERT_TRUE(send("Shift"));
++  ASSERT_TRUE(send("Ctrl"));
++  SetSendCommandCommand(commands::SessionCommand::GET_STATUS, &command);
++  *command.mutable_input()->mutable_context() = field;
++  ASSERT_TRUE(session.SendCommand(&command));
++
++  ASSERT_TRUE(send("Tab"));
++  EXPECT_SINGLE_SEGMENT("亜", command);
++  ASSERT_TRUE(send("Space"));
++  EXPECT_SINGLE_SEGMENT("愛", command);
++  ASSERT_TRUE(send("Enter"));
++  ASSERT_EQ(command.output().result().value(), "愛");
++  ASSERT_TRUE(command.output().has_catj_correction_commit_id());
++  const auto id = command.output().catj_correction_commit_id();
++  SetSendCommandCommand(commands::SessionCommand::CATJ_RECORD_CONFIRMED_TEXT,
++                        &command);
++  field.set_input_field_type(commands::Context::NORMAL);
++  field.set_catj_correction_commit_id(id);
++  field.set_catj_confirmed_text("愛");
++  *command.mutable_input()->mutable_context() = field;
++  ASSERT_TRUE(session.SendCommand(&command));
++  win32::CatjEfficiencyLog::Days days{};
++  ASSERT_TRUE(history.efficiency().Read(days));
++  EXPECT_EQ(days.front().commits, 1);
++  EXPECT_EQ(days.front().keys, 4);
++  EXPECT_EQ(days.front().converted, 0);
++  EXPECT_EQ(days.front().offered, 1);
++  EXPECT_EQ(days.front().top1, 0);
++  EXPECT_EQ(days.front().top3, 1);
++  EXPECT_EQ(days.front().words, 1);
+ }
+
+ TEST_F(SessionTest, CatjLearnsOnlyVerifiedRetypedCommitPairs) {
