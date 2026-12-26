@@ -1,0 +1,1084 @@
+diff --git a/src/MODULE.bazel b/src/MODULE.bazel
+index eb74e53..426f314 100644
+--- a/src/MODULE.bazel
++++ b/src/MODULE.bazel
+@@ -228,4 +228,10 @@ pkg_config_repository(
+ )
+
++pkg_config_repository(
++    name = "catj_secret",
++    exec_os = ["linux"],
++    packages = ["libsecret-1"],
++)
++
+ # Qt for Linux
+ pkg_config_repository(
+diff --git a/src/base/const.h b/src/base/const.h
+index 30a5013..21e5130 100644
+--- a/src/base/const.h
++++ b/src/base/const.h
+@@ -36,6 +36,6 @@ inline constexpr char kProductNameInEnglish[] = "Google Japanese Input";
+ #define kProductPrefix "GoogleJapaneseInput"
+ #else  // GOOGLE_JAPANESE_INPUT_BUILD
+-inline constexpr char kProductNameInEnglish[] = "Mozc";
+-#define kProductPrefix "Mozc"
++inline constexpr char kProductNameInEnglish[] = "CatJapaneseInput";
++#define kProductPrefix "CatJapaneseInput"
+ #endif  // GOOGLE_JAPANESE_INPUT_BUILD
+
+@@ -141,5 +141,5 @@ inline constexpr char kEventPathPrefix[] = "Mozc.event.";
+ inline constexpr char kMozcServerName[] = "mozc_server";
+ inline constexpr char kMozcRenderer[] = "mozc_renderer";
+-inline constexpr char kEventPathPrefix[] = "mozc.event.";
++inline constexpr char kEventPathPrefix[] = "catj.event.";
+ inline constexpr char kMozcTool[] = "mozc_tool";
+ #endif  // _WIN32, __APPLE__, or else
+diff --git a/src/base/system_util.cc b/src/base/system_util.cc
+index b5f4787..98e0f38 100644
+--- a/src/base/system_util.cc
++++ b/src/base/system_util.cc
+@@ -217,33 +217,22 @@ std::string UserProfileDirectoryImpl::GetUserProfileDirectory() const {
+
+ #elif defined(__linux__)
+-    // 1. If "$HOME/.mozc" already exists,
+-    //    use "$HOME/.mozc" for backward compatibility.
+-    // 2. If $XDG_CONFIG_HOME is defined
+-    //    use "$XDG_CONFIG_HOME/mozc".
+-    // 3. Otherwise
+-    //    use "$HOME/.config/mozc" as the default value of $XDG_CONFIG_HOME
+-    // https://specifications.freedesktop.org/basedir-spec/basedir-spec-latest.html
+-    const std::string home = Environ::GetEnv("HOME");
+-    if (home.empty()) {
+-      char buf[1024];
+-      struct passwd pw, *ppw;
+-      const uid_t uid = geteuid();
+-      CHECK_EQ(0, getpwuid_r(uid, &pw, buf, sizeof(buf), &ppw))
+-          << "Can't get passwd entry for uid " << uid << ".";
+-      CHECK_LT(0, strlen(pw.pw_dir))
+-          << "Home directory for uid " << uid << " is not set.";
+-      return FileUtil::JoinPath(pw.pw_dir, ".mozc");
++    // Keep all settings, IPC metadata and dictionaries separate from Mozc.
++    std::string config = Environ::GetEnv("XDG_CONFIG_HOME");
++    if (!config.starts_with('/')) {
++      std::string home = Environ::GetEnv("HOME");
++      if (home.empty()) {
++        char buf[1024];
++        struct passwd pw, *ppw = nullptr;
++        CHECK_EQ(0, getpwuid_r(geteuid(), &pw, buf, sizeof(buf), &ppw));
++        CHECK(ppw && pw.pw_dir && *pw.pw_dir);
++        home = pw.pw_dir;
++      }
++      config = FileUtil::JoinPath(home, ".config");
+     }
+-
+-    std::string old_dir = FileUtil::JoinPath(home, ".mozc");
+-    if (FileUtil::DirectoryExists(old_dir).ok()) {
+-      return old_dir;
+-    }
+-
+-    const std::string xdg_config_home = Environ::GetEnv("XDG_CONFIG_HOME");
+-    if (!xdg_config_home.empty()) {
+-      return FileUtil::JoinPath(xdg_config_home, "mozc");
++    if (auto status = FileUtil::CreateDirectory(config);
++        !status.ok() && !absl::IsAlreadyExists(status)) {
++      LOG(ERROR) << "Cannot create user configuration directory: " << status;
+     }
+-    return FileUtil::JoinPath(home, ".config/mozc");
++    return FileUtil::JoinPath(config, "catj");
+
+ #else  // Supported platforms
+diff --git a/src/config.bzl b/src/config.bzl
+index 3158901..8930d95 100644
+--- a/src/config.bzl
++++ b/src/config.bzl
+@@ -39,11 +39,11 @@ BAZEL_TOOLS_PREFIX = "@bazel_tools"
+
+ LINUX_MOZC_BROWSER_COMMAND = "/usr/bin/xdg-open"
+-LINUX_MOZC_ICONS_DIR = "/usr/share/icons/mozc"
+-LINUX_MOZC_SERVER_DIR = "/usr/lib/mozc"
++LINUX_MOZC_ICONS_DIR = "/usr/share/icons/catj"
++LINUX_MOZC_SERVER_DIR = "/usr/lib/catj"
+ LINUX_MOZC_DOCUMENT_DIR = LINUX_MOZC_SERVER_DIR + "/documents"
+ IBUS_COMPONENT_DIR = "/usr/share/ibus/component"
+-IBUS_MOZC_INSTALL_DIR = "/usr/share/ibus-mozc"
++IBUS_MOZC_INSTALL_DIR = "/usr/share/ibus-catj"
+ IBUS_MOZC_ICON_PATH = IBUS_MOZC_INSTALL_DIR + "/product_icon.png"
+-IBUS_MOZC_PATH = "/usr/lib/ibus-mozc/ibus-engine-mozc"
++IBUS_MOZC_PATH = "/usr/lib/catj/ibus-engine-catj"
+ EMACS_MOZC_CLIENT_DIR = "/usr/share/emacs/site-lisp/emacs-mozc"
+ EMACS_MOZC_HELPER_DIR = "/usr/bin"
+diff --git a/src/engine/BUILD.bazel b/src/engine/BUILD.bazel
+index be8a230..91f2ab1 100644
+--- a/src/engine/BUILD.bazel
++++ b/src/engine/BUILD.bazel
+@@ -229,5 +229,5 @@ mozc_cc_library(
+         "@com_google_absl//absl/strings",
+     ] + select({
+-        "@platforms//os:windows": ["//catj:packaged_model"],
++        "@platforms//os:linux": ["//catj:packaged_model"],
+         "//conditions:default": [],
+     }),
+@@ -410,5 +410,5 @@ mozc_cc_library(
+         "@com_google_absl//absl/strings",
+     ] + select({
+-        "@platforms//os:windows": ["//catj:context_model", "//catj:correction_history"],
++        "@platforms//os:linux": ["//catj:context_model", "//catj:correction_history"],
+         "//conditions:default": [],
+     }),
+@@ -441,5 +441,5 @@ mozc_cc_library(
+         "@com_google_absl//absl/strings",
+     ] + select({
+-        "@platforms//os:windows": [
++        "@platforms//os:linux": [
+             ":catj_reranker",
+             "//catj:context",
+diff --git a/src/engine/engine.cc b/src/engine/engine.cc
+index df82825..5edc6fb 100644
+--- a/src/engine/engine.cc
++++ b/src/engine/engine.cc
+@@ -53,5 +53,5 @@
+ #include "rewriter/rewriter_interface.h"
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+ #include "catj/catj_packaged_model.h"
+ #endif
+@@ -121,5 +121,5 @@ absl::Status Engine::Init(std::unique_ptr<engine::Modules> modules) {
+   }
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   // Rematch the model whenever the data set changes. Existing session
+   // converters retain the original matching model with their data set.
+diff --git a/src/engine/engine.h b/src/engine/engine.h
+index 7aa97c7..854ae1b 100644
+--- a/src/engine/engine.h
++++ b/src/engine/engine.h
+@@ -84,5 +84,5 @@ class Engine : public EngineInterface {
+     auto converter = std::make_unique<engine::EngineConverter>(
+         GetConverter(), catj_context_model_);
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+     if (disable_catj_timeout_for_testing_) {
+       converter->DisableCatjScoringTimeoutForTesting();
+@@ -138,5 +138,5 @@ class Engine : public EngineInterface {
+   void SetAlwaysWaitForTesting(bool value) { always_wait_for_testing_ = value; }
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   void DisableCatjScoringTimeoutForTesting() {
+     disable_catj_timeout_for_testing_ = true;
+@@ -160,5 +160,5 @@ class Engine : public EngineInterface {
+   std::optional<EngineReloadRequest> pending_supplemental_model_request_;
+   bool always_wait_for_testing_ = false;
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   bool disable_catj_timeout_for_testing_ = false;
+ #endif
+diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
+index bf3ee6e..40e6105 100644
+--- a/src/engine/engine_converter.cc
++++ b/src/engine/engine_converter.cc
+@@ -70,5 +70,5 @@
+ #include "transliteration/transliteration.h"
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+ #include "catj/catj_context.h"
+ #include "catj/catj_context_model.h"
+@@ -112,5 +112,5 @@ int32_t CalculateCursorOffset(absl::string_view committed_text) {
+   return Util::IsBracketPairText(committed_text) ? -1 : 0;
+ }
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+ catj::ExtractedContext ExtractCatjContext(const commands::Context& snapshot,
+                                           bool& from_commits) {
+@@ -233,5 +233,5 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+   }
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   RerankCatjCandidates(conversion_request, preferences, catj::Mode::kConversion);
+
+@@ -274,5 +274,5 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+ }
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+ std::vector<catj::Correction> EngineConverter::TakeCatjCorrections() {
+   return std::exchange(catj_committed_corrections_, {});
+@@ -855,5 +855,5 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+   DCHECK_EQ(segments_.conversion_segments_size(), 1);
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   if (preferences.catj_context &&
+       HasFullCatjPrediction(composer, conversion_request)) {
+@@ -942,5 +942,5 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+   }
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   // Previous suggestions already have stable positions for this reading.
+   if (predict_first && preferences.catj_context &&
+@@ -1027,5 +1027,5 @@ void EngineConverter::Commit(const composer::Composer& composer,
+   }
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   CaptureCatjCommit(segments_.conversion_segments_size());
+ #endif
+@@ -1195,5 +1195,5 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+   }
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   CaptureCatjCommit(segments_to_commit);
+   catj_initial_choices_.erase(
+@@ -1406,5 +1406,5 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
+     return;
+   }
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   catj_initial_choices_.clear();
+ #endif
+@@ -1652,5 +1652,5 @@ EngineConverter* EngineConverter::Clone() const {
+ void EngineConverter::ResetResult() {
+   result_.Clear();
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   catj_committed_corrections_.clear();
+ #endif
+@@ -1658,5 +1658,5 @@ void EngineConverter::ResetResult() {
+
+ void EngineConverter::ResetState() {
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   catj_initial_choices_.clear();
+ #endif
+@@ -1681,5 +1681,5 @@ void EngineConverter::SegmentFocus() {
+ void EngineConverter::SegmentFix() {
+   DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   if (CheckState(CONVERSION)) NoteCatjExplicitChoice(segment_index_);
+ #endif
+diff --git a/src/engine/engine_converter.h b/src/engine/engine_converter.h
+index 677d614..b0694f6 100644
+--- a/src/engine/engine_converter.h
++++ b/src/engine/engine_converter.h
+@@ -85,5 +85,5 @@ class EngineConverter : public EngineConverterInterface {
+   const ConversionPreferences& conversion_preferences() const override;
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   std::vector<catj::Correction> TakeCatjCorrections() override;
+
+@@ -292,5 +292,5 @@ class EngineConverter : public EngineConverterInterface {
+   friend class EngineConverterTest;
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   void RerankCatjCandidates(const ConversionRequest& request,
+                             const ConversionPreferences& preferences,
+diff --git a/src/engine/engine_converter_interface.h b/src/engine/engine_converter_interface.h
+index 5656e34..7aa6f34 100644
+--- a/src/engine/engine_converter_interface.h
++++ b/src/engine/engine_converter_interface.h
+@@ -46,5 +46,5 @@
+ #include "transliteration/transliteration.h"
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+ #include "catj/catj_context_model.h"
+ #include "catj/catj_correction_history.h"
+@@ -74,5 +74,5 @@ struct ConversionPreferences {
+   // Optional display text for this call only, including an unused-context status.
+   std::string* catj_context_preview = nullptr;
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   // The profile shares this snapshot until its text changes.
+   std::shared_ptr<const catj::InputHistorySnapshot> catj_input_history;
+@@ -112,5 +112,5 @@ class EngineConverterInterface {
+   virtual const ConversionPreferences& conversion_preferences() const = 0;
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   // Pending explicit choices accompany the next PopOutput commit result.
+   virtual std::vector<catj::Correction> TakeCatjCorrections() { return {}; }
+diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
+index fe8386f..b53bba7 100644
+--- a/src/engine/engine_converter_test.cc
++++ b/src/engine/engine_converter_test.cc
+@@ -111,5 +111,5 @@ void AddSegmentWithSingleCandidate(Segments* segments, absl::string_view key,
+ class EngineConverterTest : public testing::TestWithTempUserProfile {
+  protected:
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   using ScoringTime = std::chrono::steady_clock::time_point;
+
+@@ -441,5 +441,5 @@ class EngineConverterTest : public testing::TestWithTempUserProfile {
+   EXPECT_PRED_FORMAT2(ExpectSelectedCandidateIndices, converter, indices);
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+ TEST_F(EngineConverterTest, CatjPreviewWithoutContext) {
+   const auto mock_converter = std::make_shared<MockConverter>();
+diff --git a/src/gui/config_dialog/BUILD.bazel b/src/gui/config_dialog/BUILD.bazel
+index 9a45d08..ab35dec 100644
+--- a/src/gui/config_dialog/BUILD.bazel
++++ b/src/gui/config_dialog/BUILD.bazel
+@@ -234,4 +234,5 @@ mozc_cc_qt_library(
+             "//base/mac:mac_util",
+         ],
++        oss_linux = ["//win32/catj:efficiency_log"],
+         windows = [
+             "//gui/base:win_util",
+diff --git a/src/gui/config_dialog/config_dialog.cc b/src/gui/config_dialog/config_dialog.cc
+index 3ae30da..e875bdc 100644
+--- a/src/gui/config_dialog/config_dialog.cc
++++ b/src/gui/config_dialog/config_dialog.cc
+@@ -65,6 +65,6 @@
+ #include "base/run_level.h"
+ #include "gui/base/win_util.h"
+-#include "gui/config_dialog/catj_efficiency_dialog.h"
+ #endif  // _WIN32
++#include "gui/config_dialog/catj_efficiency_dialog.h"
+
+ #ifdef __APPLE__
+@@ -268,8 +268,7 @@ ConfigDialog::ConfigDialog()
+   checkDefaultLine->setVisible(false);
+   checkDefaultLabel->setVisible(false);
+-  catjShowConversionContextCheckBox->hide();
++  catjContextScopeComboBox->removeItem(2);
+ #endif  // !_WIN32
+
+-#ifdef _WIN32
+   auto* efficiency = new QPushButton(QStringLiteral("変換効率の記録と表示…"), this);
+   efficiency->setAutoDefault(false);
+@@ -277,4 +276,5 @@ ConfigDialog::ConfigDialog()
+   connect(efficiency, &QPushButton::clicked, this,
+           [this] { ShowCatjEfficiencyDialog(this); });
++#ifdef _WIN32
+   launchAdministrationDialogButton->setEnabled(true);
+   // if the current application is not elevated by UAC,
+diff --git a/src/ipc/ipc_path_manager.cc b/src/ipc/ipc_path_manager.cc
+index 0477ccd..13ffa30 100644
+--- a/src/ipc/ipc_path_manager.cc
++++ b/src/ipc/ipc_path_manager.cc
+@@ -268,6 +268,6 @@ bool IPCPathManager::GetPathName(std::string *ipc_name) const {
+   ipc_name->assign(MacUtil::GetLabelForSuffix(""));
+ #else   // not _WIN32 nor __APPLE__
+-  // GetUserIPCName("<name>") => "/tmp/.mozc.<key>.<name>"
+-  constexpr char kIPCPrefix[] = "/tmp/.mozc.";
++  // GetUserIPCName("<name>") => "/tmp/.catj.<key>.<name>"
++  constexpr char kIPCPrefix[] = "/tmp/.catj.";
+   *ipc_name = kIPCPrefix;
+ #endif  // _WIN32
+diff --git a/src/session/BUILD.bazel b/src/session/BUILD.bazel
+index c310164..a932034 100644
+--- a/src/session/BUILD.bazel
++++ b/src/session/BUILD.bazel
+@@ -71,8 +71,7 @@ mozc_cc_library(
+         "@com_google_absl//absl/strings",
+         "@com_google_absl//absl/time",
+-    ] + mozc_select(windows = [
++    ] + mozc_select(oss_linux = [
+         "//catj:commit_tracker",
+         "//catj:correction_history",
+-        "//win32/catj:caret_context",
+         "//win32/catj:input_history",
+     ]),
+@@ -198,5 +197,5 @@ mozc_cc_library(
+         "//base:process",
+         ":session_watch_dog",
+-    ]) + mozc_select(windows = [
++    ]) + mozc_select(oss_linux = [
+         "//base:system_util",
+         "//win32/catj:input_history",
+diff --git a/src/session/session.cc b/src/session/session.cc
+index 85dac1a..092f0bc 100644
+--- a/src/session/session.cc
++++ b/src/session/session.cc
+@@ -61,6 +61,5 @@
+ #include "transliteration/transliteration.h"
+
+-#ifdef _WIN32
+-#include "win32/catj/caret_context.h"
++#if defined(_WIN32) || defined(__linux__)
+ #include "win32/catj/input_history.h"
+ #endif
+@@ -138,5 +137,5 @@ bool IsPureSpaceKey(const commands::KeyEvent& key) {
+ }
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+ constexpr size_t kMaxCatjCommitBytes = 4 * 8193;
+
+@@ -207,10 +206,4 @@ commands::Context CaptureCatjScoringContext(const commands::Input& input,
+     captured.mutable_catj_caret_context()->clear_nearby_second();
+   }
+-#ifdef _WIN32
+-  if (captured.has_catj_capture_anchor()) {
+-    win32::MergeCatjCapture(input.id(), captured.revision(), include_visible,
+-                          captured);
+-  }
+-#endif
+   return captured;
+ }
+@@ -299,5 +292,5 @@ ImeContext::State GetEffectiveStateForTestSendKey(const commands::KeyEvent& key,
+ }  // namespace
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+ Session::Session(const EngineInterface& engine,
+                  win32::CatjInputHistory* catj_input_history)
+@@ -305,5 +298,4 @@ Session::Session(const EngineInterface& engine,
+
+ Session::~Session() {
+-  if (catj_capture_session_) win32::DiscardCatjCapture(catj_capture_session_);
+   DrainCatjCommits(/*skip_gaps=*/true);
+ }
+@@ -493,5 +485,5 @@ void Session::EnsureIMEIsOn() {
+
+ bool Session::SendCommand(commands::Command* command) {
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   const auto& input = command->input();
+   if (input.has_command() &&
+@@ -530,5 +522,4 @@ bool Session::SendCommand(commands::Command* command) {
+   catj_output_corrections_.clear();
+   catj_suggestions_requested_ = false;
+-  win32::DiscardCatjCapture(input.id());
+   const auto previous = context_->state();
+ #endif
+@@ -660,5 +651,5 @@ bool Session::SendCommand(commands::Command* command) {
+       break;
+   }
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   if (result && command->output().has_result() &&
+       (session_command.type() == commands::SessionCommand::SUBMIT ||
+@@ -774,5 +765,5 @@ bool Session::SendKey(commands::Command* command) {
+   UpdateTime();
+   UpdatePreferences(command);
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   const auto previous = context_->state();
+   catj_output_corrections_.clear();
+@@ -813,26 +804,12 @@ bool Session::SendKey(commands::Command* command) {
+   }
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   const auto& input = command->input();
+-  const auto& config = context_->GetConfig();
+-  const bool allow_context = result && input.context().has_catj_capture_anchor() &&
+-                             AllowsCatjContext(*context_, input.context());
+-  if (input.context().has_catj_capture_anchor()) {
+-    command->mutable_output()->set_catj_allow_prediction_context(allow_context);
+-  }
+-  if (command->output().has_result() &&
+-      (allow_context || (result && IsVerifiedCatjField(input.context()) &&
+-                         AllowsCatjContext(*context_, input.context())))) {
++  if (result && command->output().has_result() &&
++      IsVerifiedCatjField(input.context()) &&
++      AllowsCatjContext(*context_, input.context())) {
+     PrepareCatjCommit(command);
+   }
+   ObserveCatjEfficiency(*command, result, previous);
+-  if (allow_context && context_->state() == ImeContext::COMPOSITION) {
+-    catj_capture_session_ = input.id();
+-    win32::ScheduleCatjCapture(
+-        input.id(), input.context().revision(), input.context().catj_capture_anchor(),
+-        config.catj_context_scope() == config::Config::CATJ_CONTEXT_VISIBLE);
+-  } else {
+-    win32::DiscardCatjCapture(input.id());
+-  }
+ #endif
+
+@@ -1299,10 +1276,9 @@ bool Session::SendKeyConversionState(commands::Command* command) {
+ void Session::UpdatePreferences(commands::Command* command) {
+   DCHECK(command);
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   const auto& field = command->input().context();
+   if (field.has_catj_private_input() &&
+       field.catj_private_input() != static_cast<bool>(catj_base_request_)) {
+     // Never commit or reuse the previous field's composition, including undo.
+-    win32::DiscardCatjCapture(command->input().id());
+     catj_commits_.Reset();
+     catj_efficiency_.Reset();
+@@ -1478,5 +1454,5 @@ bool Session::Revert(commands::Command* command) {
+
+ bool Session::ResetContext(commands::Command* command) {
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   catj_commits_.BreakWordRun();
+   catj_efficiency_.Reset();
+@@ -1507,5 +1483,5 @@ void Session::SetTable(std::shared_ptr<const composer::Table> table) {
+ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
+   DCHECK(config);
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   if (!config->use_history_suggest()) catj_commits_.BreakWordRun();
+   if (config->incognito_mode() ||
+@@ -1522,5 +1498,5 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
+ void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
+   DCHECK(request);
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   if (catj_base_request_) {
+     catj_base_request_ = request;
+@@ -2327,5 +2303,5 @@ bool SuppressSuggestion(const commands::Input& input) {
+
+ bool Session::Suggest(const commands::Input& input) {
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   catj_suggestions_requested_ = true;
+ #endif
+@@ -2347,5 +2323,5 @@ bool Session::Suggest(const commands::Input& input) {
+   const bool override_suggestion =
+       input.has_request_suggestion() && input.type() == commands::Input::SEND_KEY;
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   if (input.has_context() &&
+       (input.context().has_catj_capture_anchor() ||
+@@ -2723,5 +2699,5 @@ bool Session::DeleteCandidateFromHistory(commands::Command* command) {
+   }
+   bool removed = false;
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   if (catj_input_history_ && AllowsCatjContext(*context_, command->input().context()) &&
+       context_->GetConfig().history_learning_level() == config::Config::DEFAULT_HISTORY) {
+@@ -2788,5 +2764,5 @@ bool Session::Convert(commands::Command* command) {
+   std::string context_preview;
+   commands::Context captured;
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   std::shared_ptr<const catj::CorrectionHistory> corrections;
+ #endif
+@@ -2815,5 +2791,5 @@ bool Session::Convert(commands::Command* command) {
+       captured = CaptureCatjScoringContext(input, config);
+       preferences.catj_context = &captured;
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+       preferences.catj_input_history =
+           ReadCatjInputHistory(catj_input_history_, *context_, captured);
+@@ -3153,5 +3129,5 @@ bool Session::PredictAndConvert(commands::Command* command) {
+   command->mutable_output()->set_consumed(true);
+   const bool predicted = [&] {
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+     const auto& input = command->input();
+     if (input.type() == commands::Input::SEND_KEY && input.has_context() &&
+@@ -3192,5 +3168,5 @@ void Session::Output(commands::Command* command) {
+   OutputMode(command);
+   auto* converter = context_->mutable_converter();
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   for (auto& correction : converter->TakeCatjCorrections()) {
+     catj_output_corrections_.push_back(std::move(correction));
+diff --git a/src/session/session.h b/src/session/session.h
+index 389587c..17100c4 100644
+--- a/src/session/session.h
++++ b/src/session/session.h
+@@ -51,5 +51,5 @@
+ #include "transliteration/transliteration.h"
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+ #include "catj/catj_commit_tracker.h"
+ #include "catj/catj_correction_history.h"
+@@ -57,5 +57,5 @@
+
+ namespace mozc {
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+ namespace win32 {
+ class CatjInputHistory;
+@@ -66,5 +66,5 @@ namespace session {
+ class Session {
+  public:
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   explicit Session(const EngineInterface& engine,
+                    win32::CatjInputHistory* catj_input_history = nullptr);
+@@ -295,5 +295,5 @@ class Session {
+
+   std::unique_ptr<ImeContext> context_;
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   // The handler owns the shared per-profile history.
+   win32::CatjInputHistory* catj_input_history_;
+diff --git a/src/session/session_handler.cc b/src/session/session_handler.cc
+index 83a8dc2..cbb9d52 100644
+--- a/src/session/session_handler.cc
++++ b/src/session/session_handler.cc
+@@ -61,5 +61,5 @@
+ #include "session/session.h"
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+ #include <filesystem>
+
+@@ -167,5 +167,5 @@ SessionHandler::SessionHandler(std::unique_ptr<EngineInterface> engine)
+   }
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   const std::string profile = SystemUtil::GetUserProfileDirectory();
+   catj_input_history_ = std::make_unique<win32::CatjInputHistory>(
+@@ -264,5 +264,5 @@ bool SessionHandler::ClearUserHistory(commands::Command* command) {
+   MOZC_VLOG(1) << "Clearing user history";
+   const bool cleared = engine_->ClearUserHistory();
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   const bool catj_cleared = catj_input_history_->Clear();
+   return cleared && catj_cleared;
+@@ -275,5 +275,5 @@ bool SessionHandler::ClearUserPrediction(commands::Command* command) {
+   MOZC_VLOG(1) << "Clearing user prediction";
+   const bool cleared = engine_->ClearUserPrediction();
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   return catj_input_history_->ClearWords() && cleared;
+ #else
+@@ -425,5 +425,5 @@ bool SessionHandler::EvalCommand(commands::Command* command) {
+ std::unique_ptr<session::Session> SessionHandler::NewSession() {
+   // Session doesn't take ownership of the engine or the input history.
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   return std::make_unique<session::Session>(*engine_, catj_input_history_.get());
+ #else
+diff --git a/src/session/session_handler.h b/src/session/session_handler.h
+index d999e93..e4ca64d 100644
+--- a/src/session/session_handler.h
++++ b/src/session/session_handler.h
+@@ -124,5 +124,5 @@ class SessionHandler {
+   bool DeleteSessionID(SessionID id);
+
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   std::unique_ptr<win32::CatjInputHistory> catj_input_history_;
+ #endif
+diff --git a/src/session/session_handler_main.cc b/src/session/session_handler_main.cc
+index 75cdd0e..14ab527 100644
+--- a/src/session/session_handler_main.cc
++++ b/src/session/session_handler_main.cc
+@@ -237,5 +237,5 @@ int main(int argc, char** argv) {
+     return 1;
+   }
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+   // TSV assertions check ranking independently of build load. The interpreter
+   // creates its first session in the constructor, so configure the engine first.
+diff --git a/src/unix/ibus/BUILD.bazel b/src/unix/ibus/BUILD.bazel
+index 25eb05c..ae13bea 100644
+--- a/src/unix/ibus/BUILD.bazel
++++ b/src/unix/ibus/BUILD.bazel
+@@ -54,8 +54,10 @@ mozc_py_binary(
+     name = "gen_mozc_xml_main",
+     srcs = ["gen_mozc_xml.py"],
++    deps = ["//build_tools:mozc_version_lib"],
+ )
+
+ genrule(
+     name = "gen_mozc_xml",
++    srcs = ["//base:mozc_version_txt"],
+     outs = ["mozc.xml"],
+     cmd = " ".join([
+@@ -63,4 +65,5 @@ genrule(
+         "$(location :gen_mozc_xml_main)",
+         "--branding=Mozc",
++        "--version_file=$(location //base:mozc_version_txt)",
+         "--server_dir=" + LINUX_MOZC_SERVER_DIR,
+         "--ibus_mozc_path=" + IBUS_MOZC_PATH,
+@@ -74,4 +77,5 @@ genrule(
+ genrule(
+     name = "gen_main_h",
++    srcs = ["//base:mozc_version_txt"],
+     outs = ["main.h"],
+     cmd = " ".join([
+@@ -79,4 +83,5 @@ genrule(
+         "$(location :gen_mozc_xml_main)",
+         "--branding=Mozc",
++        "--version_file=$(location //base:mozc_version_txt)",
+         "--output_cpp",
+         "--server_dir=" + LINUX_MOZC_SERVER_DIR,
+@@ -176,4 +181,6 @@ mozc_cc_library(
+     srcs = mozc_select(
+         linux = [
++            "catj_ibus.cc",
++            "catj_ibus_context.cc",
+             "engine_registrar.cc",
+             "ibus_candidate_window_handler.cc",
+@@ -188,4 +195,5 @@ mozc_cc_library(
+         linux = [
+             "candidate_window_handler_interface.h",
++            "catj_ibus_context.h",
+             "engine_interface.h",
+             "engine_registrar.h",
+@@ -215,4 +223,5 @@ mozc_cc_library(
+         "//base:vlog",
+         "//base/container:flat_map",
++        "//catj:rust_bridge",
+         "//client",
+         "//protocol:candidate_window_cc_proto",
+@@ -312,4 +321,14 @@ mozc_cc_binary(
+ )
+
++mozc_cc_test(
++    name = "catj_ibus_test",
++    srcs = ["catj_ibus_test.cc"],
++    deps = [
++        ":ibus_mozc_lib",
++        "//protocol:commands_cc_proto",
++        "//testing:gunit_main",
++    ],
++)
++
+ mozc_cc_test(
+     name = "ibus_mozc_test",
+diff --git a/src/unix/ibus/engine_interface.h b/src/unix/ibus/engine_interface.h
+index b68e784..4ece131 100644
+--- a/src/unix/ibus/engine_interface.h
++++ b/src/unix/ibus/engine_interface.h
+@@ -102,4 +102,6 @@ class EngineInterface {
+                                  int h) = 0;
+
++  virtual void SurroundingTextChanged(IbusEngineWrapper*, IBusText*, uint, uint) {}
++
+   // The interface function for the "set-content-type" signal
+   virtual void SetContentType(IbusEngineWrapper* engine, uint purpose,
+diff --git a/src/unix/ibus/engine_registrar.cc b/src/unix/ibus/engine_registrar.cc
+index dae8b33..a8ea3e9 100644
+--- a/src/unix/ibus/engine_registrar.cc
++++ b/src/unix/ibus/engine_registrar.cc
+@@ -80,4 +80,12 @@ void IBusMozcEngineInit(GTypeInstance* instance, gpointer klass) {
+   IBusMozcEngine* engine = reinterpret_cast<IBusMozcEngine*>(instance);
+   engine->engine = g_engine;
++  // Keep the default IBus handler so the reconversion cache still works.
++  g_signal_connect_after(engine, "set-surrounding-text",
++      G_CALLBACK(+[](IBusEngine* ibus, IBusText* text, guint cursor,
++                     guint anchor, gpointer data) {
++        IbusEngineWrapper wrapper(ibus);
++        static_cast<EngineInterface*>(data)->SurroundingTextChanged(
++            &wrapper, text, cursor, anchor);
++      }), g_engine);
+ }
+ }  // namespace
+diff --git a/src/unix/ibus/gen_mozc_xml.py b/src/unix/ibus/gen_mozc_xml.py
+index 22f9faa..f804410 100755
+--- a/src/unix/ibus/gen_mozc_xml.py
++++ b/src/unix/ibus/gen_mozc_xml.py
+@@ -40,8 +40,10 @@ import os
+ import sys
+
++from build_tools import mozc_version
++
+ # A dictionary from --branding to a product name which is embedded into the
+ # properties above.
+ PRODUCT_NAMES = {
+-    'Mozc': 'Mozc',
++    'Mozc': 'CatJapaneseInput',
+     'GoogleJapaneseInput': 'Google Japanese Input',
+ }
+@@ -73,5 +75,5 @@ def OutputXml(component, ibus_mozc_path):
+   Args:
+     component: A dictionary from a property name to a property value of the
+-      ibus-mozc component. For example, {'name': 'com.google.IBus.Mozc'}.
++      ibus-mozc component. For example, {'name': 'org.freedesktop.IBus.CatJapaneseInput'}.
+     ibus_mozc_path: A path to ibus-engine-mozc.
+   """
+@@ -85,7 +87,6 @@ def OutputXml(component, ibus_mozc_path):
+ <!-- Settings of <engines> and <layout> are stored in ibus_config.textproto -->
+ <!-- under the user configuration directory, which is either of: -->
+-<!-- * $XDG_CONFIG_HOME/mozc/ibus_config.textproto -->
+-<!-- * $HOME/.config/mozc/ibus_config.textproto -->
+-<!-- * $HOME/.mozc/ibus_config.textproto -->
++<!-- * $XDG_CONFIG_HOME/catj/ibus_config.textproto -->
++<!-- * $HOME/.config/catj/ibus_config.textproto -->
+ <!-- `ibus write-cache; ibus restart` might be necessary to apply changes. -->
+ """)
+@@ -101,5 +102,5 @@ def OutputCpp(component, engine_common):
+   Args:
+     component: A dictionary from a property name to a property value of the
+-      ibus-mozc component. For example, {'name': 'com.google.IBus.Mozc'}.
++      ibus-mozc component. For example, {'name': 'org.freedesktop.IBus.CatJapaneseInput'}.
+     engine_common: A dictionary from a property name to a property value that
+       are commonly used in all engines. For example, {'language': 'ja'}.
+@@ -118,4 +119,5 @@ def main():
+   """The main function."""
+   parser = optparse.OptionParser(usage='Usage: %prog [options]')
++  parser.add_option('--version_file')
+   parser.add_option(
+       '--output_cpp',
+@@ -158,13 +160,12 @@ def main():
+   # Information to generate <component> part of mozc.xml.
+   component = {
+-      'name': 'com.google.IBus.Mozc',
++      'name': 'org.freedesktop.IBus.CatJapaneseInput',
+       'description': product_name + ' Component',
+       'exec': ibus_mozc_path + ' --ibus',
+-      # TODO(mazda): Generate the version number.
+-      'version': '0.0.0.0',
+-      'author': 'Google LLC',
++      'version': mozc_version.MozcVersion(options.version_file).GetVersionString(),
++      'author': 'CatJapaneseInput contributors',
+       'license': 'New BSD',
+-      'homepage': 'https://github.com/google/mozc',
+-      'textdomain': 'ibus-mozc',
++      'homepage': 'https://github.com/azusanakano/CatJapaneseInput',
++      'textdomain': 'ibus-catj',
+   }
+
+diff --git a/src/unix/ibus/ibus_candidate_window_handler.cc b/src/unix/ibus/ibus_candidate_window_handler.cc
+index d872457..58a4647 100644
+--- a/src/unix/ibus/ibus_candidate_window_handler.cc
++++ b/src/unix/ibus/ibus_candidate_window_handler.cc
+@@ -151,4 +151,8 @@ bool IBusCandidateWindowHandler::UpdateCandidateWindow(
+ bool IBusCandidateWindowHandler::UpdateAuxiliaryText(
+     IbusEngineWrapper* engine, const commands::Output& output) {
++  if (!output.catj_conversion_context().empty()) {
++    engine->UpdateAuxiliaryText(output.catj_conversion_context());
++    return true;
++  }
+   if (!output.has_candidate_window()) {
+     engine->HideAuxiliaryText();
+diff --git a/src/unix/ibus/ibus_config.textproto b/src/unix/ibus/ibus_config.textproto
+index e4829dd..a32b867 100644
+--- a/src/unix/ibus/ibus_config.textproto
++++ b/src/unix/ibus/ibus_config.textproto
+@@ -39,39 +39,13 @@
+
+ engines {
+-  name : "mozc-jp"
+-  longname : "Mozc"
++  name : "catj-jp"
++  longname : "CatJapaneseInput"
+   layout : "default"
+-  layout_variant : ""
+-  layout_option : ""
+   rank : 80
+   symbol : "あ"
+-}
+-engines {
+-  name : "mozc-on"
+-  longname : "Mozc:あ"
+-  layout : "default"
+-  layout_variant : ""
+-  layout_option : ""
+-  rank : 99
+-  symbol : "あ"
+   composition_mode : HIRAGANA
+ }
+-engines {
+-  name : "mozc-off"
+-  longname : "Mozc:A_"
+-  layout : "default"
+-  layout_variant : ""
+-  layout_option : ""
+-  rank : 99
+-  symbol : "A"
+-  composition_mode : DIRECT
+-}
+-active_on_launch: False
++active_on_launch: True
+ mozc_renderer {
+-  # Set 'False' to use IBus' candidate window.
+-  enabled : True
+-  # For Wayland sessions, 'mozc_renderer' will be used if and only if any value
+-  # set in this field (e.g. "GNOME", "KDE") is found in $XDG_CURRENT_DESKTOP.
+-  # https://specifications.freedesktop.org/desktop-entry-spec/desktop-entry-spec-latest.html#recognized-keys
+-  compatible_wayland_desktop_names : ["GNOME"]
++  enabled : False
+ }
+diff --git a/src/unix/ibus/mozc_engine.cc b/src/unix/ibus/mozc_engine.cc
+index d21b0b8..914ed47 100644
+--- a/src/unix/ibus/mozc_engine.cc
++++ b/src/unix/ibus/mozc_engine.cc
+@@ -149,6 +149,5 @@ bool GetSurroundingText(IbusEngineWrapper* engine, SurroundingTextInfo* info) {
+
+   if (text_length < pos2) {
+-    LOG(ERROR) << "selection is out of surrounding_text: ('" << surrounding_text
+-               << "', " << pos2 << ").";
++    LOG(ERROR) << "Selection is out of range.";
+     return false;
+   }
+@@ -256,5 +255,6 @@ MozcEngine::~MozcEngine() { SyncData(true); }
+ void MozcEngine::CandidateClicked(IbusEngineWrapper* engine, uint index,
+                                   uint button, uint state) {
+-  if (index >= unique_candidate_ids_.size()) {
++  RefreshCatjField(engine);
++  if (property_handler_->IsDisabled() || index >= unique_candidate_ids_.size()) {
+     return;
+   }
+@@ -267,6 +267,7 @@ void MozcEngine::CandidateClicked(IbusEngineWrapper* engine, uint index,
+   command.set_type(commands::SessionCommand::SELECT_CANDIDATE);
+   command.set_id(id);
+-  client_->SendCommand(command, &output);
+-  UpdateAll(engine, output);
++  if (client_->SendCommandWithContext(command, catj_.Snapshot(false), &output)) {
++    UpdateAll(engine, output);
++  }
+ }
+
+@@ -280,4 +281,6 @@ void MozcEngine::CursorUp(IbusEngineWrapper* engine) {
+
+ void MozcEngine::Disable(IbusEngineWrapper* engine) {
++  focused_ = nullptr;
++  catj_.Reset();
+   RevertSession(engine);
+   GetCandidateWindowHandler(engine)->Hide(engine);
+@@ -318,5 +321,7 @@ void MozcEngine::Enable(IbusEngineWrapper* engine) {
+   RevertSession(engine);
+
+-  engine->EnableSurroundingText();
++  focused_ = engine->GetEngine();
++  catj_.Reset();
++  RefreshCatjField(engine);
+
+   commands::CompositionMode mode = ConvertCompositionMode(
+@@ -344,7 +349,14 @@ void MozcEngine::FocusIn(IbusEngineWrapper* engine) {
+   property_handler_->Register(engine);
+   UpdatePreeditMethod();
++  focused_ = engine->GetEngine();
++  catj_.Reset();
++  RefreshCatjField(engine);
+ }
+
+ void MozcEngine::FocusOut(IbusEngineWrapper* engine) {
++  focused_ = nullptr;
++  catj_.Reset();
++  unique_candidate_ids_.clear();
++  key_event_handler_->Clear();
+   GetCandidateWindowHandler(engine)->Hide(engine);
+   property_handler_->ResetContentType(engine);
+@@ -375,4 +387,5 @@ bool MozcEngine::ProcessKeyEvent(IbusEngineWrapper* engine, uint keyval,
+   MOZC_VLOG(2) << "keyval: " << keyval << ", keycode: " << keycode
+                << ", modifiers: " << modifiers;
++  RefreshCatjField(engine);
+   if (property_handler_->IsDisabled()) {
+     return false;
+@@ -398,10 +411,7 @@ bool MozcEngine::ProcessKeyEvent(IbusEngineWrapper* engine, uint keyval,
+   key.set_mode(property_handler_->GetOriginalCompositionMode());
+
+-  commands::Context context;
+-  SurroundingTextInfo surrounding_text_info;
+-  if (GetSurroundingText(engine, &surrounding_text_info)) {
+-    context.set_preceding_text(surrounding_text_info.preceding_text);
+-    context.set_following_text(surrounding_text_info.following_text);
+-  }
++  const bool conversion = key.special_key() == commands::KeyEvent::SPACE ||
++                          key.special_key() == commands::KeyEvent::HENKAN;
++  const commands::Context context = catj_.Snapshot(conversion);
+   commands::Output output;
+   if (!client_->SendKeyWithContext(key, context, &output)) {
+@@ -434,8 +444,12 @@ void MozcEngine::PropertyShow(IbusEngineWrapper* engine,
+ }
+
+-void MozcEngine::Reset(IbusEngineWrapper* engine) { RevertSession(engine); }
++void MozcEngine::Reset(IbusEngineWrapper* engine) {
++  catj_.Reset();
++  RevertSession(engine);
++  RefreshCatjField(engine);
++}
+
+ void MozcEngine::SetCapabilities(IbusEngineWrapper* engine, uint capabilities) {
+-  // Do nothing.
++  if (focused_ == engine->GetEngine()) RefreshCatjField(engine);
+ }
+
+@@ -447,9 +461,15 @@ void MozcEngine::SetCursorLocation(IbusEngineWrapper* engine, int x, int y,
+ void MozcEngine::SetContentType(IbusEngineWrapper* engine, uint purpose,
+                                 uint hints) {
++  if (focused_ && focused_ != engine->GetEngine()) return;
+   const bool prev_disabled = property_handler_->IsDisabled();
++  const bool was_private = catj_.is_private();
++  RefreshCatjField(engine);
+   property_handler_->UpdateContentType(engine);
+-  if (!prev_disabled && property_handler_->IsDisabled()) {
++  if ((!prev_disabled && property_handler_->IsDisabled()) ||
++      was_private != catj_.is_private()) {
+     // Make sure on-going composition is reverted.
+     RevertSession(engine);
++    unique_candidate_ids_.clear();
++    GetCandidateWindowHandler(engine)->Hide(engine);
+   }
+ }
+@@ -482,5 +502,5 @@ bool MozcEngine::UpdateDeletionRange(IbusEngineWrapper* engine,
+
+ bool MozcEngine::UpdateResult(IbusEngineWrapper* engine,
+-                              const commands::Output& output) const {
++                              const commands::Output& output) {
+   if (!output.has_result()) {
+     MOZC_VLOG(2) << "output doesn't contain result";
+@@ -488,4 +508,6 @@ bool MozcEngine::UpdateResult(IbusEngineWrapper* engine,
+   }
+
++  RefreshCatjField(engine);
++  catj_.Expect(output);
+   engine->CommitText(output.result().value());
+   return true;
+@@ -493,4 +515,5 @@ bool MozcEngine::UpdateResult(IbusEngineWrapper* engine,
+
+ bool MozcEngine::UpdateCandidateIDMapping(const commands::Output& output) {
++  unique_candidate_ids_.clear();
+   if (!output.has_candidate_window() ||
+       output.candidate_window().candidate_size() == 0) {
+@@ -498,5 +521,4 @@ bool MozcEngine::UpdateCandidateIDMapping(const commands::Output& output) {
+   }
+
+-  unique_candidate_ids_.clear();
+   const commands::CandidateWindow& candidate_window = output.candidate_window();
+   for (int i = 0; i < candidate_window.candidate_size(); ++i) {
+@@ -515,8 +537,11 @@ bool MozcEngine::UpdateCandidateIDMapping(const commands::Output& output) {
+ void MozcEngine::UpdatePreeditMethod() {
+   config::Config config;
++  context_enabled_ = false;
+   if (!client_->GetConfig(&config)) {
+     LOG(ERROR) << "GetConfig failed";
+     return;
+   }
++  context_enabled_ = !config.incognito_mode() &&
++                     config.catj_context_scope() != config::Config::CATJ_CONTEXT_OFF;
+   preedit_method_ = config.has_preedit_method() ? config.preedit_method()
+                                                 : config::Config::ROMAN;
+@@ -602,5 +627,5 @@ bool MozcEngine::ExecuteCallback(IbusEngineWrapper* engine,
+       break;
+     case commands::SessionCommand::CONVERT_REVERSE: {
+-      if (!GetSurroundingText(engine, &surrounding_text_info)) {
++      if (!catj_.can_read() || !GetSurroundingText(engine, &surrounding_text_info)) {
+         return false;
+       }
+diff --git a/src/unix/ibus/mozc_engine.h b/src/unix/ibus/mozc_engine.h
+index fe2a95f..726c0be 100644
+--- a/src/unix/ibus/mozc_engine.h
++++ b/src/unix/ibus/mozc_engine.h
+@@ -40,4 +40,5 @@
+ #include "protocol/config.pb.h"
+ #include "unix/ibus/candidate_window_handler.h"
++#include "unix/ibus/catj_ibus_context.h"
+ #include "unix/ibus/engine_interface.h"
+ #include "unix/ibus/ibus_candidate_window_handler.h"
+@@ -98,5 +99,13 @@ class MozcEngine : public EngineInterface {
+                       uint hints) override;
+
++  void SurroundingTextChanged(IbusEngineWrapper* engine, IBusText* text,
++                              uint cursor, uint anchor) override;
++
+  private:
++  void RefreshCatjField(IbusEngineWrapper* engine);
++  CatjIbusContext catj_;
++  IBusEngine* focused_ = nullptr;
++  bool context_enabled_ = false;
++
+   // Updates the preedit text and the candidate window and inserts result
+   // based on the content of |output|.
+@@ -104,5 +113,5 @@ class MozcEngine : public EngineInterface {
+   // Inserts a result text based on the content of |output|.
+   bool UpdateResult(IbusEngineWrapper* engine,
+-                    const commands::Output& output) const;
++                    const commands::Output& output);
+   // Updates |unique_candidate_ids_|.
+   bool UpdateCandidateIDMapping(const commands::Output& output);

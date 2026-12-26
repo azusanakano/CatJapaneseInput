@@ -93,15 +93,19 @@ try {
     Copy-Item -LiteralPath (Join-Path $repo 'native/mozc/catj_commit_tracker.cc') -Destination $copy
     & $stage -MozcCheckout $checkout -ModelPath $model
     if ([IO.File]::ReadAllText($version).Contains("`r")) { throw 'Mozc line endings changed.' }
-    if ([IO.File]::ReadAllText($version) -notmatch '(?m)^BUILD_OSS = 6391$') {
-        throw 'Expected BUILD_OSS = 6391 after staging.'
+    if ([IO.File]::ReadAllText($version) -notmatch '(?m)^BUILD_OSS = 6393$') {
+        throw 'Expected BUILD_OSS = 6393 after staging.'
+    }
+    $gui = [IO.File]::ReadAllText((Join-Path $checkout 'src/gui/base/util.cc'))
+    if (!$gui.Contains('QStringLiteral("CatJapaneseInput")')) {
+        throw 'Missing CatJapaneseInput product name in the Qt dialogs.'
     }
     foreach ($file in 'catj/catj_commit_tracker.cc', 'catj/catj_core.lib',
-             'catj/catj_efficiency.h', 'win32/catj/efficiency_log.cc',
+             'catj/catj_efficiency.h', 'catj/catj_efficiency.cc', 'win32/catj/efficiency_log.cc',
              'gui/config_dialog/catj_efficiency_dialog.cc',
              'catj/update/Updater.cs', 'catj/update/public-key.xml', 'catj/installer/SelectInputMethod.cs',
              'win32/catj/catj_tip_x86.lib', 'win32/catj/catj_tip_x64.lib',
-             'catj/catj_rust.h', 'catj/catj_rust.cc', 'win32/catj/history_storage.cc',
+             'catj/catj_rust.h', 'catj/catj_rust.cc', 'win32/catj/input_scope.h',
              'engine/catj_reranker.cc', 'win32/tip/catj_context_preview_window.cc',
              'win32/tip/catj_tsf_edit_test.cc') {
         if (!(Test-Path -LiteralPath "$checkout/src/$file")) { throw "Missing $file" }

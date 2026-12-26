@@ -1,0 +1,161 @@
+diff --git a/src/win32/tip/BUILD.bazel b/src/win32/tip/BUILD.bazel
+index a5e25e4..58acde5 100644
+--- a/src/win32/tip/BUILD.bazel
++++ b/src/win32/tip/BUILD.bazel
+@@ -797,6 +797,7 @@ mozc_cc_library(
+         "//protocol:commands_cc_proto",
+         "//protocol:config_cc_proto",
+         "//win32/base:imm_reconvert_string",
++        "//win32/catj:field_context",
+         "@com_microsoft_wil//:wil",
+     ],
+ )
+@@ -812,7 +813,7 @@ mozc_cc_library(
+         "//win32/base:conversion_mode_util",
+         "//win32/base:indicator_visibility_tracker",
+         "//win32/base:keyboard",
+-        "@com_google_absl//absl/algorithm:container",
++        "//win32/catj:field_context",
+         "@com_google_absl//absl/types:span",
+     ],
+ )
+diff --git a/src/win32/tip/tip_input_mode_manager.cc b/src/win32/tip/tip_input_mode_manager.cc
+index 9a948a0..fece9a0 100644
+--- a/src/win32/tip/tip_input_mode_manager.cc
++++ b/src/win32/tip/tip_input_mode_manager.cc
+@@ -35,24 +35,18 @@
+ #include <utility>
+ #include <vector>
+
+-#include "absl/algorithm/container.h"
+ #include "absl/types/span.h"
+ #include "protocol/commands.pb.h"
+ #include "win32/base/conversion_mode_util.h"
+ #include "win32/base/indicator_visibility_tracker.h"
+ #include "win32/base/keyboard.h"
++#include "win32/catj/input_scope.h"
+
+ namespace mozc {
+ namespace win32 {
+ namespace tsf {
+ namespace {
+
+-bool IsCredentialScope(InputScope scope) {
+-  return scope == IS_PASSWORD || scope == IS_NUMERIC_PASSWORD ||
+-         scope == IS_NUMERIC_PIN || scope == IS_ALPHANUMERIC_PIN ||
+-         scope == IS_ALPHANUMERIC_PIN_SET;
+-}
+-
+ template <typename T>
+ void Dedup(std::vector<T>* container) {
+   std::sort(container->begin(), container->end());
+@@ -67,7 +61,7 @@ TipInputModeManagerImpl::StatePair TipInputModeManagerImpl::GetOverriddenState(
+   if (input_scopes.empty()) {
+     return base_state;
+   }
+-  if (absl::c_any_of(input_scopes, IsCredentialScope)) {
++  if (tip_rust::Classify({input_scopes.data(), input_scopes.size()}).credential) {
+     return StatePair(false, base_state.conversion_mode);
+   }
+   std::vector<commands::CompositionMode> states;
+@@ -294,15 +288,16 @@ TipInputModeManager::Action TipInputModeManager::OnChangeInputScope(
+ }
+
+ bool TipInputModeManager::HasPrivateInputScope() const {
+-  return absl::c_contains(input_scope_, IS_PRIVATE);
++  return tip_rust::Classify(input_scope_).private_input;
+ }
+
+ bool TipInputModeManager::HasSensitiveInputScope() const {
+-  return HasPrivateInputScope() || HasCredentialInputScope();
++  const auto policy = tip_rust::Classify(input_scope_);
++  return policy.private_input || policy.credential;
+ }
+
+ bool TipInputModeManager::HasCredentialInputScope() const {
+-  return absl::c_any_of(input_scope_, IsCredentialScope);
++  return tip_rust::Classify(input_scope_).credential;
+ }
+
+ bool TipInputModeManager::GetEffectiveOpenClose() const {
+diff --git a/src/win32/tip/tip_surrounding_text.cc b/src/win32/tip/tip_surrounding_text.cc
+index 3904d51..85e3879 100644
+--- a/src/win32/tip/tip_surrounding_text.cc
++++ b/src/win32/tip/tip_surrounding_text.cc
+@@ -53,6 +53,7 @@
+ #include "client/client_interface.h"
+ #include "protocol/config.pb.h"
+ #include "win32/base/imm_reconvert_string.h"
++#include "win32/catj/input_scope.h"
+ #include "win32/tip/tip_composition_util.h"
+ #include "win32/tip/tip_dll_module.h"
+ #include "win32/tip/tip_private_context.h"
+@@ -264,9 +265,12 @@ bool IsNormalCatjField(ITfContext* context, HWND editor, HRESULT scope_status,
+       scope_status, scopes, failure, notepad);
+ }
+
++static_assert(static_cast<int>(InputScopeFailure::kNone) == 0 &&
++              static_cast<int>(InputScopeFailure::kUnsupportedAppProperty) == 1 &&
++              static_cast<int>(InputScopeFailure::kUnavailablePropertyValue) == 2);
++
+ bool HasCatjNonNormalScope(std::span<const InputScope> scopes) {
+-  return std::any_of(scopes.begin(), scopes.end(),
+-                     [](InputScope scope) { return scope != IS_DEFAULT; });
++  return tip_rust::Classify(scopes).non_normal;
+ }
+
+ // No further COM calls are needed to honor a denial. A reentrant focus
+@@ -284,7 +288,7 @@ void RevokeCatjScopeIfCurrent(TipTextService* service, TipThreadContext* thread,
+
+ bool IsExplicitCatjNormalScope(HRESULT status,
+                                std::span<const InputScope> scopes) {
+-  return status == S_OK && !scopes.empty() && !HasCatjNonNormalScope(scopes);
++  return tip_rust::Classify(scopes, status).explicit_normal;
+ }
+
+ bool IsCatjHistoryField(ITfContext* context, HWND editor, HRESULT scope_status,
+@@ -1229,38 +1233,23 @@ bool TipSurroundingTextUtil::CanReadCatjContext(
+     bool editor_verified, HRESULT scope_result,
+     std::span<const InputScope> scopes, InputScopeFailure failure,
+     bool tested_notepad_document) {
+-  if (!editor_verified) {
+-    return false;
+-  }
+-  if (failure == InputScopeFailure::kUnsupportedAppProperty) {
+-    return scope_result == S_FALSE && scopes.empty();
+-  }
+-  if (failure == InputScopeFailure::kUnavailablePropertyValue) {
+-    return tested_notepad_document && scope_result == E_FAIL && scopes.empty();
+-  }
+-  return scope_result == S_OK &&
+-         std::all_of(scopes.begin(), scopes.end(),
+-                     [](InputScope scope) { return scope == IS_DEFAULT; });
++  return tip_rust::Classify(scopes, scope_result, static_cast<uint8_t>(failure),
++                            false, editor_verified, tested_notepad_document).readable;
+ }
+
+ bool TipSurroundingTextUtil::CanUseCatjHistoryContext(
+     bool same_context, bool trusted_editor, HRESULT scope_result,
+     std::span<const InputScope> scopes, InputScopeFailure failure,
+     bool tested_notepad_document) {
+-  if (!same_context) return false;
+-  if (failure == InputScopeFailure::kNone &&
+-      IsExplicitCatjNormalScope(scope_result, scopes)) {
+-    return true;
+-  }
+-  return CanReadCatjContext(trusted_editor, scope_result, scopes, failure,
+-                            tested_notepad_document);
++  return tip_rust::Classify(scopes, scope_result, static_cast<uint8_t>(failure),
++                            same_context, trusted_editor, tested_notepad_document).history;
+ }
+
+ bool TipSurroundingTextUtil::CanRecordCatjBackingCommit(
+     std::span<const InputScope> original_scopes, HRESULT request_result,
+     HRESULT session_result, bool backing_verified) {
+-  return !HasCatjNonNormalScope(original_scopes) && request_result == S_OK &&
+-         session_result == S_OK && backing_verified;
++  return tip_rust::catj_tip_backing(original_scopes.data(), original_scopes.size(),
++                                   request_result, session_result, backing_verified);
+ }
+
+ bool PrepareForReconversionTSF(TipTextService* text_service,

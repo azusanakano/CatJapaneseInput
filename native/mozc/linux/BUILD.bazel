@@ -1,0 +1,35 @@
+load("//:build_defs.bzl", "mozc_cc_library", "mozc_cc_test")
+
+# Staged beside the shared C++ history adapter. Linux storage lives in Rust.
+mozc_cc_library(
+    name = "input_history",
+    srcs = ["input_history.cc", "secret_service.cc"],
+    hdrs = ["input_history.h"],
+    visibility = ["//session:__pkg__"],
+    deps = [
+        ":efficiency_log",
+        "//catj:context_model",
+        "//catj:correction_history",
+        "//catj:rust_bridge",
+        "@catj_secret//:catj_secret",
+    ],
+)
+
+mozc_cc_library(
+    name = "efficiency_log",
+    srcs = ["efficiency_log.cc"],
+    hdrs = ["efficiency_log.h"],
+    visibility = ["//gui/config_dialog:__pkg__", "//session:__pkg__"],
+    deps = ["//catj:efficiency", "//catj:rust_bridge"],
+)
+
+mozc_cc_test(
+    name = "catj_profile_test",
+    srcs = ["profile_test.cc"],
+    deps = [
+        ":efficiency_log",
+        ":input_history",
+        "//catj:rust_bridge",
+        "//testing:gunit_main",
+    ],
+)

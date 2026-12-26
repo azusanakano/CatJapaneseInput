@@ -20,3 +20,6 @@ upgrade-6390
 upgrade-6390-efficiency
 upgrade-6390-efficiency-keys
 upgrade-6391
+upgrade-6392
+upgrade-6392-tsf
+upgrade-6393

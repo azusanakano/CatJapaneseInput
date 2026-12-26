@@ -57,7 +57,7 @@ function Initialize-CatjPatchTree {
     $components = @('english-dictionary')
     $updates = @()
     if ($null -ne $model) {
-        $components += 'brand', 'context-licenses', 'protocol', 'engine', 'session', 'tsf', 'settings', 'version'
+        $components += 'brand', 'product-name', 'context-licenses', 'protocol', 'engine', 'session', 'tsf', 'settings', 'version'
         # Upgrades depend on earlier steps within the same build number.
         $updates = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'catj-upgrades.txt')
     }

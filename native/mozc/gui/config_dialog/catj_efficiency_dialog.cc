@@ -1,4 +1,4 @@
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
 #include "gui/config_dialog/catj_efficiency_dialog.h"
 
 #include <QCheckBox>
@@ -177,4 +177,4 @@ void ShowCatjEfficiencyDialog(QWidget* parent) {
 }
 
 }  // namespace mozc::gui
-#endif  // _WIN32
+#endif  // _WIN32 || __linux__

@@ -1,0 +1,11 @@
+diff --git a/src/gui/base/util.cc b/src/gui/base/util.cc
+index a1ef2fb..7bcdfa3 100644
+--- a/src/gui/base/util.cc
++++ b/src/gui/base/util.cc
+@@ -132,5 +132,5 @@ QString GuiUtil::ProductName() {
+   const QString name = QObject::tr("Google Japanese Input");
+ #else   // GOOGLE_JAPANESE_INPUT_BUILD
+-  const QString name = QObject::tr("Mozc");
++  const QString name = QStringLiteral("CatJapaneseInput");
+ #endif  // GOOGLE_JAPANESE_INPUT_BUILD
+   return name;

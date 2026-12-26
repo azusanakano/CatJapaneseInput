@@ -1,11 +1,21 @@
-//! Server-side CatJapaneseInput logic. See catj_rust.h for the borrowed C ABI.
+//! Shared CatJapaneseInput logic. See catj_rust.h for the borrowed C ABI.
 //! The caller owns all input arrays for the duration of a call. Views returned
 //! through callbacks are borrowed only until the callback returns. The tracker
 //! keeps queue indices and flags. Its payloads stay in the originating session.
 
 mod context;
 mod correction;
+#[cfg(any(windows, all(target_os = "linux", feature = "linux-ibus")))]
+mod daily;
+mod efficiency;
+// The portable scoring probe has no desktop storage provider.
+#[cfg_attr(
+    not(any(windows, all(target_os = "linux", feature = "linux-ibus"))),
+    allow(dead_code)
+)]
 mod history;
+#[cfg(all(target_os = "linux", feature = "linux-ibus"))]
+mod linux;
 mod model;
 mod rerank;
 mod scoring;
@@ -13,6 +23,8 @@ mod segments;
 mod tracker;
 mod unicode;
 mod visible;
+#[cfg(windows)]
+mod windows;
 mod words;
 
 use unicode::normalize;

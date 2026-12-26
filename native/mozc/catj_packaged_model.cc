@@ -1,7 +1,11 @@
 #include "catj_packaged_model.h"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include <sodium.h>
+#endif
 
 #include <array>
 #include <limits>
@@ -17,6 +21,7 @@ namespace {
 #include "catj/catj_model_data.inc"
 
 std::string Sha256(std::string_view bytes) {
+#ifdef _WIN32
   if (bytes.empty() || bytes.size() > (std::numeric_limits<ULONG>::max)()) {
     return {};
   }
@@ -33,11 +38,20 @@ std::string Sha256(std::string_view bytes) {
       static_cast<ULONG>(digest.size()));
   BCryptCloseAlgorithmProvider(algorithm, 0);
   if (!BCRYPT_SUCCESS(status)) return {};
+#else
+  std::array<unsigned char, crypto_hash_sha256_BYTES> digest;
+  if (bytes.empty() || sodium_init() < 0 ||
+      crypto_hash_sha256(digest.data(),
+                         reinterpret_cast<const unsigned char*>(bytes.data()),
+                         bytes.size()) != 0) {
+    return {};
+  }
+#endif
 
   static constexpr char kHex[] = "0123456789abcdef";
   std::string result;
   result.reserve(2 * digest.size());
-  for (UCHAR byte : digest) {
+  for (unsigned char byte : digest) {
     result.push_back(kHex[byte >> 4]);
     result.push_back(kHex[byte & 15]);
   }

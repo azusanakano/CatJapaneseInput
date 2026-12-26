@@ -1,1 +1,3 @@
 latest-x64.txt text eol=lf
+linux/*.deb binary
+linux/*.sha256 text eol=lf

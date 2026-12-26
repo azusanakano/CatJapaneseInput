@@ -1,14 +1,20 @@
 # CatJapaneseInput
 
-CatJapaneseInput は、Windows 11 向けの日本語入力ソフトです。前後の文章を手がかりに変換し、選び直した表記を覚えて、似た文脈で優先します。訂正の履歴は PC 内に暗号化して保存します。
+CatJapaneseInput は、Windows 11 と Linux 向けの日本語入力ソフトです。前後の文章を手がかりに変換し、選び直した表記を覚えて、似た文脈で優先します。
 
-## ダウンロード
+## Linux 版（Debian 13・amd64・IBus）
+
+**[Linux 版 3.35.6393.102-1 をダウンロード](https://raw.githubusercontent.com/azusanakano/CatJapaneseInput/main/dist/linux/ibus-catj_3.35.6393.102-1_amd64.deb)** ・ [SHA-256](dist/linux/ibus-catj_3.35.6393.102-1_amd64.deb.sha256) ・ [インストール、履歴の保存条件、ビルド手順](docs/linux.md)
+
+ダウンロードしたフォルダーで `sudo apt install ./ibus-catj_3.35.6393.102-1_amd64.deb` を実行し、再ログイン後に入力ソースから［日本語］→［CatJapaneseInput］を選びます。既定の入力方式は変更しません。
+
+## Windows 版のダウンロード
 
 > 3.35.6383.100 では、入力欄がプライベートに切り替わった直後に、以前の通常欄の判定で入力履歴を参照する可能性があります。3.35.6386.100 には [6384 の修正](reviews/response-2026-12-16.md)と[候補採点の最適化](reviews/2026-12-17/performance.md)が含まれます。
 
-**[Windows 11（x64）版のダウンロード](dist/)** ・ [配布中のバージョンと SHA-256](dist/latest-x64.txt)
+**[Windows 11（x64）版 3.35.6393.100 をダウンロード](https://raw.githubusercontent.com/azusanakano/CatJapaneseInput/main/dist/CatJapaneseInput-3.35.6393.100/CatJapaneseInput-3.35.6393.100-Windows-x64-unsigned.msi)** ・ [SHA-256](dist/CatJapaneseInput-3.35.6393.100/CatJapaneseInput-3.35.6393.100-Windows-x64-unsigned.msi.sha256) ・ [署名付き更新情報](dist/latest-x64.txt)
 
-更新情報の2行目にあるバージョンと同じフォルダーを開き、末尾が `-Windows-x64-unsigned.msi` のファイルを選んでダウンロードアイコンを押してください。3.35.6383.100～3.35.6385.100 をお使いの場合は、今回だけ手動で上書き更新してください。
+3.35.6383.100～3.35.6385.100 をお使いの場合は、今回だけ手動で上書き更新してください。[過去の配布ファイル](dist/)も参照できます。
 
 お使いの PC が対象か確認するには、スタートメニューから［設定］→［システム］→［バージョン情報］を開きます。［Windows の仕様］に「Windows 11」、［システムの種類］に「x64 ベース プロセッサ」と表示されていれば対象です。 [Microsoft の確認手順](https://support.microsoft.com/ja-jp/windows/experience/find-information-about-your-windows-device)
 
@@ -48,7 +54,7 @@ CatJapaneseInput は、Windows 11 向けの日本語入力ソフトです。前�
 
 スタートメニューの **［CatJapaneseInput の更新］** で、自動更新のオン・オフをユーザーごとに切り替えられます。［今すぐ更新を確認］は、自動更新をオフにしていても使えます。
 
-3.35.6386.100～3.35.6390.100 をお使いの場合は、3.35.6391.100 に自動更新できます。更新が完了すると、既定と使用中の日本語入力が CatJapaneseInput に切り替わります。
+3.35.6386.100～3.35.6391.100 をお使いの場合は、3.35.6393.100 に自動更新できます。更新が完了すると、既定と使用中の日本語入力が CatJapaneseInput に切り替わります。
 
 更新ツールは GitHub の `raw.githubusercontent.com` から[署名付き更新情報](dist/latest-x64.txt)と対象の MSI を取得します。通信時に IP アドレスなどが GitHub に伝わります。入力内容、辞書、学習履歴は送信しません。更新情報の署名と MSI の SHA-256 が一致しない場合はインストールを中止します。
 
@@ -62,6 +68,8 @@ CatJapaneseInput は、Windows 11 向けの日本語入力ソフトです。前�
 一時的にほかの入力方式に戻すには、Windows ロゴキーとスペースキーで選べます。既定を変更するには、［設定］→［時刻と言語］→［入力］→［キーボードの詳細設定］で［既定の入力方式の上書き］を変更します。 [Microsoft の入力切り替え手順](https://support.microsoft.com/ja-jp/windows/hardware/input-devices/manage-the-language-and-keyboard-input-layout-settings-in-windows)
 
 ## 開発者向け情報
+
+Windows 版 3.35.6393.100 では、履歴の圧縮・暗号化とファイル操作、変換効率の集計・保存、入力欄ごとの文脈利用・学習の判定を Rust に移しました。消去対象の履歴ファイルがロックされたまま終了しても、消去後の学習履歴をロック解除後に復元できます。[Windows の実装とテスト方法](#windows-rust)と[Linux の実装とビルド手順](docs/linux.md)を参照してください。
 
 ### Codex で catj-release を使う
 
@@ -244,15 +252,15 @@ pwsh -NoProfile -File .\tools\mozc\verify-context-ime.ps1 -MozcCheckout $mozcChe
 
 実機での確認には、別の IME を既定と使用中の入力方式にしてからインストールします。手動で切り替える前に、同じデスクトップで `pwsh -NoProfile -File .\test\installed-input-method.test.ps1` を実行してください。Windows の既定の上書き設定、日本語の既定プロファイル、使用中のキーボードを読み取り、設定を変更せずに照合します。
 
-配布前には、隔離した Windows 環境で、新規インストールと 3.35.6383.100～3.35.6390.100 からの上書き更新をそれぞれ試します。3.35.6386.100～3.35.6390.100 からは自動更新と同じ `msiexec.exe /i "<新版の MSI>" /passive /norestart` でも試し、上記の入力方式のテストを実行します。再起動せずに、更新後の `catj_server.exe` のプロセス ID と版が変わったこと、新しく開いたメモ帳で変換できることを確認します。各環境の `catj_server.exe` と、版番号が先頭に付いた `mozc_tip32.dll`、`mozc_tip64.dll`、`catj_update.exe` を別々のフォルダーにコピーし、4ファイルの版番号と SHA-256 を照合します。
+配布前には、隔離した Windows 環境で、新規インストールと 3.35.6383.100～3.35.6391.100 からの上書き更新をそれぞれ試します。3.35.6386.100～3.35.6391.100 からは自動更新と同じ `msiexec.exe /i "<新版の MSI>" /passive /norestart` でも試し、上記の入力方式のテストを実行します。再起動せずに、更新後の `catj_server.exe` のプロセス ID と版が変わったこと、新しく開いたメモ帳で変換できることを確認します。各環境の `catj_server.exe` と、版番号が先頭に付いた `mozc_tip32.dll`、`mozc_tip64.dll`、`catj_update.exe` を別々のフォルダーにコピーし、4ファイルの版番号と SHA-256 を照合します。
 
 ```powershell
-pwsh -NoProfile -File .\test\compare-installed-ime.ps1 -FreshDirectory .\fresh -UpgradedDirectory .\upgraded -ExpectedVersion 3.35.6391.100
+pwsh -NoProfile -File .\test\compare-installed-ime.ps1 -FreshDirectory .\fresh -UpgradedDirectory .\upgraded -ExpectedVersion 3.35.6393.100
 ```
 
 Windows の `session_handler_main --test` では、ビルド中の CPU 負荷に左右されず候補順位を検証できるよう、文脈・入力履歴・訂正履歴による採点の時間制限を外します。期限切れ時に元の候補順を保つ動作は C++ のテストで検証します。通常の実行と製品版では従来の時間制限が有効です。
 
-Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381～6390 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、旧版からの更新を試します。
+Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381～6392 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、旧版からの更新を試します。
 
 ### 自動更新の配布手順
 
@@ -308,15 +316,21 @@ pwsh -NoProfile -File .\test\upgrade-files.test.ps1 -MsiPath $msi -HelperPath "$
 
 秘密鍵は Windows の DPAPI で署名ユーザーに紐付けて保護し、リポジトリには含めません。署名環境と鍵を保全してください。別の鍵に切り替えると、既存の更新ツールは新しい署名を検証できません。独自配布では配布先 URL を変更し、`sign-update.ps1 -Initialize -KeyPath <秘密鍵の保存先> -PublicKeyPath <未使用の公開鍵の保存先>` で生成した公開鍵を組み込んでから初回の MSI を作成します。
 
+<a id="windows-rust"></a>
+
 ### 変換サーバーと入力モジュールの Rust コード
 
 [Rust に移した処理と変換結果の照合](docs/benchmarks/rust-native-6383.md)に、移行前後の候補、確定結果、履歴、32 ビット・64 ビットの入力欄の動作を比較した結果をまとめています。
 
 変換サーバーでは[モデルの読込と推論](native/mozc/rust/src/model.rs)、[正規化](native/mozc/rust/src/unicode.rs)、[文脈の抽出・表示](native/mozc/rust/src/context.rs)、[採点条件](native/mozc/rust/src/scoring.rs)、[候補順位の決定](native/mozc/rust/src/rerank.rs)、[文節の抽出](native/mozc/rust/src/segments.rs)、[確定通知の追跡](native/mozc/rust/src/tracker.rs)、[訂正の記録・照合](native/mozc/rust/src/correction.rs)、[履歴の非同期保存と復元](native/mozc/rust/src/history.rs)、[画面上の文脈の選択](native/mozc/rust/src/visible.rs)を Rust で処理します。`CATJINT8` v1・v2、`CATJC1`、入力履歴の V1・V2 に対応します。
 
-入力先アプリに読み込まれる TSF DLL には、[入力欄の追跡とプレビュー描画の計算](native/mozc/rust/tip/lib.rs)用の小さな Rust ライブラリを組み込みます。32 ビットと 64 ビットの両方で同じ実装を使います。変換サーバーのモデルや履歴ワーカーは DLL に含めません。
+[Windows の履歴保存](native/mozc/rust/src/windows/storage.rs)では Rust から直接 XPRESS とユーザー単位の DPAPI を呼び出します。入力履歴・単語履歴の圧縮形式、暗号化方法、保存先は従来どおりです。書き込み中に中断した場合の復元と消去の再試行もここで処理します。
 
-Mozc の候補操作、セッション、Protobuf、Windows の TSF・COM・UI Automation・GDI・DPAPI・ファイル操作とは C++ で接続します。同梱の utf8proc は Cargo がビルドします。両ライブラリとも外部 Rust クレートは使いません。
+[確定単位の変換効率](native/mozc/rust/src/efficiency.rs)と[日別の集計・消去](native/mozc/rust/src/daily.rs)は Linux 版と共通です。[Windows のファイルマッピング](native/mozc/rust/src/windows/efficiency.rs)を通じて設定画面と変換サーバーが記録のオン・オフと集計値を共有します。既存の `CATJEFF1` 形式を引き続き使います。
+
+入力先アプリに読み込まれる TSF DLL では、[入力欄の追跡とプレビュー描画の計算](native/mozc/rust/tip/lib.rs)と[入力欄の種類・取得結果に基づく文脈利用や履歴学習の判定](native/mozc/rust/tip/scope.rs)に、32 ビット・64 ビット共通の `no_std` Rust ライブラリを使います。変換サーバーのモデルや履歴ワーカーは DLL に含めません。
+
+Mozc の候補操作・セッション・Protobuf、Windows の TSF・COM・UI Automation・GDI、Qt の画面とは C++ で接続します。同梱の utf8proc は Cargo がビルドします。両ライブラリとも外部 Rust クレートは使いません。
 
 ```powershell
 cargo test --locked --offline --manifest-path native/mozc/rust/Cargo.toml

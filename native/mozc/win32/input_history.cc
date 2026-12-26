@@ -7,7 +7,9 @@
 #include <utility>
 
 #include "catj/catj_rust.h"
-#include "win32/catj/history_storage.h"
+#ifdef _WIN32
+#include "absl/log/log.h"
+#endif
 
 namespace mozc::win32 {
 namespace {
@@ -17,8 +19,33 @@ using catj::rust::CorrectionView;
 using catj::rust::SegmentView;
 
 struct Profile;
+#ifdef _WIN32
+// Only the diagnostic crosses back to Mozc. Rust owns the paths and I/O.
+enum class Warning : uint8_t { kRestore, kUnsupported, kWrite, kWorker };
+void Warn(Warning warning) noexcept {
+  switch (warning) {
+    case Warning::kRestore:
+      LOG(WARNING) << "Could not restore the CatJapaneseInput history";
+      break;
+    case Warning::kUnsupported:
+      LOG(WARNING) << "Unsupported CatJapaneseInput history format";
+      break;
+    case Warning::kWrite:
+      LOG(WARNING) << "Could not update the encrypted CatJapaneseInput history";
+      break;
+    case Warning::kWorker:
+      LOG(WARNING) << "CatJapaneseInput history worker unavailable";
+      break;
+  }
+}
+#endif
 extern "C" {
-Profile* catj_history_new(CatjHistoryStorage::Callbacks, bool);
+#ifdef _WIN32
+Profile* catj_windows_history_new(const wchar_t*, size_t, bool, void (*)(Warning) noexcept);
+#else
+bool catj_secret_key(bool, uint8_t*) noexcept;
+Profile* catj_linux_history_new(Bytes, bool, bool (*)(bool, uint8_t*) noexcept);
+#endif
 void catj_words_learn(const Profile*, uint64_t, Bytes, const SegmentView*, size_t);
 void catj_words_lookup(const Profile*, Bytes, Bytes, void*,
                        void (*)(void*, SegmentView, uint32_t, uint32_t) noexcept);
@@ -40,18 +67,22 @@ bool catj_history_clear(const Profile*);
 // Rust owns the mutable history, its revisions, and the worker. Cache the
 // immutable Mozc snapshots here so accesses on every key need no conversion.
 struct CatjInputHistory::Impl {
+#ifdef _WIN32
   explicit Impl(const std::filesystem::path& path)
-      : storage(path), word_storage(path.wstring() + L".words"),
-        efficiency(path),
-        profile(catj_history_new(storage.callbacks(), false)),
-        words(catj_history_new(word_storage.callbacks(), true)) {}
+      : efficiency(path),
+        profile(catj_windows_history_new(path.c_str(), path.native().size(), false, Warn)),
+        words(catj_windows_history_new(path.c_str(), path.native().size(), true, Warn)) {}
+#else
+  explicit Impl(const std::filesystem::path& path)
+      : efficiency(path),
+        profile(catj_linux_history_new(Bytes(path.native()), false, catj_secret_key)),
+        words(catj_linux_history_new(Bytes(path.native()), true, catj_secret_key)) {}
+#endif
   ~Impl() {
     catj_history_drop(words);
     catj_history_drop(profile);
   }
 
-  CatjHistoryStorage storage;
-  CatjHistoryStorage word_storage;
   CatjEfficiencyLog efficiency;
   Profile* const profile;
   Profile* const words;

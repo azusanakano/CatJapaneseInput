@@ -3,6 +3,8 @@
 //! identities are opaque numbers, never dereferenced by Rust.
 #![cfg_attr(not(test), no_std)]
 
+mod scope;
+
 #[cfg(not(test))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {

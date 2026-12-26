@@ -1,13 +1,21 @@
-//! One profile per IME server. The worker exclusively owns the Win32
-//! callbacks. All file access, XPRESS and DPAPI calls run outside the lock.
+//! One profile per IME server. The worker exclusively owns its storage.
+//! All file access and platform key management run outside the state lock.
 //! Snapshot readers get immutable copies only when their revision changes.
 
 use crate::{correction, guard, words, Bytes, Correction, CorrectionView, SegmentView};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+
+#[cfg(all(target_os = "linux", feature = "linux-ibus"))]
+#[path = "linux/storage.rs"]
+mod linux_storage;
+#[cfg(windows)]
+#[path = "windows/storage.rs"]
+mod windows_storage;
 
 const MAX_TEXT: usize = 32 * 1024;
 // Some V1 and V2 files retained 8,193 four-byte scalars.
@@ -97,20 +105,15 @@ impl Contents {
     }
 }
 
-// Mirror CatjHistoryStorage::Callbacks in history_storage.h. The C++ owner
-// keeps its immutable paths alive through catj_history_drop (which joins).
-#[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Missing, Cleared and Retry are produced by Win32 only.
 enum Status {
-    Loaded,
     Missing,
-    Cleared,
     Corrupt,
     Retry,
     Unsupported,
 }
 
+// Mirror the warning IDs in the Mozc logging adapter (input_history.cc).
 #[repr(u8)]
 enum Warning {
     Restore,
@@ -119,48 +122,15 @@ enum Warning {
     Worker,
 }
 
-#[repr(C)]
-struct Storage {
-    context: *const c_void,
-    read: extern "C" fn(*const c_void, *mut u8, usize, &mut usize) -> Status,
-    decompress: extern "C" fn(Bytes, *mut u8, usize, &mut usize) -> Status,
-    write: extern "C" fn(*const c_void, Bytes, Bytes, usize) -> bool,
-    clear: extern "C" fn(*const c_void) -> bool,
-    warn: extern "C" fn(Warning),
-}
-
-// SAFETY: The only user of the callback table is its single worker. The
-// context is a stable, immutable C++ object, destroyed only after joining.
-unsafe impl Send for Storage {}
-
-impl Storage {
-    // Grow once using the encrypted file size or XPRESS's output size.
-    // A missing or small word file shouldn't reserve space for 100,000 words.
-    fn load_buffer(
-        limit: usize,
-        mut fill: impl FnMut(*mut u8, usize, &mut usize) -> Status,
-    ) -> Result<Vec<u8>, Status> {
-        let mut data = vec![0; limit.min(64 * 1024)];
-        let mut n = 0;
-        let mut status = fill(data.as_mut_ptr(), data.len(), &mut n);
-        if status == Status::Unsupported && n > data.len() && n <= limit {
-            data.resize(n, 0);
-            n = 0;
-            status = fill(data.as_mut_ptr(), data.len(), &mut n);
-        }
-        if status != Status::Loaded {
-            return Err(status);
-        }
-        if n > data.len() {
-            return Err(Status::Corrupt);
-        }
-        data.truncate(n);
-        Ok(data)
-    }
+trait Storage: Send + 'static {
+    fn read(&self, limit: usize) -> Result<Vec<u8>, Status>;
+    fn expand<'a>(&self, input: &'a [u8], capacity: usize) -> Result<Cow<'a, [u8]>, Status>;
+    fn write(&self, tag: &[u8], data: &[u8], limit: usize) -> bool;
+    fn clear(&self) -> bool;
 
     fn restore(&self, word_file: bool) -> Result<Contents, Status> {
         let limit = if word_file { MAX_WORD_FILE } else { MAX_FILE };
-        let data = Self::load_buffer(limit, |out, len, n| (self.read)(self.context, out, len, n))?;
+        let data = self.read(limit)?;
         if data.len() <= V1.len() {
             return Err(Status::Corrupt);
         }
@@ -177,10 +147,8 @@ impl Storage {
         } else {
             return Err(Status::Unsupported);
         };
-        let payload = Self::load_buffer(capacity, |out, len, n| {
-            (self.decompress)(compressed.into(), out, len, n)
-        })?;
-        let bytes = payload.as_slice();
+        let payload = self.expand(compressed, capacity)?;
+        let bytes = payload.as_ref();
         if word_file {
             return Ok(Contents {
                 words: words::Memory::decode(bytes).ok_or(Status::Corrupt)?,
@@ -194,12 +162,7 @@ impl Storage {
         if word_file {
             let bytes = contents.words.encode();
             let capacity = bytes.len() + bytes.len() / 8 + 16 * 1024;
-            return (self.write)(
-                self.context,
-                WORDS.as_slice().into(),
-                bytes.as_slice().into(),
-                capacity,
-            );
+            return self.write(WORDS, &bytes, capacity);
         }
         let encoded;
         let (tag, payload) = if contents.corrections.is_empty() {
@@ -208,12 +171,7 @@ impl Storage {
             encoded = contents.encode();
             (V2, encoded.as_slice())
         };
-        (self.write)(
-            self.context,
-            tag.as_slice().into(),
-            payload.into(),
-            MAX_FILE,
-        )
+        self.write(tag, payload, MAX_FILE)
     }
 }
 
@@ -318,7 +276,7 @@ impl Shared {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn run(&self, storage: &Storage, word_file: bool) {
+    fn run(&self, storage: &impl Storage, word_file: bool, warn: extern "C" fn(Warning)) {
         let mut state = self.lock();
         let mut delay = WRITE_DELAY;
         let waiting = |s: &mut State| !s.stopping && s.clear_revision == 0;
@@ -336,7 +294,7 @@ impl Shared {
                     // Never overwrite a file that could not be read. On
                     // shutdown, attempt one final read without a delay.
                     if last {
-                        (storage.warn)(Warning::Restore);
+                        warn(Warning::Restore);
                         return;
                     }
                     state = self
@@ -349,7 +307,7 @@ impl Shared {
                 }
                 Err(Status::Unsupported) => {
                     state.pending_word_deletions = None;
-                    (storage.warn)(Warning::Unsupported);
+                    warn(Warning::Unsupported);
                     state = self.wake.wait_while(state, waiting).unwrap();
                     if state.clear_revision == 0 {
                         return;
@@ -393,7 +351,7 @@ impl Shared {
                 words: state.contents.words.clone(),
             };
             drop(state);
-            let deleted = clear_target > persisted && (storage.clear)(storage.context);
+            let deleted = clear_target > persisted && storage.clear();
             let saved = if snapshot.text.is_empty()
                 && snapshot.corrections.is_empty()
                 && (!word_file || (snapshot.words.is_empty() && clear_target == target))
@@ -404,7 +362,7 @@ impl Shared {
             };
             drop(snapshot);
             if !saved && (delay == interval || last) {
-                (storage.warn)(Warning::Write);
+                warn(Warning::Write);
             }
 
             state = self.lock();
@@ -440,18 +398,20 @@ struct Profile {
 
 // The owner never destroys the handle concurrently with a call. Borrowed
 // inputs are valid for one call only. Outputs are copied during the callback.
-#[no_mangle]
-extern "C" fn catj_history_new(storage: Storage, word_file: bool) -> *mut Profile {
+fn start_profile(
+    storage: impl Storage,
+    word_file: bool,
+    warn: extern "C" fn(Warning),
+) -> *mut Profile {
     guard(std::ptr::null_mut(), || {
         let shared = Arc::new(Shared::default());
         if word_file {
             shared.lock().pending_word_deletions = Some(BTreeSet::new());
         }
         let worker_state = Arc::clone(&shared);
-        let warn = storage.warn;
         let worker = thread::Builder::new().spawn(move || {
             let finished = guard(false, || {
-                worker_state.run(&storage, word_file);
+                worker_state.run(&storage, word_file, warn);
                 true
             });
             // A failed worker must not strand callers waiting for Clear.

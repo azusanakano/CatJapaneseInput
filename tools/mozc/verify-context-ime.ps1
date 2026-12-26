@@ -322,7 +322,13 @@ if ($LASTEXITCODE -ne 0) { throw "Rust TSF tests failed with exit code $LASTEXIT
 foreach ($pass in 1..2) {
     & (Join-Path $PSScriptRoot 'stage-context-ime.ps1') -MozcCheckout $checkout -ModelPath $model
 }
-Invoke-CatjBazel build @('//catj:context_model_probe', '//session:session_handler_main', '//data_manager/oss:mozc.data')
+# With --nowindows_enable_symlinks, Bazel can create a directory junction
+# for a file that does not exist yet. Materialize both dictionaries before
+# it constructs the runfiles for session_handler_test.
+Invoke-CatjBazel build @(
+    '//catj:context_model_probe', '//session:session_handler_main',
+    '//data_manager/oss:mozc.data', '//data_manager/testing:mock_mozc.data'
+)
 $bin = Invoke-CatjBazel info 'bazel-bin' | Select-Object -Last 1
 Test-CatjModelDictionary $bin
 Invoke-CatjBazel test @(

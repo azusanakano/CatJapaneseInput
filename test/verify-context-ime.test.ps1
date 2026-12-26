@@ -299,6 +299,7 @@ class Tool {
                           '//win32/catj:visible_text_test', '//win32/tip:tip_input_mode_manager_test', '//rewriter:version_rewriter_test',
                           '//client:client_test', '//session:session_handler_test',
                           '//session:session_test', '//engine:engine_converter_test', '//catj:context_model_probe',
+                          '//data_manager/testing:mock_mozc.data',
                           'cargo test --locked --offline', 'node --test', 'mozc-context-smoke.tsv', 'mozc-retyped-correction.tsv') {
         if (!$log.Contains($expected)) { throw "Missing invocation for $expected" }
     }

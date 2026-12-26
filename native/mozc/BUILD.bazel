@@ -9,25 +9,32 @@ exports_files(
     visibility = ["//win32/installer:__pkg__"],
 )
 
-# Built from the locked Rust crate by stage-context-ime.ps1 for the x64
-# server. Neither architecture of the in-process TSF DLL needs this library.
+# Built from the locked Rust crate by the platform's staging script.
 cc_import(
     name = "catj_core",
-    static_library = "catj_core.lib",
+    static_library = select({
+        "@platforms//os:linux": "libcatj_core.a",
+        "//conditions:default": "catj_core.lib",
+    }),
 )
 
 mozc_cc_library(
     name = "rust_bridge",
     hdrs = ["catj_rust.h"],
-    visibility = ["//win32/catj:__pkg__"],
-    linkopts = [
-        "kernel32.lib",
-        "ntdll.lib",
-        "userenv.lib",
-        "ws2_32.lib",
-        "dbghelp.lib",
-        "synchronization.lib",
-    ],
+    visibility = ["//unix/ibus:__pkg__", "//win32/catj:__pkg__"],
+    linkopts = select({
+        "@platforms//os:linux": ["-ldl", "-lpthread", "-lm", "-lsodium"],
+        "//conditions:default": [
+            "kernel32.lib",
+            "ntdll.lib",
+            "userenv.lib",
+            "ws2_32.lib",
+            "dbghelp.lib",
+            "synchronization.lib",
+            "cabinet.lib",
+            "crypt32.lib",
+        ],
+    }),
     deps = [":catj_core"],
 )
 
@@ -79,7 +86,7 @@ mozc_cc_library(
 
 mozc_cc_library(
     name = "commit_tracker",
-    srcs = ["catj_commit_tracker.cc"],
+    srcs = ["catj_commit_tracker.cc", "catj_efficiency.cc"],
     hdrs = ["catj_commit_tracker.h", "catj_rust.h"],
     visibility = ["//session:__pkg__"],
     deps = [":correction_history", ":efficiency", ":rust_bridge"],
@@ -109,8 +116,10 @@ mozc_cc_library(
     name = "packaged_model",
     srcs = ["catj_packaged_model.cc", ":embed_context_model"],
     hdrs = ["catj_packaged_model.h"],
-    linkopts = ["bcrypt.lib"],
-    target_compatible_with = ["@platforms//os:windows"],
+    linkopts = select({
+        "@platforms//os:linux": ["-lsodium"],
+        "//conditions:default": ["bcrypt.lib"],
+    }),
     visibility = ["//engine:__pkg__"],
     deps = [":context_model", "//base:embedded_file"],
 )

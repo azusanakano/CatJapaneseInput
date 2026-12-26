@@ -14,7 +14,7 @@ cc_import(
 
 mozc_cc_library(
     name = "field_context",
-    hdrs = ["field_context.h"],
+    hdrs = ["field_context.h", "input_scope.h"],
     visibility = ["//win32/tip:__pkg__"],
     deps = [":catj_tip"],
 )
@@ -39,15 +39,14 @@ mozc_cc_library(
     visibility = ["//gui/config_dialog:__pkg__", "//session:__pkg__"],
     deps = [
         "//catj:efficiency",
-        "@com_microsoft_wil//:wil",
+        "//catj:rust_bridge",
     ],
 )
 
 mozc_cc_library(
     name = "input_history",
-    srcs = ["history_storage.cc", "input_history.cc"],
-    hdrs = ["history_storage.h", "input_history.h"],
-    linkopts = ["cabinet.lib", "crypt32.lib"],
+    srcs = ["input_history.cc"],
+    hdrs = ["input_history.h"],
     target_compatible_with = ["@platforms//os:windows"],
     visibility = ["//session:__pkg__"],
     deps = [
@@ -56,7 +55,6 @@ mozc_cc_library(
         "//catj:context_model",
         "//catj:correction_history",
         "@com_google_absl//absl/log",
-        "@com_microsoft_wil//:wil",
     ],
 )
 

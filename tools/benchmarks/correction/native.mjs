@@ -16,7 +16,8 @@ function build(directory) {
   }
   const includes = [directory, join(import.meta.dirname, 'standalone'), native];
   const sources = ['catj_context_model.cc', 'catj_rust.cc', 'catj_correction_history.cc',
-    'catj_commit_tracker.cc', 'engine/catj_reranker.cc'].map(file => join(native, file));
+    'catj_commit_tracker.cc', 'catj_efficiency.cc', 'engine/catj_reranker.cc']
+    .map(file => join(native, file));
   sources.push(join(import.meta.dirname, 'probe.cc'));
   const exe = join(directory, windows ? 'probe.exe' : 'probe');
   function compile(command, args) {
@@ -38,7 +39,8 @@ function build(directory) {
     const common = ['/nologo', '/MD', '/utf-8', ...includes.map(path => '/I' + path)];
     compile('cl.exe', [...common, '/std:c++20', '/EHsc', ...sources,
       join(target, triple, 'release', 'catj_core.lib'), 'kernel32.lib', 'ntdll.lib',
-      'userenv.lib', 'ws2_32.lib', 'dbghelp.lib', 'synchronization.lib', '/Fe' + exe]);
+      'userenv.lib', 'ws2_32.lib', 'dbghelp.lib', 'synchronization.lib',
+      'cabinet.lib', 'crypt32.lib', '/Fe' + exe]);
   } else {
     const common = includes.map(path => '-I' + path);
     compile('c++', [...common, '-std=c++20', ...sources,
