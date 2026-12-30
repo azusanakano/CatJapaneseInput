@@ -93,8 +93,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $repo 'native/mozc/catj_commit_tracker.cc') -Destination $copy
     & $stage -MozcCheckout $checkout -ModelPath $model
     if ([IO.File]::ReadAllText($version).Contains("`r")) { throw 'Mozc line endings changed.' }
-    if ([IO.File]::ReadAllText($version) -notmatch '(?m)^BUILD_OSS = 6393$') {
-        throw 'Expected BUILD_OSS = 6393 after staging.'
+    if ([IO.File]::ReadAllText($version) -notmatch '(?m)^BUILD_OSS = 6394$') {
+        throw 'Expected BUILD_OSS = 6394 after staging.'
     }
     $gui = [IO.File]::ReadAllText((Join-Path $checkout 'src/gui/base/util.cc'))
     if (!$gui.Contains('QStringLiteral("CatJapaneseInput")')) {
