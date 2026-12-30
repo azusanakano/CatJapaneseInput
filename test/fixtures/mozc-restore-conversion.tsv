@@ -37,10 +37,7 @@ SEND_KEY	enter
 EXPECT_RESULT	もとに戻してください。
 RESET_CONTEXT
 
-SEND_KEYS	setteiwomotonimodoshitekudasai.
-EXPECT_CANDIDATE	0	設定を元に戻して下さい。
-RESET_CONTEXT
-
+# Keep the kana alternative when 戻す is inflected.
 SEND_KEYS	motonimodoshite
 EXPECT_CANDIDATE	0	元に戻して
 SEND_KEY	space
@@ -57,32 +54,20 @@ SUBMIT_CANDIDATE_BY_VALUE	もとに戻す
 EXPECT_RESULT	もとに戻す
 RESET_CONTEXT
 
-# Keep もと with the preceding word when the context calls for it.
-SEND_KEYS	oyanomotonimodoshitekudasai.
-EXPECT_CANDIDATE	0	親のもとに戻してください。
+SEND_KEYS	motonimodoshitai
+EXPECT_CANDIDATE	0	元に戻したい
 SEND_KEY	space
-EXPECT_PREEDIT	親のもとに戻してください。
+EXPECT_PREEDIT	元に戻したい
+SUBMIT_CANDIDATE_BY_VALUE	もとに戻したい
+EXPECT_RESULT	もとに戻したい
 RESET_CONTEXT
 
-SEND_KEYS	temotonimodoshite
-EXPECT_CANDIDATE	0	手元に戻して
+SEND_KEYS	motonimodoshimasu.
+EXPECT_CANDIDATE	0	元に戻します。
 SEND_KEY	space
-EXPECT_PREEDIT	手元に戻して
-RESET_CONTEXT
-
-SEND_KEYS	nakamotonimodoshimasu.
-EXPECT_CANDIDATE	0	中本に戻します。
-RESET_CONTEXT
-
-SEND_KEYS	nakamotonimodoshitekudasai.
-EXPECT_CANDIDATE	0	中本に戻してください。
-RESET_CONTEXT
-
-# The direction した should still convert to 下.
-SEND_KEYS	shitanimodoshitekudasai.
-EXPECT_CANDIDATE	0	下に戻してください。
-SEND_KEY	space
-EXPECT_PREEDIT	下に戻してください。
+EXPECT_PREEDIT	元に戻します。
+SEND_KEY	enter
+EXPECT_RESULT	元に戻します。
 RESET_CONTEXT
 
 # Check voiced kana and the punctuation width in both katakana modes.

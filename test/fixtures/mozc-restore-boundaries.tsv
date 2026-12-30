@@ -1,0 +1,80 @@
+# After an object, もとに should start a new segment.
+SET_CONFIG	history_learning_level	NO_HISTORY
+SEND_KEY	on
+
+SEND_KEYS	setteiwomotonimodosu
+EXPECT_CANDIDATE	0	設定を元に戻す
+SEND_KEY	space
+EXPECT_PREEDIT	設定を元に戻す
+RESET_CONTEXT
+
+SEND_KEYS	setteiwomotonimodoshitekudasai.
+EXPECT_CANDIDATE	0	設定を元に戻して下さい。
+SEND_KEY	space
+EXPECT_PREEDIT	設定を元に戻して下さい。
+RESET_CONTEXT
+
+SEND_KEYS	setteiwomotonimodoshimasu.
+EXPECT_CANDIDATE	0	設定を元に戻します。
+SEND_KEY	space
+EXPECT_PREEDIT	設定を元に戻します。
+RESET_CONTEXT
+
+SEND_KEYS	setteiwomotonimodoshimashita.
+EXPECT_CANDIDATE	0	設定を元に戻しました。
+SEND_KEY	space
+EXPECT_PREEDIT	設定を元に戻しました。
+RESET_CONTEXT
+
+# Keep もと with the preceding word when the context calls for it.
+SEND_KEYS	oyanomotonimodoshitekudasai.
+EXPECT_CANDIDATE	0	親のもとに戻してください。
+SEND_KEY	space
+EXPECT_PREEDIT	親のもとに戻してください。
+RESET_CONTEXT
+
+SEND_KEYS	watashinomotonimodoshitekudasai!
+EXPECT_CANDIDATE	0	私のもとに戻してください！
+SEND_KEY	space
+EXPECT_PREEDIT	私のもとに戻してください！
+RESET_CONTEXT
+
+# Do not split a word or a surname before もと.
+SEND_KEYS	temotonimodoshite
+EXPECT_CANDIDATE	0	手元に戻して
+SEND_KEY	space
+EXPECT_PREEDIT	手元に戻して
+RESET_CONTEXT
+
+SEND_KEYS	nakamotonimodoshimasu.
+EXPECT_CANDIDATE	0	中本に戻します。
+RESET_CONTEXT
+
+SEND_KEYS	nakamotonimodoshitekudasai.
+EXPECT_CANDIDATE	0	中本に戻してください。
+RESET_CONTEXT
+
+SEND_KEYS	emotonimodosu
+EXPECT_CANDIDATE	0	柄本に戻す
+SEND_KEY	space
+EXPECT_PREEDIT	柄本に戻す
+RESET_CONTEXT
+
+SEND_KEYS	emotonimodoshitekudasai.
+EXPECT_CANDIDATE	0	柄本に戻してください。
+SEND_KEY	space
+EXPECT_PREEDIT	柄本に戻してください。
+RESET_CONTEXT
+
+SEND_KEYS	emotonimodoshitai
+EXPECT_CANDIDATE	0	柄本に戻したい
+SEND_KEY	space
+EXPECT_PREEDIT	柄本に戻したい
+RESET_CONTEXT
+
+# The direction した should still convert to 下.
+SEND_KEYS	shitanimodoshitekudasai.
+EXPECT_CANDIDATE	0	下に戻してください。
+SEND_KEY	space
+EXPECT_PREEDIT	下に戻してください。
+RESET_CONTEXT

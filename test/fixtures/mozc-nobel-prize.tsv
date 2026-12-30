@@ -1,0 +1,88 @@
+# Select the prediction directly, then confirm the Space conversion.
+SET_CONFIG	history_learning_level	NO_HISTORY
+SEND_KEY	on
+
+SEND_KEYS	no-beruheiwashou
+EXPECT_PREEDIT	のーべるへいわしょう
+EXPECT_CANDIDATE	0	ノーベル平和賞
+SUBMIT_CANDIDATE	0
+EXPECT_RESULT	ノーベル平和賞
+RESET_CONTEXT
+
+SEND_KEYS	no-beruheiwasyou
+SEND_KEY	space
+EXPECT_PREEDIT	ノーベル平和賞
+SEND_KEY	enter
+EXPECT_RESULT	ノーベル平和賞
+RESET_CONTEXT
+
+SEND_KEYS	no-beruheiwashouwojushoushita.
+EXPECT_CANDIDATE	0	ノーベル平和賞を受賞した。
+SEND_KEY	space
+EXPECT_PREEDIT	ノーベル平和賞を受賞した。
+RESET_CONTEXT
+
+SEND_KEYS	no-beruheiwashoujushousha
+EXPECT_CANDIDATE	0	ノーベル平和賞受賞者
+RESET_CONTEXT
+
+SEND_KEYS	no-beruheiwashoujushoushiki
+EXPECT_CANDIDATE	0	ノーベル平和賞授賞式
+RESET_CONTEXT
+
+SEND_KEYS	no-beruheiwashounitsuite
+EXPECT_CANDIDATE	0	ノーベル平和賞について
+SEND_KEY	space
+EXPECT_PREEDIT	ノーベル平和賞について
+RESET_CONTEXT
+
+SEND_KEYS	kotoshinono-beruheiwashouha
+EXPECT_CANDIDATE	0	今年のノーベル平和賞は
+SEND_KEY	space
+EXPECT_PREEDIT	今年のノーベル平和賞は
+RESET_CONTEXT
+
+SEND_KEYS	no-beruheiwashouga
+EXPECT_CANDIDATE	0	ノーベル平和賞が
+SEND_KEY	space
+EXPECT_PREEDIT	ノーベル平和賞が
+RESET_CONTEXT
+
+# Do not promote 賞 for せい or across the start of a different word.
+SEND_KEYS	heiwasei
+EXPECT_CANDIDATE	0	平和性
+SEND_KEY	space
+EXPECT_PREEDIT	平和性
+RESET_CONTEXT
+
+SEND_KEYS	heiwashouji
+EXPECT_CANDIDATE	0	平和商事
+RESET_CONTEXT
+
+SEND_KEYS	heiwashougakkou
+EXPECT_CANDIDATE	0	平和小学校
+RESET_CONTEXT
+
+SEND_KEYS	no-berubungakushou
+EXPECT_CANDIDATE	0	ノーベル文学賞
+RESET_CONTEXT
+
+SWITCH_COMPOSITION_MODE	FULL_KATAKANA
+SEND_KEYS	no-beruheiwashou
+EXPECT_PREEDIT	ノーベルヘイワショウ
+EXPECT_CANDIDATE	0	ノーベル平和賞
+SEND_KEY	space
+EXPECT_PREEDIT	ノーベル平和賞
+SEND_KEY	enter
+EXPECT_RESULT	ノーベル平和賞
+RESET_CONTEXT
+
+SWITCH_COMPOSITION_MODE	HALF_KATAKANA
+SEND_KEYS	no-beruheiwashou
+EXPECT_PREEDIT	ﾉｰﾍﾞﾙﾍｲﾜｼｮｳ
+EXPECT_CANDIDATE	0	ノーベル平和賞
+SEND_KEY	space
+EXPECT_PREEDIT	ノーベル平和賞
+SEND_KEY	enter
+EXPECT_RESULT	ノーベル平和賞
+RESET_CONTEXT
