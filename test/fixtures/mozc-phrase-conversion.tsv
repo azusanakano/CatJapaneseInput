@@ -1,0 +1,80 @@
+# Test the suggestion before Space and the converted text without learning.
+SET_CONFIG	history_learning_level	NO_HISTORY
+SEND_KEY	on
+
+SEND_KEYS	ewokakuyounokami
+EXPECT_PREEDIT	えをかくようのかみ
+EXPECT_CANDIDATE	0	絵を描く用の紙
+SUBMIT_CANDIDATE	0
+EXPECT_RESULT	絵を描く用の紙
+RESET_CONTEXT
+
+SEND_KEYS	ewokakuyounokami
+SEND_KEY	space
+EXPECT_PREEDIT	絵を描く用の紙
+SEND_KEY	enter
+EXPECT_RESULT	絵を描く用の紙
+RESET_CONTEXT
+
+SEND_KEYS	ewokakuyounokamini
+EXPECT_CANDIDATE	0	絵を描く用の紙に
+SEND_KEY	space
+EXPECT_PREEDIT	絵を描く用の紙に
+RESET_CONTEXT
+
+SEND_KEYS	ewokakuyounokaminoiro
+EXPECT_CANDIDATE	0	絵を描く用の紙の色
+RESET_CONTEXT
+
+SEND_KEYS	ewokaku
+EXPECT_CANDIDATE	0	絵を描く
+SEND_KEY	space
+EXPECT_PREEDIT	絵を描く
+SUBMIT_CANDIDATE_BY_VALUE	絵をかく
+EXPECT_RESULT	絵をかく
+RESET_CONTEXT
+
+SEND_KEYS	tegamiwokakuyounokami
+EXPECT_CANDIDATE	0	手紙を書く用の紙
+SEND_KEY	space
+EXPECT_PREEDIT	手紙を書く用の紙
+RESET_CONTEXT
+
+# The same kana can also belong to a longer word.
+SEND_KEYS	namaewokaku
+EXPECT_CANDIDATE	0	名前を書く
+RESET_CONTEXT
+
+SEND_KEYS	taiyounokami
+EXPECT_CANDIDATE	0	太陽の神
+RESET_CONTEXT
+
+SEND_KEYS	ningyouyounokaminoke
+EXPECT_CANDIDATE	0	人形用の髪の毛
+RESET_CONTEXT
+
+# The merged segment must still offer the alternative without resizing.
+SEND_KEYS	ningyouyounokami
+SEND_KEY	space
+SEND_KEY	right
+SEND_KEY	space
+SUBMIT_CANDIDATE_BY_VALUE	用の髪
+EXPECT_RESULT	人形用の髪
+RESET_CONTEXT
+
+# Both build scripts generate readings for the other kana modes.
+SWITCH_COMPOSITION_MODE	FULL_KATAKANA
+SEND_KEYS	ewokakuyounokami
+EXPECT_PREEDIT	エヲカクヨウノカミ
+EXPECT_CANDIDATE	0	絵を描く用の紙
+SEND_KEY	space
+EXPECT_PREEDIT	絵を描く用の紙
+RESET_CONTEXT
+
+SWITCH_COMPOSITION_MODE	HALF_KATAKANA
+SEND_KEYS	ewokakuyounokami
+EXPECT_PREEDIT	ｴｦｶｸﾖｳﾉｶﾐ
+EXPECT_CANDIDATE	0	絵を描く用の紙
+SEND_KEY	space
+EXPECT_PREEDIT	絵を描く用の紙
+RESET_CONTEXT

@@ -1,0 +1,7 @@
+english-dictionary.tsv
+katakana-english-terms-dictionary.tsv
+listed-companies-dictionary.tsv
+manga-dictionary.tsv
+incident-dictionary.tsv
+statistics-dictionary.tsv
+phrase-dictionary.tsv

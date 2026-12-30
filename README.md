@@ -150,6 +150,8 @@ node --test
 
 犯罪統計、標本調査、推定・検定などの統計用語を55件登録しています。`あんすう` → `暗数`、`けっそくち` → `欠測値`、`きむかせつ` → `帰無仮説`、`たいすうゆうど` → `対数尤度` などを選べます。主な表記は公的資料で確認しました。[法務省の犯罪被害実態（暗数）調査](https://www.moj.go.jp/housouken/houso_houso27.html)、[総務省統計局の統計的推定と統計的仮説検定](https://www.stat.go.jp/naruhodo/11_tokusei/kentei.html)、[内閣府の欠測値補完に関する調査研究](https://www.esri.cao.go.jp/jp/stat/report/report_all_detail.pdf)
 
+Windows 版と Linux 版のビルドでは、[追加辞書の一覧](native/mozc/dictionaries.txt)の順に各ファイルを読み込みます。[語の組み合わせ](native/mozc/phrase-dictionary.tsv)を追加した開発版では、「えをかくようのかみ」の先頭候補は「絵を描く用の紙」です。[予測・変換テスト](test/fixtures/mozc-phrase-conversion.tsv)では「手紙を書く用の紙」との使い分けや、「絵をかく」「人形用の髪」への選び直しも確認します。
+
 固定版の原本から候補を採取した後、別の TSF プロファイルを持つ CatJapaneseInput としてビルドできます。パッチで TSF のクラスとプロファイル、MSI のアップグレード識別子、IPC、サービス、設定と学習データの保存場所を分けます。
 
 MSVC v143、x86/x64 の ATL、Windows 11 SDK、CMake、Python 3.12 以上、.NET SDK、Bazelisk を用意します。モデルを組み込む場合は Rust と Cargo（検証版 1.100.1）も PATH に追加し、`rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc` で両方のターゲットを用意します。辞書だけの準備には Rust は不要です。次の例は、このリポジトリの隣に未改修の Mozc がある場合です。

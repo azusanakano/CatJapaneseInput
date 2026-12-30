@@ -114,30 +114,35 @@ function Initialize-CatjPatchTree {
 }
 
 function Write-CatjDictionary {
-    $entries = @(
-        foreach ($dictionary in @(
-            'english-dictionary.tsv'
-            'katakana-english-terms-dictionary.tsv'
-            'listed-companies-dictionary.tsv'
-            'manga-dictionary.tsv'
-            'incident-dictionary.tsv'
-            'statistics-dictionary.tsv'
-        )) {
-            [IO.File]::ReadAllLines((Join-Path $source $dictionary))
-        }
-    )
-    # The composer sends the reading in the current kana mode.
-    $katakanaEntries = foreach ($entry in $entries) {
-        $tab = $entry.IndexOf("`t")
-        $reading = $entry.Substring(0, $tab)
-        $definition = $entry.Substring($tab)
-        $katakana = [Microsoft.VisualBasic.Strings]::StrConv($reading, 'Katakana', 0x0411)
-        $halfwidth = [Microsoft.VisualBasic.Strings]::StrConv($katakana, 'Narrow', 0x0411)
-        $katakana + $definition
-        $halfwidth + $definition + "`tCATJ_LITERAL_READING"
+    $names = [IO.File]::ReadAllLines((Join-Path $source 'dictionaries.txt'))
+    if (!$names.Length -or @($names | Sort-Object -Unique).Count -ne $names.Length) {
+        throw 'Empty or duplicate dictionary list in dictionaries.txt'
     }
-    [IO.File]::WriteAllLines((Join-Path $scratch 'src/data_manager/oss/catj_english_dictionary.tsv'),
-        [string[]] ($entries + $katakanaEntries))
+    $entries = [Collections.Generic.List[string]]::new()
+    $variants = [Collections.Generic.List[string]]::new()
+    foreach ($dictionary in $names) {
+        if ($dictionary -cnotmatch '^[a-z0-9-]+-dictionary\.tsv$') {
+            throw "Invalid dictionary name in dictionaries.txt: $dictionary"
+        }
+        $rows = [IO.File]::ReadAllLines((Join-Path $source $dictionary))
+        if (!$rows.Length) { throw "Empty dictionary file $dictionary." }
+        $line = 0
+        foreach ($entry in $rows) {
+            ++$line
+            if ($entry -cnotmatch '^([^\t]+)((?:\t[0-9]+){3}\t[^\t]+)$') {
+                throw "Invalid dictionary entry in $dictionary at line $line."
+            }
+            $reading, $definition = $Matches[1], $Matches[2]
+            $katakana = [Microsoft.VisualBasic.Strings]::StrConv($reading, 'Katakana', 0x0411)
+            $halfwidth = [Microsoft.VisualBasic.Strings]::StrConv($katakana, 'Narrow', 0x0411)
+            $entries.Add($entry)
+            $variants.Add($katakana + $definition)
+            $variants.Add($halfwidth + $definition + "`tCATJ_LITERAL_READING")
+        }
+    }
+    # Keep the originals first, in the same order as the Linux build.
+    $entries.AddRange($variants)
+    [IO.File]::WriteAllLines((Join-Path $scratch 'src/data_manager/oss/catj_english_dictionary.tsv'), $entries)
 }
 
 function Copy-CatjSources {

@@ -21,7 +21,7 @@ sudo apt install ./ibus-catj_3.35.6393.102-1_amd64.deb
 
 アプリ一覧の［CatJapaneseInput の設定］または `/usr/lib/catj/mozc_tool --mode=config_dialog` で設定を開きます。ユーザー辞書ツールは `/usr/lib/catj/mozc_tool --mode=dictionary_tool` からも開けます。
 
-- 変換と学習は端末内で行います。Windows 版と同じ追加辞書 6 種と Rust の文脈処理を使います。文脈モデルは同梱の動作確認用データで学習したものです。
+- 変換と学習は端末内で行います。Windows 版と同じ追加辞書と Rust の文脈処理を使います。文脈モデルは同梱の動作確認用データで学習したものです。
 - IBus が通常のテキスト欄または名前欄として通知し、前後の文章を返す場合に、カーソル前の最大 3 行と後ろの最大 2 行を利用します。アプリが入力内容を返さない場合も通常の変換は使えます。画面上のほかの場所は読みません。
 - パスワード欄と PIN 欄ではキーをアプリに渡します。プライベート指定や端末などの欄では文脈と履歴の参照・学習を止めます。入力欄の種類はアプリから IBus への通知に依存します。
 - CatJapaneseInput 独自の入力・訂正・単語履歴には、アプリが挿入結果を通知し、確定前後の文字が一致したものだけを追加します。保存先は `$XDG_CONFIG_HOME/catj/`（通常は `~/.config/catj/`）です。`catj-input-history.bin` と `.words` ファイルは libsodium で暗号化し、鍵はデスクトップの Secret Service に預けます。キーリングを利用できない間はディスクに書き込まず、未保存の学習はサーバーの終了で失われる場合があります。Mozc 自体の学習データとユーザー辞書は別管理です。
@@ -60,7 +60,7 @@ Rust 部分だけを試験する場合は、リポジトリのルートから次
 cargo test --manifest-path native/mozc/rust/Cargo.toml --locked --offline --features linux-ibus
 ```
 
-[固定版 Mozc](https://github.com/google/mozc/tree/a4541df29db443b49f81cf54665873b68fde9efa) を取得し、一時ディレクトリのコピーにパッチを適用します。`--mozc /path/to/mozc` で同じコミットの未変更チェックアウトも指定できます。追加辞書を組み込んで候補を採取し、文脈モデルを学習します。辞書の SHA-256、Rust と C++ のテスト、`test/fixtures/mozc-*.tsv` の変換結果を確認して `dist/linux/` にパッケージと SHA-256 を出力します。ビルドで入力ソースを登録することはありません。
+[固定版 Mozc](https://github.com/google/mozc/tree/a4541df29db443b49f81cf54665873b68fde9efa) を取得し、一時ディレクトリのコピーにパッチを適用します。`--mozc /path/to/mozc` で同じコミットの未変更チェックアウトも指定できます。[追加辞書の一覧](../native/mozc/dictionaries.txt)の順に辞書を組み込んで候補を採取し、文脈モデルを学習します。辞書の SHA-256、Rust と C++ のテスト、`test/fixtures/mozc-*.tsv` の変換結果を確認して `dist/linux/` にパッケージと SHA-256 を出力します。ビルドで入力ソースを登録することはありません。
 
 ## インストール後の自動試験
 

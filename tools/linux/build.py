@@ -17,8 +17,6 @@ ROOT = HERE.parents[1]
 NATIVE = ROOT / "native/mozc"
 PATCHES = ROOT / "tools/mozc"
 PIN = "a4541df29db443b49f81cf54665873b68fde9efa"
-DICTIONARIES = ("english", "katakana-english-terms", "listed-companies", "manga",
-                "incident", "statistics")
 
 
 def run(*args, **kwargs):
@@ -26,23 +24,31 @@ def run(*args, **kwargs):
 
 
 def dictionary():
-    # Preserve the order of the Windows dictionary. Half-width voiced kana
-    # are two scalars, and must not be normalized by Mozc's TSV loader.
+    # Both platforms keep the originals first, in manifest order.
+    # Half-width voiced kana must remain two scalars in the TSV loader.
     narrow = {}
     for code in range(0xff61, 0xffa0):
         half = chr(code)
         narrow[unicodedata.normalize("NFKC", half)] = half
     entries, variants = [], []
-    for name in DICTIONARIES:
-        path = NATIVE / (name + "-dictionary.tsv")
-        for row in path.read_text(encoding="utf-8").splitlines():
-            reading, lid, rid, cost, value = row.split("\t")
-            if not reading or not value or not all(x.isdecimal() for x in (lid, rid, cost)):
-                raise ValueError(f"Invalid entry in {path}: {row}")
+    names = (NATIVE / "dictionaries.txt").read_text(encoding="utf-8-sig").splitlines()
+    if not names or len(names) != len(set(names)):
+        raise ValueError("Empty or duplicate dictionary list in dictionaries.txt")
+    for name in names:
+        if not re.fullmatch(r"[a-z0-9-]+-dictionary\.tsv", name):
+            raise ValueError(f"Invalid dictionary name in dictionaries.txt: {name}")
+        path = NATIVE / name
+        rows = path.read_text(encoding="utf-8-sig").splitlines()
+        if not rows:
+            raise ValueError(f"Empty dictionary file {path}.")
+        for line, row in enumerate(rows, 1):
+            match = re.fullmatch(r"([^\t]+)((?:\t[0-9]+){3}\t[^\t]+)", row)
+            if not match:
+                raise ValueError(f"Invalid dictionary entry in {path} at line {line}.")
+            reading, definition = match.groups()
             katakana = "".join(chr(ord(c) + 0x60) if "ぁ" <= c <= "ゖ" else c
                                for c in reading)
             half = "".join(narrow.get(c, c) for c in unicodedata.normalize("NFD", katakana))
-            definition = row[len(reading):]
             entries.append(row)
             variants.extend((katakana + definition, half + definition + "\tCATJ_LITERAL_READING"))
     return "\n".join(entries + variants) + "\n"
