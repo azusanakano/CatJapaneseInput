@@ -12,7 +12,9 @@ CatJapaneseInput は、Windows 11 と Linux 向けの日本語入力ソフトで
 
 > 3.35.6383.100 では、入力欄がプライベートに切り替わった直後に、以前の通常欄の判定で入力履歴を参照する可能性があります。3.35.6386.100 には [6384 の修正](reviews/response-2026-12-16.md)と[候補採点の最適化](reviews/2026-12-17/performance.md)が含まれます。
 
-**[Windows 11（x64）版 3.35.6394.100 をダウンロード](https://raw.githubusercontent.com/azusanakano/CatJapaneseInput/main/dist/CatJapaneseInput-3.35.6394.100/CatJapaneseInput-3.35.6394.100-Windows-x64-unsigned.msi)** ・ [SHA-256](dist/CatJapaneseInput-3.35.6394.100/CatJapaneseInput-3.35.6394.100-Windows-x64-unsigned.msi.sha256) ・ [署名付き更新情報](dist/latest-x64.txt)
+**[Windows 11（x64）版 3.35.6395.100 をダウンロード](https://raw.githubusercontent.com/azusanakano/CatJapaneseInput/main/dist/CatJapaneseInput-3.35.6395.100/CatJapaneseInput-3.35.6395.100-Windows-x64-unsigned.msi)** ・ [SHA-256](dist/CatJapaneseInput-3.35.6395.100/CatJapaneseInput-3.35.6395.100-Windows-x64-unsigned.msi.sha256) ・ [署名付き更新情報](dist/latest-x64.txt)
+
+Windows 版 3.35.6395.100 では、「のーべるへいわしょう」の先頭候補を「ノーベル平和賞」に修正しました。「もとにもどしてください。」は「元に戻して下さい。」に変換でき、次の候補で「元に戻してください。」も選べます。「元に戻したい」「設定を元に戻します」などの変換も改善しました。
 
 Windows 版 3.35.6394.100 では、「えをかくようのかみ」の先頭候補を「絵を書く用の上」から「絵を描く用の紙」に修正しました。「手紙を書く用の紙」では引き続き「書く」を使います。
 
@@ -56,7 +58,7 @@ Windows 版 3.35.6394.100 では、「えをかくようのかみ」の先頭候
 
 スタートメニューの **［CatJapaneseInput の更新］** で、自動更新のオン・オフをユーザーごとに切り替えられます。［今すぐ更新を確認］は、自動更新をオフにしていても使えます。
 
-3.35.6386.100～3.35.6393.100 をお使いの場合は、3.35.6394.100 に自動更新できます。更新が完了すると、既定と使用中の日本語入力が CatJapaneseInput に切り替わります。
+3.35.6386.100～3.35.6394.100 をお使いの場合は、3.35.6395.100 に自動更新できます。更新が完了すると、既定と使用中の日本語入力が CatJapaneseInput に切り替わります。
 
 更新ツールは GitHub の `raw.githubusercontent.com` から[署名付き更新情報](dist/latest-x64.txt)と対象の MSI を取得します。通信時に IP アドレスなどが GitHub に伝わります。入力内容、辞書、学習履歴は送信しません。更新情報の署名と MSI の SHA-256 が一致しない場合はインストールを中止します。
 
@@ -256,15 +258,15 @@ pwsh -NoProfile -File .\tools\mozc\verify-context-ime.ps1 -MozcCheckout $mozcChe
 
 実機での確認には、別の IME を既定と使用中の入力方式にしてからインストールします。手動で切り替える前に、同じデスクトップで `pwsh -NoProfile -File .\test\installed-input-method.test.ps1` を実行してください。Windows の既定の上書き設定、日本語の既定プロファイル、使用中のキーボードを読み取り、設定を変更せずに照合します。
 
-配布前には、隔離した Windows 環境で、新規インストールと 3.35.6383.100～3.35.6393.100 からの上書き更新をそれぞれ試します。3.35.6386.100～3.35.6393.100 からは自動更新と同じ `msiexec.exe /i "<新版の MSI>" /passive /norestart` でも試し、上記の入力方式のテストを実行します。再起動せずに、更新後の `catj_server.exe` のプロセス ID と版が変わったこと、新しく開いたメモ帳で変換できることを確認します。各環境の `catj_server.exe` と、版番号が先頭に付いた `mozc_tip32.dll`、`mozc_tip64.dll`、`catj_update.exe` を別々のフォルダーにコピーし、4ファイルの版番号と SHA-256 を照合します。
+配布前には、隔離した Windows 環境で、新規インストールと 3.35.6383.100～3.35.6394.100 からの上書き更新をそれぞれ試します。3.35.6386.100～3.35.6394.100 からは自動更新と同じ `msiexec.exe /i "<新版の MSI>" /passive /norestart` でも試し、上記の入力方式のテストを実行します。再起動せずに、更新後の `catj_server.exe` のプロセス ID と版が変わったこと、新しく開いたメモ帳で変換できることを確認します。各環境の `catj_server.exe` と、版番号が先頭に付いた `mozc_tip32.dll`、`mozc_tip64.dll`、`catj_update.exe` を別々のフォルダーにコピーし、4ファイルの版番号と SHA-256 を照合します。
 
 ```powershell
-pwsh -NoProfile -File .\test\compare-installed-ime.ps1 -FreshDirectory .\fresh -UpgradedDirectory .\upgraded -ExpectedVersion 3.35.6394.100
+pwsh -NoProfile -File .\test\compare-installed-ime.ps1 -FreshDirectory .\fresh -UpgradedDirectory .\upgraded -ExpectedVersion 3.35.6395.100
 ```
 
 Windows の `session_handler_main --test` では、ビルド中の CPU 負荷に左右されず候補順位を検証できるよう、文脈・入力履歴・訂正履歴による採点の時間制限を外します。期限切れ時に元の候補順を保つ動作は C++ のテストで検証します。通常の実行と製品版では従来の時間制限が有効です。
 
-Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381～6393 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、旧版からの更新を試します。
+Mozc 本体への変更は `tools/mozc` の機能別パッチに、独自の処理は `native/mozc` に置いています。固定コミットの原本と、従来の 6381～6394 用パッチを最後まで適用した環境から更新できます。それ以前の作業用ツリーを残す場合は、新しいチェックアウトを用意してください。適用処理だけを検証するには `pwsh -NoProfile -File .\test\stage-context-ime.test.ps1 -MozcCheckout $mozcCheckout` を実行します。指定したリポジトリの Git オブジェクトを参照し、一時ディレクトリで新規適用、再適用、旧版からの更新を試します。
 
 ### 自動更新の配布手順
 
